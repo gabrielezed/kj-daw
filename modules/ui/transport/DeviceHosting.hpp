@@ -75,6 +75,7 @@ class DeviceHosting {
         // ADR-065: what the running in-place device holds, with every parameter present. `dirty` while that differs
         // from `state`, because of a preview or a change that the device could only take in part.
         DeviceState held{};
+        bool in_place_audio{}; // ADR-096: `audio` then follows what the running device was given.
         bool dirty{};
         std::vector<DeviceParameter> listening{}; // ADR-067: what differs from the defaults. Never part of a project.
     };
@@ -119,6 +120,21 @@ class DeviceHosting {
         return found == slots.end() ? nullptr : &*found;
     }
     Slot* editable(std::uint64_t channel, SlotId slot) { return const_cast<Slot*>(std::as_const(*this).editable(channel, slot)); }
+    // The content bound to a device, as a running lane remembers it. Restored audio has the same binding and other content.
+    static std::vector<std::shared_ptr<const void>> content(const Project& project, const InstrumentProvider& provider, const DeviceState& state) {
+        std::vector<std::shared_ptr<const void>> owners;
+        for (const auto& audio : available_device_audio(project, provider, state)) owners.push_back(audio.owner);
+        return owners;
+    }
+    static const InstrumentProvider* provider_of(const DeviceCatalog& devices, const Slot& b, const DeviceState& state) {
+        return b.slot.value ? devices.processor_effect(state.type) : devices.resolve(state);
+    }
+    // False when the running device still has other audio than the project.
+    static bool same_audio(const Project& project, const DeviceCatalog& devices, const Slot& b, const DeviceState& state) {
+        if (!b.audio) return true;
+        const auto* provider = provider_of(devices, b, state);
+        return !provider || content(project, *provider, state) == *b.audio;
+    }
     static DeviceState complete(const DeviceCatalog& devices, const Slot& b, const DeviceState& state) {
         return b.slot.value ? devices.effective_effect(state) : devices.effective(state);
     }
@@ -156,6 +172,7 @@ public:
                 static_cast<ProcessorBinding&>(created) = {channel, slot, state.type,
                     provider->isolated_processing ? std::make_shared<LiveHealth>() : nullptr, {}, ++serial};
                 created.in_place = provider->in_place_changes;
+                created.in_place_audio = provider->in_place_changes && provider->in_place_audio;
             }
         };
         const auto inserts = [&](std::uint64_t channel, const std::vector<Insert>& items) {
@@ -201,6 +218,7 @@ public:
             if (const auto* state = current_state(project, b.owner, b.slot)) {
                 b.state = *state;
                 if (b.in_place) b.held = complete(devices, b, *state);
+                if (b.in_place_audio) b.audio = lane->audio;
             }
             b.dirty = false;
             if (lane->instance) for (const auto& [id, value] : b.listening) lane->instance->deliver(id, value);
@@ -214,13 +232,23 @@ public:
             if (!b.in_place) continue;
             const auto lane = b.live.lock();
             const auto* state = current_state(project, b.owner, b.slot);
-            if (!lane || !state || locate(&plan, b) != lane || !lane->instance || lane->capture || (!b.dirty && *state == b.state)) continue;
+            if (!lane || !state || locate(&plan, b) != lane || !lane->instance || lane->capture || (!b.dirty && *state == b.state && same_audio(project, devices, b, *state))) continue;
             const auto wanted = complete(devices, b, *state);
             b.dirty = true;
             if (wanted.type != b.held.type || wanted.schema != b.held.schema || wanted.opaque != b.held.opaque ||
-                wanted.audio_bindings != b.held.audio_bindings ||
+                (!b.in_place_audio && wanted.audio_bindings != b.held.audio_bindings) ||
                 !std::ranges::equal(wanted.parameters, b.held.parameters, {}, &DeviceParameter::id, &DeviceParameter::id)) continue;
             bool complete = true;
+            if (b.in_place_audio) {
+                const auto audio = available_device_audio(project, *provider_of(devices, b, wanted), wanted);
+                std::vector<std::shared_ptr<const void>> owners;
+                for (const auto& item : audio) owners.push_back(item.owner);
+                if (owners != *b.audio || wanted.audio_bindings != b.held.audio_bindings) {
+                    if (!lane->instance->deliver_audio(audio)) continue;
+                    b.audio = std::move(owners);
+                    b.held.audio_bindings = wanted.audio_bindings;
+                }
+            }
             for (std::size_t i = 0; i < wanted.parameters.size(); ++i) {
                 const auto& [id, value] = wanted.parameters[i];
                 if (value == b.held.parameters[i].value) continue;

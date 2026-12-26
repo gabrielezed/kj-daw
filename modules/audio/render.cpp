@@ -170,6 +170,26 @@ void require_loaded_recordings(const Project& project) {
     throw Error(ErrorCode::limit, "The recordings of this project need " + memory_text(needed) + " of memory and " +
                 memory_text(audio_memory_budget()) + " are available, so some are not loaded");
 }
+// Playback goes on without the audio of an effect, but an export of something else than the project must not happen (ADR-096).
+void require_effect_audio(const Project& project, const PlaybackPlan& plan, const DeviceCatalog& devices) {
+    const auto check = [&](std::uint64_t channel, const std::string& name, const std::vector<Insert>& inserts) {
+        for (const auto& insert : inserts) {
+            if (insert.state.audio_bindings.empty() ||
+                std::ranges::none_of(plan.effect_lanes, [&](const auto& lane) { return lane->owner == channel && lane->slot == insert.id; })) continue;
+            for (const auto& binding : insert.state.audio_bindings) {
+                const auto* asset = find_asset(project, binding.asset);
+                if (asset && asset->content) continue;
+                require_loaded_recordings(project);
+                const auto& descriptor = devices.effect_audio_binding(insert.state, binding.id);
+                throw Error(ErrorCode::missing, "Production render requires the unavailable audio of " + std::string(descriptor.label) + " in " +
+                            std::string(devices.processor_effect(insert.type)->name) + " on " + name + ". Restore it, or clear or bypass it");
+            }
+        }
+    };
+    for (const auto& track : project.tracks) check(track.id.value, "track \"" + track.name + '"', track.inserts);
+    for (const auto& group : project.groups) check(group.id.value, "group \"" + group.name + '"', group.inserts);
+    check(0, "the master", project.master_inserts);
+}
 } // namespace
 
 ProductionRender prepare_production_render(const Project& project, const RenderConfig& config,
@@ -180,8 +200,15 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     if (config.range && (config.range->start.value < 0 || config.range->end.value > max_tick ||
                          config.range->start >= config.range->end))
         throw Error(ErrorCode::invalid, "Invalid tick range");
-    const std::optional<std::pair<Tick, Tick>> window =
-        config.range ? std::optional<std::pair<Tick, Tick>>{{config.range->start, config.range->end}} : std::nullopt;
+    std::optional<std::pair<Tick, Tick>> window;
+    if (config.range) {
+        window = {config.range->start, config.range->end};
+        // A longer range is refused below. Its beginning is enough to tell what would fit.
+        const TempoIndex clock(project.tempos, config.sample_rate);
+        const auto most = clock.frame(config.range->start).value + std::uint64_t{config.sample_rate} * render_max_seconds;
+        if (retain_pcm && clock.frame(config.range->end).value > most)
+            window->second = std::max(clock.tick({most}), Tick{config.range->start.value + 1});
+    }
     if (retain_pcm && config.tail)
         throw Error(ErrorCode::invalid, "A retained render cannot choose its tail");
     const bool tail = config.tail.value_or(!config.range);
@@ -192,9 +219,9 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     if (!plan.unavailable.empty())
         throw Error(ErrorCode::missing, "Production render requires unavailable instruments or audio assets on " +
                     std::to_string(plan.unavailable.size()) + " arranged track(s)");
+    require_effect_audio(project, plan, devices);
     auto mix = prepare_mix(project, plan, true);
-    const auto budget = retain_pcm ? render_frame_budget(config, plan.timing) :
-                                     std::uint64_t{config.sample_rate} * wave_export_max_seconds;
+    const auto budget = std::uint64_t{config.sample_rate} * (retain_pcm ? render_max_seconds : wave_export_max_seconds);
     const auto ticks = config.range.value_or(TickRange{{}, plan.length});
     require_render_extent(ticks, config.extent.value_or(until ? playback_extent(project) : plan.length));
     // Effects keep sounding between the last material of a partial project and the end of the range.
@@ -203,16 +230,13 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     const auto end = tail ? plan.frames : plan.timing.frame(ticks.end).value;
     if (config.range && plan.timing.frame(ticks.end).value == start)
         throw Error(ErrorCode::invalid, "Render range must contain at least one frame");
-    if (end - start > budget)
-        throw limit_error(retain_pcm ? "renderSeconds" : "exportSeconds",
-                          format_seconds(end - start, config.sample_rate),
-                          std::to_string(retain_pcm ? render_max_seconds : wave_export_max_seconds));
     std::uint64_t work{};
     const auto work_limit = retain_pcm ? render_max_note_frames : wave_export_max_note_frames;
     std::uint64_t warm_start = start;
     // ADR-047: bound retained processor pre-roll to declared tails and active notes (clamped to
     // render_max_preroll_seconds) so late ranges do not pay for the entire prefix from frame zero.
-    if (const auto lanes = plan.processors.size() + plan.effect_lanes.size()) {
+    const std::uint64_t lanes = plan.processors.size() + plan.effect_lanes.size();
+    if (lanes) {
         const auto cap = std::uint64_t{config.sample_rate} * render_max_preroll_seconds;
         const auto min_pre = std::uint64_t{config.sample_rate} * render_min_preroll_seconds;
         std::uint64_t need = std::max({plan.effect_tail, min_pre, mix.latency});
@@ -245,34 +269,53 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
         warm_start = start - pre_roll;
         // Align to a playback block boundary so block-rate automation matches a render from zero.
         warm_start -= warm_start % playback_block;
-        // Compensated paths drain mix.latency frames beyond the emitted range.
-        const auto consumed = (end + mix.latency) - warm_start;
-        if (consumed > std::numeric_limits<std::uint64_t>::max() / lanes)
-            throw limit_error("processorFrames", "overflow", std::to_string(work_limit));
-        const auto proc_work = consumed * lanes;
-        if (proc_work > work_limit)
-            throw limit_error("processorFrames", std::to_string(proc_work), std::to_string(work_limit));
-        work = proc_work;
     }
+    // Compensated paths drain mix.latency frames beyond the emitted range.
+    const auto processor_work = [&](std::uint64_t last_frame) { return lanes * ((last_frame + mix.latency) - warm_start); };
+    const auto overlap = [&](std::uint64_t first, std::uint64_t last, std::uint64_t last_frame) {
+        first = std::max(warm_start, first), last = std::min(last_frame, last);
+        return last > first ? last - first : 0;
+    };
+    // The same start with an earlier end, when one passes every check below.
+    const auto longest = [&]() -> std::optional<RenderLimitError::Fit> {
+        const auto fits = [&](std::uint64_t last_frame) {
+            auto total = processor_work(last_frame);
+            for (const auto& region : plan.regions) total += overlap(region.begin, region.end, last_frame);
+            for (const auto& voice : plan.voices) total += overlap(voice.begin, voice.tail_end, last_frame);
+            return total <= work_limit;
+        };
+        auto low = start, high = std::min(end, start + budget);
+        while (low < high) {
+            const auto middle = high - (high - low) / 2;
+            if (fits(middle)) low = middle;
+            else high = middle - 1;
+        }
+        const auto last = std::min(plan.timing.tick({low}), ticks.end);
+        if (last <= ticks.start || plan.timing.frame(last).value <= start) return {};
+        return RenderLimitError::Fit{ticks.start.value, last.value};
+    };
+    const auto refuse = [&](std::string name, std::string value, std::string most) {
+        const auto error = limit_error(std::move(name), std::move(value), std::move(most));
+        if (retain_pcm) throw RenderLimitError(error, longest());
+        throw error;
+    };
+    if (end - start > budget)
+        refuse(retain_pcm ? "renderSeconds" : "exportSeconds", format_seconds(end - start, config.sample_rate),
+               std::to_string(retain_pcm ? render_max_seconds : wave_export_max_seconds));
+    work = processor_work(end);
+    if (work > work_limit) refuse("processorFrames", std::to_string(work), std::to_string(work_limit));
     for (const auto& region : plan.regions) {
-        const auto first = std::max(warm_start, region.begin);
-        const auto last = std::min(end, region.end);
-        if (last > first) work += last - first;
-        if (work > work_limit)
-            throw limit_error("regionFrames", std::to_string(work), std::to_string(work_limit));
+        work += overlap(region.begin, region.end, end);
+        if (work > work_limit) refuse("regionFrames", std::to_string(work), std::to_string(work_limit));
     }
     for (const auto& voice : plan.voices) {
         check_audio_stop(stop);
-        const auto first = std::max(warm_start, voice.begin);
-        const auto last = std::min(end, voice.tail_end);
-        if (last > first) work += last - first;
-        if (work > work_limit)
-            throw limit_error("noteFrames", std::to_string(work), std::to_string(work_limit));
+        work += overlap(voice.begin, voice.tail_end, end);
+        if (work > work_limit) refuse("noteFrames", std::to_string(work), std::to_string(work_limit));
     }
     auto ring_end = end;
     const auto cap = std::uint64_t{config.sample_rate} * playback_effect_tail_seconds;
     if (tail && !retain_pcm && !plan.effect_lanes.empty() && plan.effect_tail >= cap) {
-        const auto lanes = plan.processors.size() + plan.effect_lanes.size();
         ring_end += std::min({std::uint64_t{config.sample_rate} * (wave_tail_max_seconds - playback_effect_tail_seconds),
                               budget - (end - start), (work_limit - work) / lanes});
         work += (ring_end - end) * lanes;

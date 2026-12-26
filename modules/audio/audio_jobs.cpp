@@ -137,6 +137,7 @@ struct AudioJobs::Impl {
 
             auto outcome = AudioJobState::completed;
             std::string error_code, error_message, limit, actual, maximum;
+            std::optional<RenderLimitError::Fit> fits;
             try {
                 check_audio_stop(stop);
                 work.process(work, stop);
@@ -149,6 +150,7 @@ struct AudioJobs::Impl {
                 limit = error.limit;
                 actual = error.actual;
                 maximum = error.maximum;
+                fits = error.fits;
             } catch (const Error& error) {
                 outcome = AudioJobState::failed;
                 error_code = code_name(error.code);
@@ -172,6 +174,7 @@ struct AudioJobs::Impl {
                 job->info.error_limit = std::move(limit);
                 job->info.error_actual = std::move(actual);
                 job->info.error_maximum = std::move(maximum);
+                job->info.error_fits = fits;
                 job->info.run_us = elapsed(start, end);
                 if (outcome == AudioJobState::completed) {
                     if (work.render) job->info.render = std::move(work.render);
@@ -213,8 +216,16 @@ AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderS
             return !track.clips.empty() && !audio_only(track.instrument) && !catalog.resolve(track.instrument);
         })) throw Error(ErrorCode::missing, "Production render requires an unavailable instrument");
     const TempoIndex timing{source.project->tempos, config.sample_rate};
-    const auto bytes = render_frame_budget(config, timing) * sizeof(std::int16_t) *
-                       (config.production_stereo ? 2 : 1);
+    const auto budget = [&] {
+        try {
+            return render_frame_budget(config, timing);
+        } catch (const RenderLimitError&) {
+            // The worker refuses it too, and can tell the longest range that fits.
+            if (!config.production_stereo) throw;
+            return std::uint64_t{config.sample_rate} * render_max_seconds;
+        }
+    }();
+    const auto bytes = budget * sizeof(std::int16_t) * (config.production_stereo ? 2 : 1);
     if (config.range) require_render_extent(*config.range, playback_extent(*source.project));
     std::scoped_lock lock(impl_->mutex);
     impl_->check();

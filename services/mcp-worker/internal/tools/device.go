@@ -13,13 +13,42 @@ import (
 
 const devicePage = 128
 
-var detailLevels = []string{"summary", "full"}
+var detailLevels = []string{"summary", "short", "full"}
 
 // The fields a summary keeps: what is needed to choose a parameter and write a valid value.
 var (
 	parameterSummary = []string{"id", "label", "type", "unit", "minimum", "maximum", "default", "choices", "automatable"}
 	operationSummary = []string{"id", "label", "kind", "invoke"}
 )
+
+// shareChoices sends a list of choices that several parameters repeat once, under a name that they refer to (#228).
+func shareChoices(parameters []any) ([]any, obj) {
+	uses, names, lists := map[string]int{}, map[string]string{}, obj{}
+	text := func(raw any) string {
+		data, _ := json.Marshal(dict(raw)["choices"])
+		return string(data)
+	}
+	for _, raw := range parameters {
+		uses[text(raw)]++
+	}
+	out := make([]any, 0, len(parameters))
+	for _, raw := range parameters {
+		key := text(raw)
+		if len(list(dict(raw)["choices"])) == 0 || uses[key] < 2 {
+			out = append(out, raw)
+			continue
+		}
+		if names[key] == "" {
+			names[key] = fmt.Sprintf("choices%d", len(names)+1)
+			lists[names[key]] = dict(raw)["choices"]
+		}
+		shared := maps.Clone(dict(raw))
+		delete(shared, "choices")
+		shared["choicesFrom"] = names[key]
+		out = append(out, shared)
+	}
+	return out, lists
+}
 
 // summarize keeps the named fields of each entry, drops empty ones and collects the names of the others.
 func summarize(entries []any, keep []string, omitted map[string]bool) []any {
@@ -90,6 +119,13 @@ func (c *catalog) device(ctx context.Context, a obj, profile string, selected, f
 	device["parameters"] = summarize(list(device["parameters"]), parameterSummary, omitted)
 	if operations := list(device["operations"]); len(operations) > 0 {
 		device["operations"] = summarize(operations, operationSummary, omitted)
+	}
+	if a["detail"] == "short" {
+		out["detail"] = "short"
+		var lists obj
+		if device["parameters"], lists = shareChoices(list(device["parameters"])); len(lists) > 0 {
+			out["choiceLists"] = lists
+		}
 	}
 	if len(omitted) > 0 {
 		out["omittedFields"] = slices.Sorted(maps.Keys(omitted))

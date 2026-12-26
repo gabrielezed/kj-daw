@@ -15,8 +15,8 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | media | project, platform, Threads | Checked local byte input, optional desktop conversion, PCM and float WAV decoding, digest verification and shared immutable audio backing |
 | persistence | project, media, platform, compatibility | Versioned project state, managed asset publication, historical project decoders and recoverable publication |
 | audio | project, signal, platform, Threads | Occurrence scheduling, provider block dispatch, stereo mixer, signal analysis, offline worker and WAV sink |
-| reference_sine, poly_synth, sampler, wave_synth, drum, drive, mix, equalizer, compressor, limiter, multiband, distortion | device_contracts; sampler also signal | Independent production instrument and effect descriptions, validation and processing |
-| application_devices | device_contracts, reference_sine, poly_synth, sampler, wave_synth, drum, drive, mix, equalizer, compressor, limiter, multiband, distortion | Explicit static product catalog |
+| reference_sine, poly_synth, sampler, wave_synth, drum, drive, mix, equalizer, compressor, limiter, multiband, distortion, convolver | device_contracts; sampler also signal | Independent production instrument and effect descriptions, validation and processing |
+| application_devices | device_contracts, reference_sine, poly_synth, sampler, wave_synth, drum, drive, mix, equalizer, compressor, limiter, multiband, distortion, convolver | Explicit static product catalog |
 | script_protocol | foundation, headers only | Frame codec between KJ and `kj-script`, compiled into both |
 | scripting | script_protocol, api, platform, Threads | Script runs: process, deadlines, checked calls, `kj` binding, report and annotations |
 | kj-script (separate process) | pinned Lua, script_protocol sources | Lua state, library allowlist, memory and time limits, Linux sandbox. No KJ library |

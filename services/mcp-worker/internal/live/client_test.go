@@ -117,3 +117,23 @@ func TestStatusNamesBothBuilds(t *testing.T) {
 		t.Fatalf("equal builds raise a warning: %#v", status)
 	}
 }
+
+// ADR-099: a write that KJ confirmed briefly is as certain as one with every ID, and a reply of another shape is not.
+func TestReceiptShapes(t *testing.T) {
+	for name, c := range map[string]struct {
+		result Object
+		valid  bool
+	}{
+		"full":           {Object{"revision": "4", "changed": true, "created": []any{"7"}}, true},
+		"short":          {Object{"revision": "4", "changed": true, "objects": Object{"audioItems": []any{"7", "8"}}, "noteCount": "0"}, true},
+		"short, nothing": {Object{"revision": "4", "changed": false, "objects": Object{}}, true},
+		"neither":        {Object{"revision": "4", "changed": true}, false},
+		"bad object":     {Object{"revision": "4", "changed": true, "objects": []any{"7"}}, false},
+		"bad ID":         {Object{"revision": "4", "changed": true, "objects": Object{"tracks": []any{"0"}}}, false},
+		"no revision":    {Object{"changed": true, "objects": Object{}}, false},
+	} {
+		if receipt(c.result) != c.valid {
+			t.Errorf("%s: receipt is not %v", name, c.valid)
+		}
+	}
+}

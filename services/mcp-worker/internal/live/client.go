@@ -451,18 +451,34 @@ func receipt(o Object) bool {
 	if _, ok := o["changed"].(bool); !ok || !validRevision(o["revision"]) {
 		return false
 	}
-	for _, key := range []string{"created", "createdSources", "createdTiming", "createdAssets"} {
-		if _, exists := o[key]; !exists && key != "created" {
-			continue
-		}
-		list, ok := o[key].([]any)
+	if objects, exists := o["objects"]; exists { // A short reply lists the created IDs by kind (ADR-099).
+		kinds, ok := objects.(map[string]any)
 		if !ok {
 			return false
 		}
-		for _, id := range list {
-			if !validRevision(id) || id == "0" {
+		for _, ids := range kinds {
+			if !createdIDs(ids) {
 				return false
 			}
+		}
+		return true
+	}
+	for _, key := range []string{"created", "createdSources", "createdTiming", "createdAssets"} {
+		if ids, exists := o[key]; (exists || key == "created") && !createdIDs(ids) {
+			return false
+		}
+	}
+	return true
+}
+
+func createdIDs(value any) bool {
+	list, ok := value.([]any)
+	if !ok {
+		return false
+	}
+	for _, id := range list {
+		if !validRevision(id) || id == "0" {
+			return false
 		}
 	}
 	return true

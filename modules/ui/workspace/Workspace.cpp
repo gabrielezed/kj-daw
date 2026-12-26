@@ -134,6 +134,15 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     script_stop.setComponentID("script-stop");
     script_stop.setTooltip("An agent is running a script on a copy of this project. Stop it without changing anything.");
     script_stop.onClick = [this] { live.stop_script(); };
+    for (auto* part : std::initializer_list<juce::Component*>{&editor_wait, &editor_wait_apply, &editor_wait_close}) addChildComponent(*part);
+    editor_wait.setComponentID("editor-wait");
+    editor_wait.setJustificationType(juce::Justification::centredLeft);
+    editor_wait_apply.setComponentID("editor-wait-apply");
+    editor_wait_apply.setTooltip("Put the changes of this plug-in window into the project, so the agent can go on.");
+    editor_wait_apply.onClick = [this] { settle_editors(false); };
+    editor_wait_close.setComponentID("editor-wait-close");
+    editor_wait_close.setTooltip("Close this plug-in window. KJ keeps its changes when the plug-in answers, and asks you before it discards any.");
+    editor_wait_close.onClick = [this] { settle_editors(true); };
     addChildComponent(live_request);
     live_request.setComponentID("live-request");
     live_request.setTitle("Pending local access request");
@@ -282,12 +291,13 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
             result.push_back({fx_owner, fx_slot.value, fx_base.type, fx_session.phase(), fx_session.dirty()});
         return result;
     };
-    state.require_synchronized = [this] {
-        if (!applying_device && editor_session.differs && editor_session.differs())
-            throw Error(ErrorCode::conflict, "Apply or close the instrument editor before changing or rendering this revision");
-        if (!applying_fx && fx_session.differs && fx_session.differs())
-            throw Error(ErrorCode::conflict, "Apply or close the effect editor before changing or rendering this revision");
+    state.pending_editors = [this] {
+        std::vector<EditorRecord> result;
+        if (!applying_device) if (auto editor = pending_editor(false)) result.push_back(std::move(*editor));
+        if (!applying_fx) if (auto editor = pending_editor(true)) result.push_back(std::move(*editor));
+        return result;
     };
+    state.apply_editors = [this] { return synchronize_device(false); };
     state.check_edit = [this](std::span<const Command> commands) {
         if (!editor_session.phase && !fx_session.phase) return;
         bool instrument{}, effect{};
@@ -300,14 +310,14 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                 if constexpr (std::is_same_v<T, RemoveTrack>) effect |= change.track.value == fx_owner;
                 if constexpr (std::is_same_v<T, RemoveGroup>) effect |= change.group.value == fx_owner;
                 if constexpr (std::is_same_v<T, RemoveInsert> || std::is_same_v<T, SetInsertParameter> ||
-                              std::is_same_v<T, InvokeInsertOperation> || std::is_same_v<T, ApplyInsertPreset> || std::is_same_v<T, CheckpointInsertState>)
+                              std::is_same_v<T, InvokeInsertOperation> || std::is_same_v<T, ApplyInsertPreset> || std::is_same_v<T, CheckpointInsertState> || std::is_same_v<T, BindInsertAudio>)
                     effect |= change.channel == fx_owner && change.slot == fx_slot;
             }, command);
         }
-        if (instrument && !applying_device && editor_session.differs && editor_session.differs())
-            throw Error(ErrorCode::conflict, "Apply or close the instrument editor first");
-        if (effect && !applying_fx && fx_session.differs && fx_session.differs())
-            throw Error(ErrorCode::conflict, "Apply or close the effect editor first");
+        std::vector<EditorRecord> pending;
+        if (instrument && !applying_device) if (auto editor = pending_editor(false)) pending.push_back(std::move(*editor));
+        if (effect && !applying_fx) if (auto editor = pending_editor(true)) pending.push_back(std::move(*editor));
+        if (!pending.empty()) state.refuse_editors(std::move(pending));
     };
     mixer.report = arrangement.report;
     mixer.show_automation = [this](std::uint64_t channel) {
@@ -574,6 +584,12 @@ void Workspace::resized() {
 #ifdef _WIN32
     if (live_request.isVisible()) live_request.setBounds(footer.removeFromLeft(170).reduced(6, 2));
     if (script_stop.isVisible()) script_stop.setBounds(footer.removeFromLeft(110).reduced(6, 2));
+    if (editor_wait.isVisible()) {
+        const auto wanted = juce::GlyphArrangement::getStringWidthInt(editor_wait.getFont(), editor_wait.getText()) + 24;
+        editor_wait.setBounds(footer.removeFromLeft(std::min(wanted, std::max(120, footer.getWidth() - 260))).reduced(4, 0));
+        editor_wait_apply.setBounds(footer.removeFromLeft(70).reduced(4, 2));
+        editor_wait_close.setBounds(footer.removeFromLeft(70).reduced(4, 2));
+    }
 #endif
     status.setBounds(footer.reduced(10, 0));
     if (export_busy) {
@@ -911,6 +927,7 @@ void Workspace::timerCallback() {
         update_title();
     }
     show_live_request();
+    show_editor_wait();
     show_script();
 #endif
     transport.update(state.view.project);
@@ -1590,6 +1607,7 @@ void Workspace::stop_live() {
 namespace {
 constexpr auto allow_all_label = "Allow All in This Session";
 constexpr int allow_all_button = 3;
+constexpr auto pending_editors_choice = "pending-editors";
 using FileKind = LiveSession::FileRequest::Kind;
 // How one kind of file request reads in its alert, its dialog and the native file dialog.
 struct FileTexts { const wchar_t* alert; const char *title, *asks, *button, *chooser, *extension; };
@@ -1660,6 +1678,36 @@ void Workspace::show_live_request() {
     if (live_request.isVisible() == waiting) return;
     live_request.setVisible(waiting);
     resized();
+}
+
+// #245: names the plug-in window that keeps an agent from going on, for as long as it does.
+void Workspace::show_editor_wait() {
+    const auto wait = live.waiting_editors();
+    const bool shown = wait.has_value();
+    juce::String text;
+    if (shown) {
+        juce::StringArray names;
+        for (const auto& editor : wait->editors) names.add(juce::String::fromUTF8(state.describe_editor(editor).c_str()));
+        text = juce::String::fromUTF8(wait->label.c_str()) + " waits for " + names.joinIntoString(" and ");
+    }
+    if (editor_wait.isVisible() == shown && editor_wait.getText() == text) return;
+    editor_wait.setText(text, juce::dontSendNotification);
+    editor_wait.setTooltip(text + ". This window has changes that are not in the project.");
+    for (auto* part : std::initializer_list<juce::Component*>{&editor_wait, &editor_wait_apply, &editor_wait_close}) part->setVisible(shown);
+    resized();
+}
+
+void Workspace::settle_editors(bool close) {
+    const auto wait = live.waiting_editors();
+    if (!wait) return;
+    for (const auto& editor : wait->editors) {
+        const bool effect = editor.slot != 0;
+        const bool stalled = editor.phase == EditorPhase::unresponsive;
+        if (close || stalled) request_editor_close(effect, stalled); // Asks before it discards.
+        else if (!synchronize_editor(effect ? fx_session : editor_session, effect)) return; // Already reported.
+    }
+    if (state.pending_editors().empty()) live.editors_settled();
+    show_editor_wait();
 }
 
 void Workspace::show_script() {
@@ -1773,19 +1821,35 @@ void Workspace::review_file() {
     if (request->new_folder) message += "\n\nThis project was never saved. KJ creates this folder for it, and later files go there too.";
     if (request->kind == FileKind::save) message += "\n\nThe new file becomes the open project.";
     else message += (preset ? "\nPreset: " : "\nContent: ") + juce::String::fromUTF8(request->content.c_str());
+    if (!request->editors.empty()) {
+        message += "\n\nThese plug-in windows have changes that are not in the project:";
+        for (const auto& editor : request->editors) message += "\n" + juce::String::fromUTF8(state.describe_editor(editor).c_str());
+    }
     message += allow_all_note;
     auto dialog = std::make_unique<juce::AlertWindow>(texts.title, message,
         juce::MessageBoxIconType::WarningIcon, this);
+    if (!request->editors.empty())
+        dialog->addComboBox(pending_editors_choice, {"Apply the changes, then export", "Export without the changes"}, "Changes not in the project");
     dialog->addButton(texts.button, 1);
     dialog->addButton(allow_all_label, allow_all_button);
     if (request->kind != FileKind::preset_import) dialog->addButton("Choose Location...", 2);
     dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     prompted_file_id = request->id;
     file_review = dialog.get();
-    dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, request = *request](int button) {
+    juce::Component::SafePointer<juce::ComboBox> choice = dialog->getComboBoxComponent(pending_editors_choice);
+    dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, choice, request = *request](int button) {
             if (!guard) return;
             const auto current = guard->live.pending_file();
             if (!current || current->id != request.id) return;
+            // The dialog still exists while its callback runs.
+            if (button != 0 && choice && choice->getSelectedItemIndex() == 0) {
+                try { guard->live.apply_editors(request.id); }
+                catch (const std::exception& error) {
+                    guard->report(error_text(error));
+                    guard->prompted_file_id.clear(); // Asks again.
+                    return;
+                }
+            }
             if (button == 2) guard->choose_file(request);
             else if (button == allow_all_button) {
                 try { guard->live.allow_all(request.id); }
@@ -2438,6 +2502,7 @@ void Workspace::show_fx_sources() {
         else players.push_back({track.id, juce::String::fromUTF8(track.name.c_str())});
     }
     fx_controls->show_notes(on_track ? "This track" : "Off", std::move(players), slot->notes.value == fx_owner ? TrackId{} : slot->notes);
+    fx_controls->show_audio(project, slot->state);
 }
 
 void Workspace::show_fx_readings() {
@@ -2557,7 +2622,20 @@ EditorSession Workspace::descriptor_editor(
              if (!guard) return;
              guard->transport.effect_tap().channel.store(watched);
              guard->transport.effect_tap().other.clear();
-         }});
+         },
+         .bind = [guard, commit](std::string_view binding, AudioAssetId asset) {
+             if (!guard) return;
+             commit.run(*guard, {BindInsertAudio{commit.channel, commit.slot, std::string(binding), asset}});
+             guard->show_fx_sources();
+         },
+         .load = [guard, commit](std::string_view binding, std::optional<juce::File> file) {
+             if (!guard || guard->fx_editor_id != commit.window) return;
+             AudioTarget target{commit.channel, commit.slot, std::string(binding)};
+             if (!file) { guard->choose_assets({}, {}, std::move(target)); return; }
+             try { guard->import_assets({*file}, {}, guard->state.generation, guard->state.view.revision, {}, std::move(target)); }
+             catch (const std::exception& e) { guard->report(error_text(e)); }
+         },
+         .restore = [guard](AudioAssetId asset) { if (guard) guard->choose_assets(asset); }});
     editor->show(device);
     editor->hear = [guard, channel, slot](std::string_view parameter, const ParameterValue* value) {
         if (!guard) return;
@@ -2716,6 +2794,21 @@ bool Workspace::synchronize_device(bool close) {
     return true;
 }
 
+// #245: the open editor when it holds changes that the project does not, or when nobody can tell.
+std::optional<EditorRecord> Workspace::pending_editor(bool effect) const {
+    const auto& session = effect ? fx_session : editor_session;
+    if (!session.differs) return {};
+    const auto phase = [&] { return session.phase ? session.phase() : EditorPhase::open; };
+    bool pending = true;
+    if (phase() != EditorPhase::unresponsive) {
+        try { pending = session.differs(); }
+        catch (const std::exception&) { pending = phase() != EditorPhase::failed; }
+    }
+    if (!pending) return {};
+    if (effect) return EditorRecord{fx_owner, fx_slot.value, fx_base.type, phase(), true};
+    return EditorRecord{edited_track.value, 0, editor_base.type, phase(), true};
+}
+
 void Workspace::service_editor(EditorSession& session, bool effect) {
     if (!session.service) return;
     if (effect) session.service([](std::string_view, ParameterValue) { return false; });
@@ -2834,38 +2927,39 @@ void Workspace::filesDropped(const juce::StringArray& files, int x, int y) {
     catch (const std::exception& e) { report(error_text(e)); }
 }
 
-void Workspace::choose_assets(AudioAssetId restore, std::optional<Tick> drop) {
+void Workspace::choose_assets(AudioAssetId restore, std::optional<Tick> drop, std::optional<AudioTarget> target) {
     if (chooser || asset_busy) return;
     using Browser = juce::FileBrowserComponent;
     const int file_flags = Browser::openMode | Browser::canSelectFiles |
-        (restore.value ? 0 : Browser::canSelectMultipleItems);
-    chooser = std::make_unique<juce::FileChooser>(restore.value ? "Locate the original audio file" : "Import Audio",
+        (restore.value || target ? 0 : Browser::canSelectMultipleItems);
+    chooser = std::make_unique<juce::FileChooser>(restore.value ? "Locate the original audio file" : target ? "Load Audio" : "Import Audio",
         recent.start(RecentFiles::Kind::imports, state.path), audio_import::filter);
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto generation = state.generation;
     const auto base = state.view.revision;
-    chooser->launchAsync(file_flags, [guard, restore, generation, base, drop](const auto& dialog) {
+    chooser->launchAsync(file_flags, [guard, restore, generation, base, drop, target = std::move(target)](const auto& dialog) {
         if (!guard) return;
         auto files = dialog.getResults();
-        juce::MessageManager::callAsync([guard, restore, generation, base, drop, files = std::move(files)]() mutable {
+        juce::MessageManager::callAsync([guard, restore, generation, base, drop, target, files = std::move(files)]() mutable {
             if (!guard) return;
             guard->chooser.reset();
             if (files.isEmpty()) return;
             guard->recent.use_folder(RecentFiles::Kind::imports, files.getReference(0).getParentDirectory());
-            try { guard->import_assets(std::move(files), restore, generation, base, drop); }
+            try { guard->import_assets(std::move(files), restore, generation, base, drop, std::move(target)); }
             catch (const std::exception& e) { guard->report(error_text(e)); }
         });
     });
 }
 
-void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restore, std::uint64_t generation, Revision base, std::optional<Tick> drop) {
+void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restore, std::uint64_t generation, Revision base, std::optional<Tick> drop,
+                              std::optional<AudioTarget> target) {
     if (asset_busy) return;
     if (files.isEmpty() || files.size() > 16 || (restore.value != 0 && files.size() != 1))
         throw Error(ErrorCode::limit, "Select up to 16 audio files per import or one original file to restore");
     if (asset_job.joinable()) asset_job.join();
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto* original = restore.value ? find_asset(*state.view.project, restore) : nullptr;
-    asset_job = std::jthread([guard, files = std::move(files), restore, generation, base, drop,
+    asset_job = std::jthread([guard, files = std::move(files), restore, generation, base, drop, target = std::move(target),
                               digest = original ? original->metadata.digest : std::string()](std::stop_token stop) {
         std::vector<Command> changes;
         juce::String failure, importing;
@@ -2889,7 +2983,7 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
         } catch (const std::exception& e) {
             failure = importing + "  /  " + error_text(e);
         }
-        juce::MessageManager::callAsync([guard, changes = std::move(changes), failure, late, restore, generation, base, drop]() mutable {
+        juce::MessageManager::callAsync([guard, changes = std::move(changes), failure, late, restore, generation, base, drop, target]() mutable {
             if (!guard) return;
             guard->asset_busy = false;
             guard->assets.set_busy(false);
@@ -2913,6 +3007,10 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
                         changes.emplace_back(RemoveInstrument{{ids.created.at(i)}});
                         changes.emplace_back(SetTrackAudio{{ids.created.at(i)}, ids.created_assets.at(i), *drop});
                     }
+                }
+                if (target) {
+                    const auto ids = guard->state.preview(changes, base, 1);
+                    changes.emplace_back(BindInsertAudio{target->channel, target->slot, target->binding, ids.created_assets.front()});
                 }
                 const auto edit = guard->state.commit_result(changes, base);
                 if (drop) {
@@ -3547,8 +3645,7 @@ void Workspace::edit_selection(int action) {
             if (!region) continue;
             if (action == delete_selection) commands.emplace_back(RemoveAudioRegion{id});
             else if (action == duplicate)
-                commands.emplace_back(AddAudioRegion{owner->id, region->asset, region_end(*state.view.project, *region),
-                                                     region->offset, region->frames});
+                commands.emplace_back(DuplicateAudioRegion{id, owner->id, arrangement.copy_place(*region)});
         }
         for (const auto id : state.selection.clips) {
             const auto found = locate(*state.view.project, id);
@@ -3727,6 +3824,7 @@ void Workspace::paste_items() {
                     properties.emplace_back(SetTakeGain{region.id, take.gain});
                 }
                 if (!d.takes.empty()) properties.emplace_back(SelectTake{region.id, 0});
+                if (d.snap) properties.emplace_back(SetRegionSnap{region.id, d.snap}); // Last, because the edits above move it.
                 goto next;
             }
     next:;

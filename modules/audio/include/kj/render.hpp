@@ -27,7 +27,8 @@ struct TickRange {
 inline constexpr unsigned render_max_seconds = 120;
 inline constexpr unsigned render_min_preroll_seconds = 2;
 inline constexpr unsigned render_max_preroll_seconds = 10;
-inline constexpr std::uint64_t render_max_note_frames = 60'000'000;
+// 40 effects over render_max_seconds at 48 kHz with their pre-roll (ADR-047).
+inline constexpr std::uint64_t render_max_note_frames = 256'000'000;
 inline constexpr unsigned render_min_rate = 8'000;
 inline constexpr unsigned render_max_rate = 192'000;
 

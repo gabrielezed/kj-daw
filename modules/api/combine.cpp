@@ -485,6 +485,8 @@ private:
                 result[name] = *t;
             } else if (kind == "automation" || kind == "control") {
                 result[name] = "";
+            } else if (kind == "insert" && name.starts_with("state.audio.")) {
+                result[name] = "0"; // Asset zero clears a binding.
             } else if (kind == "audioItem" && name.starts_with("takes.")) {
                 result[name] = "";
             } else if (instrument_switched &&
@@ -1143,6 +1145,14 @@ private:
                                                     text("parameter", record_text(parameter)),
                                                     {{"value", record_text(encoded)}, record_text(encoded)}});
             });
+            for (const auto& [name, val] : fields) {
+                if (!name.starts_with("state.audio.")) continue;
+                left.erase(name);
+                if (const auto asset = mapped("asset", val))
+                    step(key, "inserts.bind-audio", {number("channel", *channel), number("slot", *id),
+                                                     text("binding", record_text(name.substr(12))), number("asset", *asset)});
+                else issue(key, name, "The bound audio asset is not in ours");
+            }
             if (use({"state.opaque"})) issue(key, "state.opaque", "Opaque plug-in state cannot be written by a transaction");
         } else if (kind == "source") {
             if (use({"name"})) step(key, "sources.rename", {number("source", *id), text("name", value("name"))});
@@ -1191,6 +1201,10 @@ private:
                     left.erase("offset");
                 }
             }
+            // The edits below move a snap point with its sound, so it is put in place last.
+            const bool snap_changed = use({"snap"});
+            if (const auto* cur = find_region(*scratch_.snapshot().project, *id); cur && cur->snap)
+                step(key, "audio-regions.set-snap", {number("region", *id), number("snap", "0")});
             const bool track_changed = use({"track"});
             const bool trim_changed = use({"offset", "frames"});
             const bool start_changed = use({"start"});
@@ -1227,6 +1241,9 @@ private:
                       flag("reversed", value("reversed")), number("colour", value("colour"))});
             if (use({"group"}))
                 step(key, "audio-regions.set-group", {number("region", *id), number("group", value("group"))});
+            if (const auto* cur = find_region(*scratch_.snapshot().project, *id);
+                cur && (snap_changed || value("snap") != "0") && std::to_string(cur->snap) != value("snap"))
+                step(key, "audio-regions.set-snap", {number("region", *id), number("snap", value("snap"))});
         } else if (kind == "pattern") {
             if (use({"name"})) step(key, "patterns.rename", {number("pattern", *id), text("name", value("name"))});
             if (use({"length"})) step(key, "patterns.resize", {number("pattern", *id), number("length", value("length"))});

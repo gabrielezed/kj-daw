@@ -268,6 +268,8 @@ struct AudioRegion {
     // a source window; fades and everything on the timeline count played frames, still at the asset's rate.
     std::uint32_t stretch{unit_stretch};
     int pitch{};
+    // Format 30 snap point: the source frames that play before the accent, 0 for none (ADR-097).
+    std::uint64_t snap{};
     bool operator==(const AudioRegion&) const = default;
 };
 
@@ -379,6 +381,8 @@ struct AudioLevels {
 AudioLevels measure_levels(const AudioAssetContent&, std::uint64_t offset, std::uint64_t frames);
 // API-010: the device's bound audio as a provider operation reads it; `missing` names an unavailable binding.
 std::vector<ResolvedAudioAsset> resolve_device_audio(const Project&, const InstrumentProvider&, const DeviceState&);
+// The same without the bindings whose audio is unavailable. Effects run without it (ADR-096).
+std::vector<ResolvedAudioAsset> available_device_audio(const Project&, const InstrumentProvider&, const DeviceState&);
 // The take gain in centi-dB that brings `peak` to `target` centi-dBFS, as Normalize Items sets it.
 // Silence needs no gain and returns 0.
 int normalization_take_gain(float peak, int target = 0) noexcept;
@@ -418,5 +422,9 @@ std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& c
 double automation_value(const Automation&, Tick, ParameterScale scale = ParameterScale::linear, double low = 0, double high = 1) noexcept;
 // Project tick just past the last frame of the region under the project's tempo map.
 Tick region_end(const Project&, const AudioRegion&);
+// The tick where the snap point lands, or the start of a region without one.
+Tick region_anchor(const Project&, const AudioRegion&);
+// The start that puts the snap point on `at`. Throws when the region would begin before the project.
+Tick start_for_anchor(const Project&, const AudioRegion&, Tick at);
 
 } // namespace kj

@@ -68,6 +68,12 @@ The desktop runs on Windows x64. The core and the command-line tool also build o
     <td align="center"><a href="docs/engineering/native-distortion.md">Distortion</a>, seven styles</td>
     <td align="center"><a href="docs/engineering/native-envelope.md">Envelope</a>, started by notes, level, hits or tempo</td>
   </tr>
+  <tr>
+    <td align="center" colspan="2"><img width="50%" src="docs/images/ir-loader.png" alt="IR Loader panel with two impulse responses and their frequency response"></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><a href="docs/engineering/native-convolver.md">IR Loader</a>, cabinets and rooms without latency</td>
+  </tr>
 </table>
 
 **Working with samples.** The Sampler slices and loops audio. KJ finds the notes, likely keys and tempo of a recording, and **FITS HERE?** says where it clashes with the tracks under it and which transpositions may sit better. It is advice: you listen and decide.

@@ -193,6 +193,9 @@ async def run(args):
             await tool("export_wav", base=base, name="Mix", tail="full", silence_db=-70, error="invalid")
             second = await exported(await confirmed("allow-second", "export_wav", base=base, name="Drop A",
                                                     sample_format="pcm24", dither=True, tail="trim", silence_db=-70))
+            # #245: a plug-in window had changes. The musician exported without them, and the result says so.
+            window, = second["pendingEditors"]
+            assert window["slotId"] == "0" and window["name"] and window["channelName"], second
             assert second["fileName"] == "Drop A 2.wav" and second["clippedSamples"] == second["wholeRenderPreClampOverRangeSamples"], second
             assert second["format"] == {"sampleRateHz": 48000, "channels": 2, "samples": "pcm24", "dither": True}, second
             assert second["peakDbfs"] <= second["truePeakDbtp"] + 0.01 and second["integratedLufs"] < 0, second
@@ -268,8 +271,11 @@ async def run(args):
             status = await tool_status(client)
             base = status["revision"]
             assert not status["confirmationRequired"] and status["destination"]["confirmationRequired"], status
-            await exported(await confirmed("first-export", "export_wav", base=base, name="First"))
+            first = await exported(await confirmed("first-export", "export_wav", base=base, name="First"))
             status = await tool_status(client)
+            # #245: here the musician applied the open plug-in window first, which made one revision.
+            assert "pendingEditors" not in first and int(status["revision"]) == int(base) + 1, (first, status)
+            base = status["revision"]
             assert status["destination"]["belongsToProject"] and not status["destination"]["confirmationRequired"], status
             saved = await tool("project_save_as", base=base, name="Second")
             assert saved["state"] == "completed", saved

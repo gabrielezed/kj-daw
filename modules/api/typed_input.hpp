@@ -60,6 +60,14 @@ std::optional<Integer> exact_integer(const Value& value) {
     return {};
 }
 
+// The type of a declared field without the mark that makes it optional, and whether it had one.
+inline std::pair<std::string_view, bool> declared_type(std::string_view field) {
+    auto type = field.substr(std::min(field.find(':'), field.size() - 1) + 1);
+    const bool optional = type.ends_with('?');
+    if (optional) type.remove_suffix(1);
+    return {type, optional};
+}
+
 // The fields of one operation in the order of its declaration, from a text record or from typed values. Every operation
 // has one parser for both.
 class Input {
@@ -76,9 +84,21 @@ public:
         const auto name = field.substr(0, colon);
         const auto* value = find_value(*values_, name);
         if (!value || std::holds_alternative<std::monostate>(value->data))
-            reject_field(name, "a value of type " + std::string(field.substr(colon + 1)), "nothing");
+            reject_field(name, "a value of type " + std::string(declared_type(field).first), "nothing");
         return {name, *value};
     }
+
+    // True when the next optional field was given. Leaves out the field otherwise. Optional fields come last.
+    bool given() {
+        if (record_) return record_->more();
+        const auto field = declaration_.substr(0, declaration_.find(' '));
+        const auto* value = find_value(*values_, field.substr(0, field.find(':')));
+        if (value && !std::holds_alternative<std::monostate>(value->data)) return true;
+        declaration_.remove_prefix(std::min(field.size() + 1, declaration_.size()));
+        return false;
+    }
+    template<class Integer> Integer integer_or(Integer initial) { return given() ? integer<Integer>() : initial; }
+    bool flag_or(bool initial) { return given() ? flag() : initial; }
 
     template<class Integer> Integer integer() {
         if (record_) return record_->integer<Integer>();

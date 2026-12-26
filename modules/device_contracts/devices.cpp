@@ -298,6 +298,10 @@ void check_operations(const InstrumentProvider& provider) {
             }
         }
     }
+    if (const auto& support = provider.from_audio; support &&
+        (!support->make ||
+         std::ranges::find(provider.audio_bindings, support->binding, &AudioBindingDescriptor::id) == provider.audio_bindings.end()))
+        throw Error(ErrorCode::invalid, "Invalid audio selection support");
     if (const auto& divisions = provider.divisions; divisions &&
         (!divisions->read || !divisions->write || !divisions->maximum || !valid_name(divisions->label) ||
          std::ranges::find(provider.audio_bindings, divisions->binding, &AudioBindingDescriptor::id) == provider.audio_bindings.end()))
@@ -516,11 +520,18 @@ const ParameterDescriptor& provider_parameter(const InstrumentProvider& provider
     if (found == provider.parameters.end()) throw Error(ErrorCode::invalid, "Unknown device parameter");
     return *found;
 }
+
+const AudioBindingDescriptor& provider_binding(const InstrumentProvider& provider, std::string_view id) {
+    const auto found = std::ranges::find(provider.audio_bindings, id, &AudioBindingDescriptor::id);
+    if (found == provider.audio_bindings.end()) throw Error(ErrorCode::invalid, "Unknown device audio binding");
+    return *found;
+}
 }
 
 void DeviceCatalog::admit_effect(std::shared_ptr<const InstrumentProvider> provider) {
-    if (!provider || !provider->create_processor || !provider->audio_bindings.empty())
-        throw Error(ErrorCode::invalid, "Processor effects require a retained processor without audio bindings");
+    // An effect starts before anything is bound to it, so its audio is always optional (ADR-096).
+    if (!provider || !provider->create_processor || std::ranges::any_of(provider->audio_bindings, &AudioBindingDescriptor::required))
+        throw Error(ErrorCode::invalid, "Processor effects require a retained processor whose audio bindings are optional");
     const DeviceCatalog validated({provider.get()}, {});
     (void)validated;
     std::unique_lock lock(mutex_);
@@ -564,8 +575,9 @@ DeviceState DeviceCatalog::effective_effect(const DeviceState& original, Check c
         throw Error(ErrorCode::missing, "Effect provider or state schema is unavailable: " + original.type);
     auto state = original.schema == provider->schema ? original : provider->migrate(original);
     validate_device_state(state);
-    if (state.type != provider->id || state.schema != provider->schema || !state.audio_bindings.empty())
+    if (state.type != provider->id || state.schema != provider->schema)
         throw Error(ErrorCode::invalid, "Invalid migrated effect identity");
+    for (const auto& entry : state.audio_bindings) provider_binding(*provider, entry.id);
     for (const auto& entry : state.parameters) validate_parameter(provider_parameter(*provider, entry.id), entry.value);
     for (const auto& descriptor : provider->parameters)
         if (!provider->sparse_parameters && !device_value(state, descriptor.id)) {
@@ -580,6 +592,12 @@ const ParameterDescriptor& DeviceCatalog::effect_parameter(const DeviceState& st
     const auto* provider = processor_effect(state.type);
     if (!provider) throw Error(ErrorCode::missing, "Effect provider is unavailable");
     return provider_parameter(*provider, id);
+}
+
+const AudioBindingDescriptor& DeviceCatalog::effect_audio_binding(const DeviceState& state, std::string_view id) const {
+    const auto* provider = processor_effect(state.type);
+    if (!provider) throw Error(ErrorCode::missing, "Effect provider is unavailable");
+    return provider_binding(*provider, id);
 }
 
 int DeviceCatalog::effective_automation(const DeviceState& state, std::string_view parameter, int value) const {
@@ -663,9 +681,7 @@ const ParameterDescriptor& DeviceCatalog::parameter(const DeviceState& state, st
 const AudioBindingDescriptor& DeviceCatalog::audio_binding(const DeviceState& state, std::string_view id) const {
     const auto* provider = resolve(state);
     if (!provider) throw Error(ErrorCode::missing, "Instrument provider or state schema is unavailable");
-    const auto found = std::ranges::find(provider->audio_bindings, id, &AudioBindingDescriptor::id);
-    if (found == provider->audio_bindings.end()) throw Error(ErrorCode::invalid, "Unknown instrument audio binding");
-    return *found;
+    return provider_binding(*provider, id);
 }
 
 AudioAssetId bound_audio_asset(const DeviceState& state, std::string_view id) noexcept {

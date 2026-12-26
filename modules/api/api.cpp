@@ -12,6 +12,7 @@
 #include <locale>
 #include <iterator>
 #include <map>
+#include <set>
 #include <optional>
 #include <utility>
 #include <sstream>
@@ -369,6 +370,10 @@ constexpr std::array operations{
         "tracks.set-audio", "track:trackId asset:audioAssetId start:tick", "audioRegion"),
     operation<[](Input& r) { return MoveTrack{entity<TrackId>(r), entity<TrackId>(r), r.integer<std::size_t>()}; }>(
         "tracks.move", "track:trackId parent:trackId position:u32"),
+    operation<[](Input& r) {
+        return AddInstrumentFromItem{entity<AudioRegionId>(r), r.name(), r.integer_or<std::uint64_t>(0), r.integer_or<std::uint64_t>(0),
+                                     r.flag_or(false)};
+    }>("tracks.add-from-item", "region:audioRegionId type:string offset:u32? frames:u32? slices:u32?", "track"),
     operation<[](Input& r) { return SplitClip{entity<ClipId>(r), tick(r)}; }>("clips.split", "clip:clipId at:tick", "clip"),
     operation<[](Input& r) {
         return AddAudioRegion{entity<TrackId>(r), entity<AudioAssetId>(r), tick(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
@@ -378,6 +383,22 @@ constexpr std::array operations{
     operation<[](Input& r) {
         return TrimAudioRegion{entity<AudioRegionId>(r), tick(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
     }>("audio-regions.trim", "region:audioRegionId start:tick offset:u32 frames:u32"),
+    // Optional fields (`?`) come last and take their default when left out (ADR-097).
+    operation<[](Input& r) {
+        return PlaceAudioRegion{entity<TrackId>(r), entity<AudioAssetId>(r), tick(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>(),
+                                r.integer_or<std::uint64_t>(0), r.integer_or(unit_stretch), r.integer_or(0), r.integer_or<std::uint64_t>(0),
+                                r.integer_or<std::uint64_t>(0), r.integer_or(0), r.flag_or(false)};
+    }>("audio-regions.place", "track:trackId asset:audioAssetId at:tick offset:u32 frames:u32 snap:u32? stretch:u32? pitch:i32? fadeIn:u32? "
+                              "fadeOut:u32? gain:i32? reversed:u32?", "audioRegion"),
+    operation<[](Input& r) { return AlignAudioRegion{entity<AudioRegionId>(r), entity<TrackId>(r), tick(r)}; }>(
+        "audio-regions.align", "region:audioRegionId track:trackId at:tick"),
+    operation<[](Input& r) { return DuplicateAudioRegion{entity<AudioRegionId>(r), entity<TrackId>(r), tick(r)}; }>(
+        "audio-regions.duplicate", "region:audioRegionId track:trackId at:tick", "audioRegion"),
+    operation<[](Input& r) {
+        return RepeatAudioRegion{entity<AudioRegionId>(r), r.integer<std::uint32_t>(), tick(r), r.integer_or(0), r.integer_or(0)};
+    }>("audio-regions.add-repeats", "region:audioRegionId count:u32 step:tick pitch:i32? gain:i32?", "audioRegion"),
+    operation<[](Input& r) { return SetRegionSnap{entity<AudioRegionId>(r), r.integer<std::uint64_t>()}; }>(
+        "audio-regions.set-snap", "region:audioRegionId snap:u32"),
     operation<[](Input& r) { return SplitAudioRegion{entity<AudioRegionId>(r), tick(r)}; }>(
         "audio-regions.split", "region:audioRegionId at:tick", "audioRegion"),
     operation<[](Input& r) { return RemoveAudioRegion{entity<AudioRegionId>(r)}; }>(
@@ -416,6 +437,8 @@ constexpr std::array operations{
     }>("inserts.set-key", "channel:channelId slot:slotId source:channelId pre:u32"),
     operation<[](Input& r) { return SetInsertNotes{r.integer<std::uint64_t>(), entity<SlotId>(r), entity<TrackId>(r)}; }>(
         "inserts.set-notes", "channel:channelId slot:slotId source:trackId"),
+    operation<[](Input& r) { return BindInsertAudio{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), entity<AudioAssetId>(r)}; }>(
+        "inserts.bind-audio", "channel:channelId slot:slotId binding:string asset:audioAssetId"),
     operation<[](Input& r) { return SetInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), r.integer<int>()}; }>(
         "inserts.set", "channel:channelId slot:slotId value:i32"),
     operation<[](Input& r) {
@@ -528,20 +551,23 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         const auto field = input.substr(0, end);
         const auto colon = field.find(':');
         const auto key = field.substr(0, colon);
-        const auto type = field.substr(colon + 1);
+        const auto [type, optional] = typed_input::declared_type(field);
+        const bool placed = operation_name.starts_with("audio-regions.") && key == "at" && operation_name != "audio-regions.split";
         if (!first) out << ',';
         first = false;
-        out << "{\"name\":\"" << key << "\",\"type\":\"" << type << "\",\"required\":true";
+        out << "{\"name\":\"" << key << "\",\"type\":\"" << type << "\",\"required\":" << (optional ? "false" : "true");
         if ((key == "offset" || key == "frames") && type == "u32") {
-            out << ",\"unit\":\"asset-frame\",\"minimum\":" << (key == "frames" ? 1 : 0)
+            out << ",\"unit\":\"asset-frame\",\"minimum\":" << (key == "frames" && !optional ? 1 : 0)
                 << ",\"maximum\":" << max_audio_asset_samples;
+            if (optional) out << ",\"default\":0,\"meaning\":\"part of the item in frames of its source; without both, the whole item\"";
         } else if (type == "tick") {
             const auto unit = (key == "at" || key == "end") ? "project-tick" : key != "start" ? "tick" : operation_name == "sources.add-note" ? "source-tick" :
                               operation_name.starts_with("midi.") ? "clip-tick" : "project-tick";
-            out << ",\"unit\":\"" << unit << "\",\"minimum\":" << (key == "offset" ? -max_tick : key == "start" || operation_name.starts_with("markers.") ? 0 : 1)
+            out << ",\"unit\":\"" << unit << "\",\"minimum\":" << (key == "offset" ? -max_tick : key == "start" || placed || operation_name.starts_with("markers.") ? 0 : 1)
                 << ",\"maximum\":" << max_tick;
+            if (placed) out << ",\"meaning\":\"where the snap point lands, or the start of an item without one\"";
         } else if (operation_name.starts_with("audio-regions.") && key == "pitch") {
-            // Items move in cents; the notes below in semitones.
+            // Items move in cents; the notes below in semitones. A repeat adds them to every copy.
             out << ",\"unit\":\"cents\",\"minimum\":" << -max_region_pitch << ",\"maximum\":" << max_region_pitch << ",\"default\":0";
         } else if (key == "pitch" || key == "velocity" || key == "semitones") {
             out << ",\"unit\":\"" << (key == "velocity" ? "midi-velocity" : "semitone")
@@ -556,6 +582,12 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"minimum\":1,\"maximum\":32";
         } else if (key == "fadeIn" || key == "fadeOut") {
             out << ",\"unit\":\"asset-frame\",\"minimum\":0,\"maximum\":" << max_audio_asset_samples;
+            if (optional) out << ",\"default\":0";
+        } else if (operation_name.starts_with("audio-regions.") && key == "snap") {
+            out << ",\"unit\":\"asset-frame\",\"minimum\":0,\"maximum\":" << max_audio_asset_samples - 1
+                << ",\"default\":0,\"meaning\":\"source frames that play before the accent, 0 for none\"";
+        } else if (operation_name == "audio-regions.add-repeats" && key == "count") {
+            out << ",\"minimum\":1,\"maximum\":" << max_batch;
         } else if (operation_name == "automation.repeat-range" && key == "times") {
             out << ",\"minimum\":1,\"maximum\":" << max_automation_points;
         } else if (type == "automationPoints") {
@@ -616,8 +648,10 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (key == "colour") {
             out << ",\"encoding\":\"0xRRGGBB as decimal, 0 for the track colour\",\"minimum\":0,\"maximum\":16777215,\"default\":0";
         } else if (key == "mute" || key == "solo" || key == "inverted" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||
-                   key == "select" || key == "others" || key == "ramp" || key == "pre") {
+                   key == "select" || key == "others" || key == "ramp" || key == "pre" ||
+                   key == "slices") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
+            if (key == "slices") out << ",\"meaning\":\"1 gives each hit in the selection its own key\"";
         } else if (key == "enabled") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":1";
         } else if ((operation_name == "pattern-lanes.reorder" || operation_name == "tracks.move") && key == "position") {
@@ -628,7 +662,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"minimum\":0,\"maximum\":4294967295,\"default\":0";
         } else {
             const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
-                                     ((operation_name == "routing.output" || operation_name == "routing.send") && key == "destination") || key == "channel" || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
+                                     ((operation_name == "routing.output" || operation_name == "routing.send") && key == "destination") || key == "channel" || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "inserts.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
                                      ((operation_name == "pattern-lanes.add" || operation_name == "inserts.set-key" || operation_name == "inserts.set-notes") && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
@@ -653,7 +687,7 @@ CommandFault unread_field(const Record& record, std::string_view input, const st
     }
     const auto field = input.substr(0, input.find(' '));
     const auto colon = field.find(':');
-    const auto type = field.substr(colon + 1);
+    const auto type = typed_input::declared_type(field).first;
     where.field = field.substr(0, colon);
     if (type == "automationPoints") where.expected = "tick:value,tick:value~curve,...";
     else if (type == "noteList") where.expected = "start,duration,pitch,velocity;...";
@@ -837,7 +871,7 @@ NamedBatch read_named_batch(const std::string& batch, const PreviewBatch& previe
         for (std::size_t i = 0; i < words.size(); ++i) {
             std::string type;
             if (i) fields >> type;
-            type.erase(0, type.find(':') + 1);
+            type = typed_input::declared_type(type).first;
             if (i) text += ' ';
             const bool many = type.ends_with("Ids");
             if (!many && !type.ends_with("Id")) { text += words[i]; continue; }
@@ -928,7 +962,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
-                         op.name == "tracks.set-audio" || op.name == "tracks.set-polarity" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name == "tracks.move" || op.name == "clips.split" ||
+                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name == "tracks.move" || op.name == "clips.split" ||
                          op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
@@ -943,7 +977,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         }
         if (op.name.starts_with("devices.") && profile != Discovery::devices && !assets) continue;
         if (op.name.starts_with("assets.") && !assets) continue;
-        if (op.name == "devices.bind-audio" && !assets) continue;
+        if ((op.name == "devices.bind-audio" || op.name == "inserts.bind-audio") && !assets) continue;
         emit(op.name, op.input, op.creates, [&] { write_fields(stream, op.input, op.name); });
     }
     stream << "\n]";
@@ -1014,6 +1048,11 @@ void write_asset_page(std::ostream& out, const Snapshot& snapshot, AudioAssetId 
     out << '}';
 }
 
+bool contains_text(std::string_view text, std::string_view part) {
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+    return !std::ranges::search(text, part, {}, lower, lower).empty() || part.empty();
+}
+
 void write_edit_receipt(std::ostream& out, Revision base, const EditResult& result, bool preview, const BatchNames* names) {
     const auto ids = [&](const auto& values) {
         out << '[';
@@ -1034,6 +1073,57 @@ void write_edit_receipt(std::ostream& out, Revision base, const EditResult& resu
     ids(result.created_timing);
     out << ",\"createdAssets\":";
     ids(result.created_assets);
+    if (result.solo_changed) out << ",\"soloChanged\":true";
+    if (names) {
+        out << ",\"names\":";
+        write_batch_names(out, *names);
+    }
+    out << '}';
+}
+
+void write_short_receipt(std::ostream& out, Revision base, const EditResult& result, bool preview, const BatchNames* names) {
+    const auto& project = *result.state.project;
+    const std::set<std::uint64_t> created(result.created.begin(), result.created.end());
+    const std::set<std::uint64_t> timing(result.created_timing.begin(), result.created_timing.end());
+    std::map<std::string_view, std::vector<std::uint64_t>> kinds;
+    const auto keep = [&](std::string_view kind, const auto& items, const std::set<std::uint64_t>& ids) {
+        for (const auto& item : items)
+            if (ids.contains(item.id.value)) kinds[kind].push_back(item.id.value);
+    };
+    std::size_t notes = 0;
+    keep("tracks", project.tracks, created);
+    for (const auto& track : project.tracks) {
+        keep("clips", track.clips, created);
+        keep("audioItems", track.regions, created);
+        keep("sends", track.sends, created);
+        keep("inserts", track.inserts, created);
+    }
+    keep("groups", project.groups, created);
+    for (const auto& group : project.groups) keep("inserts", group.inserts, created);
+    keep("inserts", project.master_inserts, created);
+    keep("patterns", project.patterns, created);
+    for (const auto& pattern : project.patterns) keep("patternLanes", pattern.lanes, created);
+    keep("patternPlacements", project.pattern_placements, created);
+    keep("markers", project.markers, created);
+    keep("relations", project.relations, created);
+    keep("tempoPoints", project.tempos, timing);
+    keep("meterPoints", project.meters, timing);
+    for (const auto& source : project.sources)
+        notes += static_cast<std::size_t>(std::ranges::count_if(source.notes, [&](const Note& note) { return created.contains(note.id.value); }));
+    for (const auto id : result.created_sources) kinds["sources"].push_back(id.value);
+    for (const auto id : result.created_assets) kinds["assets"].push_back(id.value);
+
+    out << "{\"revision\":\"" << (preview ? base : result.state.revision) << '"';
+    if (preview) out << ",\"candidateRevision\":\"" << result.state.revision << '"';
+    out << ",\"changed\":" << (result.state.revision != base ? "true" : "false") << ",\"objects\":{";
+    bool first = true;
+    for (const auto& [kind, ids] : kinds) {
+        out << (first ? "\"" : ",\"") << kind << "\":[";
+        first = false;
+        for (std::size_t i = 0; i < ids.size(); ++i) out << (i ? ",\"" : "\"") << ids[i] << '"';
+        out << ']';
+    }
+    out << "},\"noteCount\":" << notes;
     if (result.solo_changed) out << ",\"soloChanged\":true";
     if (names) {
         out << ",\"names\":";
@@ -1242,7 +1332,16 @@ void write_operations(std::ostream& stream, const InstrumentProvider& provider, 
 }
 }
 
-void write_effect_state(std::ostream& stream, const DeviceState& state) {
+namespace {
+void write_audio_bindings(std::ostream& stream, const DeviceState& state) {
+    stream << ",\"audioBindings\":{";
+    for (std::size_t i = 0; i < state.audio_bindings.size(); ++i)
+        stream << (i ? "," : "") << std::quoted(state.audio_bindings[i].id) << ":\"" << state.audio_bindings[i].asset.value << '"';
+    stream << '}';
+}
+}
+
+void write_effect_state(std::ostream& stream, const DeviceState& state, bool audio) {
     stream << "{\"deviceType\":" << std::quoted(state.type) << ",\"schema\":" << state.schema
            << ",\"opaqueBytes\":" << state.opaque.size() << ",\"parameters\":{";
     bool first = true;
@@ -1252,7 +1351,9 @@ void write_effect_state(std::ostream& stream, const DeviceState& state) {
         stream << std::quoted(parameter.id) << ':';
         write_value(stream, parameter.value);
     }
-    stream << "}}";
+    stream << '}';
+    if (audio || !state.audio_bindings.empty()) write_audio_bindings(stream, state);
+    stream << '}';
 }
 
 namespace {
@@ -1263,6 +1364,18 @@ void write_kernel_effect(std::ostream& stream, const EffectProvider& effect, boo
            << ",\"maximum\":" << effect.maximum << ",\"default\":" << effect.initial;
     if (describe) stream << ",\"parameters\":[]";
     stream << '}';
+}
+
+// What devices.bind-audio and inserts.bind-audio can assign.
+void write_binding_types(std::ostream& stream, const InstrumentProvider& provider) {
+    stream << ",\"audioBindings\":[";
+    for (std::size_t i = 0; i < provider.audio_bindings.size(); ++i) {
+        const auto& binding = provider.audio_bindings[i];
+        stream << (i ? "," : "") << "{\"id\":" << std::quoted(binding.id) << ",\"label\":" << std::quoted(binding.label)
+               << ",\"category\":\"audio-asset\",\"required\":" << (binding.required ? "true" : "false")
+               << ",\"maxChannels\":" << binding.max_channels << ",\"maxItems\":1}";
+    }
+    stream << ']';
 }
 
 // One instrument or processor effect. `contents` writes its parameters and operations, or what stands in for them.
@@ -1286,6 +1399,7 @@ void write_device_type(std::ostream& stream, const ListedDevice& device, bool in
         if (provider.note_input)
             stream << ",\"noteInput\":{\"operation\":\"inserts.set-notes\",\"source\":\"track whose notes play the effect, muted or not, "
                       "0 for the effect's own track\"}";
+        if (include_audio && !provider.audio_bindings.empty()) write_binding_types(stream, provider);
         if (!provider.readings.empty()) {
             stream << ",\"readings\":[";
             for (std::size_t i = 0; i < provider.readings.size(); ++i) {
@@ -1317,6 +1431,9 @@ void write_device_type(std::ostream& stream, const ListedDevice& device, bool in
                   "\"continuous parameters the provider marks automatable\"}}";
         return;
     }
+    if (const auto& support = provider.from_audio)
+        stream << ",\"fromAudioItem\":{\"operation\":\"tracks.add-from-item\",\"query\":\"instrument_from_item\",\"slices\":"
+               << (support->slices ? "true" : "false") << '}';
     // ADR-058: lanes on the track, and the MIDI controls of sources this instrument follows.
     stream << ",\"automation\":{\"operation\":\"automation.set\",\"slot\":\"0\",\"parameter\":\"instrument:PARAMETER\","
               "\"encoding\":\"thousandths of the unit from minimum to maximum where the parameter has a scale, "
@@ -1329,16 +1446,8 @@ void write_device_type(std::ostream& stream, const ListedDevice& device, bool in
                   "\"note\":\"pitch bend over the bend range parameter, volume, expression and sustain pedal\"}";
     else stream << "{\"controls\":[]}";
     if (include_audio) {
-        stream << ",\"postNoteSeconds\":" << provider.post_note_seconds << ",\"audioBindings\":[";
-        bool first_binding = true;
-        for (const auto& binding : provider.audio_bindings) {
-            if (!first_binding) stream << ',';
-            first_binding = false;
-            stream << "{\"id\":" << std::quoted(binding.id) << ",\"label\":" << std::quoted(binding.label)
-                << ",\"category\":\"audio-asset\",\"required\":" << (binding.required ? "true" : "false")
-                << ",\"maxChannels\":" << binding.max_channels << ",\"maxItems\":1}";
-        }
-        stream << ']';
+        stream << ",\"postNoteSeconds\":" << provider.post_note_seconds;
+        write_binding_types(stream, provider);
     }
     stream << '}';
 }
@@ -1400,10 +1509,6 @@ std::vector<std::string> device_rows(std::span<const ListedDevice> devices, bool
     return rows;
 }
 
-bool contains_text(std::string_view text, std::string_view part) {
-    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
-    return !std::ranges::search(text, part, {}, lower, lower).empty() || part.empty();
-}
 }
 
 void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, bool historical, bool include_audio,
@@ -1536,16 +1641,7 @@ void write_instrument_state(std::ostream& stream, const DeviceCatalog& catalog, 
         write_value(stream, parameter.value);
     }
     stream << '}';
-    if (include_audio) {
-        stream << ",\"audioBindings\":{";
-        bool first_binding = true;
-        for (const auto& binding : state.audio_bindings) {
-            if (!first_binding) stream << ',';
-            first_binding = false;
-            stream << std::quoted(binding.id) << ":\"" << binding.asset.value << '"';
-        }
-        stream << '}';
-    }
+    if (include_audio) write_audio_bindings(stream, state);
     stream << '}';
 }
 

@@ -229,6 +229,19 @@ async def run_path(args):
             assert table["rows"][0]["kind"] == "mix"
             assert tracks[0]["id"] in [row.get("id") for row in table["rows"]]
             assert all(len(row["sections"]) == len(table["sections"]) >= 1 for row in table["rows"])
+            # #243: the mix alone, of the project and of a candidate that nobody committed.
+            loudness = {}
+            for name, operations in (("project", None), ("candidate", [op("tracks.set-gain", track=tracks[0]["id"], gain=-6000)])):
+                more = {"operations": operations} if operations else {}
+                receipt = await call(operator, "analyze_tracks", session=session, base=base, mix_only=True, **more)
+                held.append(("analysis", receipt["jobId"]))
+                alone = await ready("analysis", receipt["jobId"])
+                assert alone["state"] == "completed" and [row["kind"] for row in alone["table"]["rows"]] == ["mix"], alone
+                column = [entry["name"] for entry in alone["table"]["columns"]].index("loudness.samplePeakDbfs")
+                loudness[name] = alone["table"]["rows"][0]["whole"][column]
+                await job("analysis", "release", receipt["jobId"])
+                held.remove(("analysis", receipt["jobId"]))
+            assert loudness["candidate"] is None or loudness["candidate"] < loudness["project"] - 1, loudness
             await call(operator, "analyze_tracks", session=session, base=base, tracks=[999999], error="missing")
             await call(operator, "analyze_tracks", session=session, base=str(int(base) - 1), error="conflict")
             await call(rendering, "analyze_tracks", session=session, base=base, error="permission")

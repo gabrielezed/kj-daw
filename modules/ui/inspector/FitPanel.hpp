@@ -355,7 +355,7 @@ private:
         const auto change = result->change(shift);
         std::vector<Command> commands;
         if (change.stretch != item->stretch || change.pitch != item->pitch) commands.push_back(SetRegionTimePitch{region, change.stretch, change.pitch});
-        if (change.start != item->start)
+        if (change.start != item->start || item->snap) // A new length keeps the snap point in place, not the start.
             for (const auto& track : state.view.project->tracks)
                 if (holds(track.regions, region, &AudioRegion::id)) commands.push_back(MoveAudioRegion{region, track.id, change.start});
         if (commands.empty()) return;

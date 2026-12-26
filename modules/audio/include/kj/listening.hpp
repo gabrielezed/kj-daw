@@ -160,6 +160,7 @@ struct ListeningTableRequest {
     std::vector<const ListeningAnalyzer*> analyzers;
     unsigned bars{};               // Section length in bars. Zero uses the named sections, or 8 bars without any.
     std::vector<TrackId> tracks{}; // Empty measures every track that sounds, and every group.
+    bool mix_only{};               // Measures only the mix, which is much faster.
 };
 
 struct ListeningTable {

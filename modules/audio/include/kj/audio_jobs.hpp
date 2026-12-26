@@ -3,6 +3,7 @@
 #include <kj/analysis.hpp>
 #include <kj/fit.hpp>
 #include <kj/listening.hpp>
+#include <kj/render_limits.hpp>
 #include <kj/sample_analysis.hpp>
 
 #include <chrono>
@@ -79,6 +80,7 @@ struct AudioJobInfo {
     std::string error;         // Stable code, empty unless the job failed.
     std::string error_message; // Reason for people and agents, never a file path.
     std::string error_limit, error_actual, error_maximum; // Set when a render budget refused the job.
+    std::optional<RenderLimitError::Fit> error_fits{};    // The longest range that the budget admits.
     unsigned requested_bins{};
     std::uint64_t queue_us{}, run_us{};
 };

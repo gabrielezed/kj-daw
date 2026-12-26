@@ -157,7 +157,7 @@ def compare(text, reads):
         elif record == "lane" and arity(fields, 1, record):
             check(where + " parent", fields[0], channels.get(channel, {}).get("parent"))
         elif record == "region" and len(fields) >= 15 and arity(
-                fields, 15 + 3 * int(fields[14]) + (2 if len(fields) == 17 + 3 * int(fields[14]) else 0), record):
+                fields, max(15 + 3 * int(fields[14]), min(len(fields), 18 + 3 * int(fields[14]))), record):
             row = by_id(channels.get(channel, {}).get("regions", [])).get(fields[0], {})
             names = ("asset", "start", "offsetFrames", "frames", "fadeIn", "fadeOut", "gain", "muted", "reversed",
                      "colour", "group", "takeGain", "take")
@@ -167,7 +167,8 @@ def compare(text, reads):
                 check(f"{where} {key}", str(stored) if key in ("offsetFrames", "frames") else stored,
                       str(read) if key in ("offsetFrames", "frames") else read)
             rest = fields[15 + 3 * int(fields[14]):] or ["1000000", "0"]
-            check(where + " stretch and pitch", [int(value) for value in rest], [row.get("stretch"), row.get("pitch")])
+            check(where + " stretch and pitch", [int(value) for value in rest[:2]], [row.get("stretch"), row.get("pitch")])
+            check(where + " snap", rest[2] if len(rest) > 2 else "0", row.get("snapFrames"))
             takes = row.get("takes", [])
             check(where + " take count", int(fields[14]), len(takes))
             for index, take in enumerate(takes[:int(fields[14])]):
@@ -196,6 +197,8 @@ def compare(text, reads):
             check(where + " device type", fields[0], (device or {}).get("deviceType"))
             check(where + " schema", int(fields[1]), (device or {}).get("schema"))
             check(where + " opaque bytes", int(fields[3]), (device or {}).get("opaqueBytes"))
+        elif record == "insert-audio" and arity(fields, 2, record):
+            check(where + " asset", fields[1], (device or {}).get("audioBindings", {}).get(fields[0]))
         elif record == "clip" and arity(fields, 5, record):
             row = by_id(reads["ordinary_clips"].get(channel[1] if channel else "", [])).get(fields[0], {})
             check(where + " name", fields[1], row.get("name"))
@@ -234,7 +237,7 @@ def compare(text, reads):
         elif record == "end":
             break
         elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "source", "note", "control", "track",
-                            "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device",
+                            "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device", "insert-audio",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
                             "pattern-placement"):
             problems.append(f"persistent record {record!r} has no public-read mapping")

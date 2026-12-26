@@ -48,6 +48,7 @@ set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/apps/desktop/main.cpp"
     "${PROJECT_SOURCE_DIR}/apps/desktop/panels.cpp"
     "${PROJECT_SOURCE_DIR}/providers/native/compressor/panel/compressor_panel.cpp"
+    "${PROJECT_SOURCE_DIR}/providers/native/convolver/panel/convolver_panel.cpp"
     "${PROJECT_SOURCE_DIR}/providers/native/distortion/panel/distortion_panel.cpp"
     "${PROJECT_SOURCE_DIR}/providers/native/drum/panel/drum_panel.cpp"
     "${PROJECT_SOURCE_DIR}/providers/native/envelope/panel/envelope_panel.cpp"

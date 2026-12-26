@@ -17,7 +17,7 @@ if(KJ_CLANG_TIDY)
     find_program(KJ_CLANG_TIDY_EXE clang-tidy REQUIRED)
 endif()
 
-set(KJ_NATIVE_PROVIDERS reference_sine poly_synth sampler drive mix compressor limiter equalizer distortion step_gate wave_synth multiband drum envelope)
+set(KJ_NATIVE_PROVIDERS reference_sine poly_synth sampler drive mix compressor limiter equalizer distortion step_gate wave_synth multiband drum envelope convolver)
 list(JOIN KJ_NATIVE_PROVIDERS "|" KJ_PROVIDER_PATTERN)
 
 function(kj_configure target)
@@ -64,7 +64,7 @@ kj_module(device_contracts modules/device_contracts/devices.cpp modules/device_c
 kj_module(compatibility modules/compatibility/legacy_instruments.cpp)
 kj_module(project modules/project/project.cpp modules/project/timing.cpp modules/project/assets.cpp
     modules/project/project_diff.cpp)
-kj_module(commands modules/commands/session.cpp modules/commands/rendered_audio.cpp)
+kj_module(commands modules/commands/session.cpp modules/commands/rendered_audio.cpp modules/commands/item_instrument.cpp)
 kj_module(api modules/api/api.cpp modules/api/queries.cpp modules/api/legacy_device_api.cpp modules/api/combine.cpp modules/api/json.cpp modules/api/project_plan.cpp modules/api/midi_file.cpp)
 kj_module(signal modules/signal/sample_signal.cpp modules/signal/sample_notes.cpp modules/signal/sample_key.cpp modules/signal/sample_music.cpp modules/signal/sample_attacks.cpp modules/signal/sample_tempo.cpp modules/signal/sample_scales.cpp modules/signal/sample_fit.cpp modules/signal/sample_pair.cpp modules/signal/sample_analysis.cpp modules/signal/spectrum.cpp)
 kj_module(platform modules/platform/atomic_file.cpp modules/platform/output_name.cpp modules/platform/memory_budget.cpp modules/platform/project_file.cpp modules/platform/child_process.cpp)
@@ -99,6 +99,7 @@ foreach(provider ${KJ_NATIVE_PROVIDERS})
     kj_configure(kj_${provider})
 endforeach()
 target_link_libraries(kj_sampler PRIVATE kj_signal)
+target_link_libraries(kj_convolver PRIVATE Threads::Threads)
 target_sources(kj_wave_synth PRIVATE providers/native/wave_synth/parameters.cpp providers/native/wave_synth/tables.cpp
     providers/native/wave_synth/control.cpp providers/native/wave_synth/engine.cpp providers/native/wave_synth/user_waves.cpp
     providers/native/wave_synth/patches.cpp)
@@ -106,7 +107,7 @@ target_sources(kj_drum PRIVATE providers/native/drum/engine.cpp providers/native
 target_sources(kj_multiband PRIVATE providers/native/multiband/engine.cpp)
 add_library(kj_application_devices STATIC apps/composition/devices.cpp)
 target_include_directories(kj_application_devices PUBLIC apps/composition/include)
-target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler kj_drive kj_mix kj_compressor kj_limiter kj_equalizer kj_distortion kj_step_gate kj_wave_synth kj_multiband kj_drum kj_envelope)
+target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler kj_drive kj_mix kj_compressor kj_limiter kj_equalizer kj_distortion kj_step_gate kj_wave_synth kj_multiband kj_drum kj_envelope kj_convolver)
 kj_configure(kj_application_devices)
 add_library(kj_media_services STATIC apps/composition/media_services.cpp)
 target_include_directories(kj_media_services PUBLIC apps/composition/include)

@@ -205,6 +205,10 @@ private:
     void update_notifications();
     juce::TextButton live_request{"Review Connection"};
     void show_live_request();
+    juce::Label editor_wait;
+    juce::TextButton editor_wait_apply{"Apply"}, editor_wait_close{"Close"};
+    void show_editor_wait();
+    void settle_editors(bool close);
     juce::TextButton script_stop{"Stop Script"};
     void show_script();
     void review_connection();
@@ -226,6 +230,7 @@ private:
     std::unique_ptr<juce::CallOutBox> properties_popup;
     void request_editor_close(bool effect, bool discard, std::function<void()> resume = {});
     void service_editor(EditorSession&, bool effect);
+    std::optional<EditorRecord> pending_editor(bool effect) const;
     bool synchronize_editor(EditorSession&, bool effect);
     EditorFactory editor_factory;
     EditorSession editor_session;
@@ -477,8 +482,11 @@ private:
     void finish_wave_export(std::shared_ptr<WaveExportTask>);
     void cancel_wave_export();
     void update_export_progress();
-    void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {});
-    void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base, std::optional<Tick> drop = {});
+    // The insert binding that takes an imported file, in the same undo step.
+    struct AudioTarget { std::uint64_t channel; SlotId slot; std::string binding; };
+    void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {}, std::optional<AudioTarget> target = {});
+    void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base, std::optional<Tick> drop = {},
+                       std::optional<AudioTarget> target = {});
     void show_settings(const juce::String& section);
     void set_dark(bool);
     void set_preview_automation(bool);

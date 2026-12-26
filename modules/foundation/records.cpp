@@ -38,6 +38,8 @@ std::string Record::name() {
 
 bool Record::more() { return (stream_ >> std::ws).peek() != std::char_traits<char>::eof(); }
 
+bool Record::quoted() { return (stream_ >> std::ws).peek() == '"'; }
+
 void Record::end() {
     if ((stream_ >> std::ws).peek() != std::char_traits<char>::eof()) {
         throw Error(ErrorCode::format, "Unexpected trailing field");

@@ -855,7 +855,37 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             "PASS: local WAV import, waveform, search, rename, resource control, piano-roll note, stereo render, Save As and export.\n"
             + (audio ? "PASS: device callback observed playback. " + profile :
                        juce::String("BLOCKED: no audio output for the hardware callback."))), "Cannot record results");
-        done(true);
+        // ADR-096: a file dropped on the audio of an effect, here in the generic editor, is imported and bound in one undo step.
+        const auto owner = state.view.project->tracks.front().id.value;
+        state.commit({AddInsert{owner, "kj.convolver", 0}});
+        const auto slot = state.view.project->tracks.front().inserts.back().id;
+        show_fx_editor(owner, slot);
+        require(fx_controls != nullptr, "The IR Loader did not open");
+        auto* zone = dynamic_cast<juce::FileDragAndDropTarget*>(control<juce::Component>(*fx_controls, "IR B audio"));
+        const juce::StringArray dropped{fixture_file("click.mp3").getFullPathName()};
+        require(zone != nullptr, "The IR Loader has no slot for a file");
+        require(zone->isInterestedInFileDrag(dropped), "A slot refuses an MP3");
+        require(!zone->isInterestedInFileDrag({"demo.txt"}), "A slot takes a text file");
+        const auto before = state.view;
+        zone->filesDropped(dropped, 5, 5);
+        const auto wait = std::make_shared<std::function<void(int)>>();
+        *wait = [this, done, before, owner, slot, wait](int turn) {
+            if (asset_busy && turn < 500) {
+                juce::Timer::callAfterDelay(20, [wait, turn] { (*wait)(turn + 1); });
+                return;
+            }
+            const auto* insert = find_insert(owner, slot);
+            const auto bound = insert ? bound_audio_asset(insert->state, "ir-b") : AudioAssetId{};
+            const bool loaded = state.view.revision == before.revision + 1 && bound.value && bound == state.view.project->assets.back().id;
+            dispatch(undo);
+            const auto* restored = find_insert(owner, slot);
+            const bool ok = loaded && restored && !bound_audio_asset(restored->state, "ir-b").value &&
+                            state.view.project->assets.size() == before.project->assets.size();
+            if (!ok) std::cerr << (loaded ? "Undo did not take a dropped file back\n" : "A dropped file was not imported and bound in one step\n");
+            close_fx_editor();
+            done(ok);
+        };
+        (*wait)(0);
     } catch (const std::exception& error) {
         folder.getChildFile("asset-desktop.txt").replaceWithText("FAIL: " + juce::String(error.what()));
         std::cerr << error.what() << '\n';
@@ -1404,6 +1434,50 @@ bool Workspace::verify_production(const juce::File& folder) {
                         "Normalize Items did not set the take gain");
                 dispatch(undo);
                 require(state.view.project->tracks[0].regions[0].take_gain == 0, "Normalizing did not undo");
+                // #222: a snap point keeps the accent on the grid when the item is copied and repeated.
+                {
+                    const auto items_now = [&]() -> const std::vector<AudioRegion>& { return state.view.project->tracks[0].regions; };
+                    const auto count = items_now().size();
+                    const auto revision = state.view.revision;
+                    state.commit({SetRegionSnap{items_now()[0].id, items_now()[0].frames / 3}});
+                    const auto accented = items_now()[0];
+                    const auto place = arrangement.copy_place(accented);
+                    require(place.value == arrangement.snapped(place.value), "The copy's accent is off the grid");
+                    state.selection.choose_region(state.view.project->tracks[0].id, accented.id, false);
+                    require(keyPressed(juce::KeyPress('d', juce::ModifierKeys::ctrlModifier, 0)) && items_now().size() == count + 1 &&
+                            std::ranges::any_of(items_now(), [&](const AudioRegion& copy) {
+                                return copy.id != accented.id && copy.snap == accented.snap &&
+                                       std::abs(region_anchor(*state.view.project, copy).value - place.value) <= 1;
+                            }), "Ctrl+D did not keep the snap point on the grid");
+                    dispatch(undo);
+                    RepeatPanel panel(theme, 3840, 240);
+                    panel.apply = [&](const RepeatPanel::Repeat& repeat) {
+                        state.commit({RepeatAudioRegion{accented.id, repeat.count, repeat.step, repeat.pitch, repeat.gain}});
+                        return true;
+                    };
+                    panel.semitones = 1;
+                    panel.repeat.onClick();
+                    require(items_now().size() == count + 8 && std::ranges::any_of(items_now(), [](const AudioRegion& copy) { return copy.pitch == 800; }),
+                            "Repeat did not add eight rising copies");
+                    require(image(panel, run.getChildFile("repeat-item.png"), 2), "Repeat capture failed");
+                    dispatch(undo);
+                    require(items_now().size() == count, "Repeat was not one undo step");
+                    // #223: a track that plays the item, made by whichever provider offers it.
+                    const auto tracks_before = state.view.project->tracks.size();
+                    require(!arrangement.item_instruments().empty(), "No instrument can play an audio item");
+                    arrangement.instrument_from_item(accented, 0, false);
+                    const auto& made = *std::ranges::find(state.view.project->tracks, state.selection.track, &Track::id); // The new track is selected.
+                    require(state.view.project->tracks.size() == tracks_before + 1 &&
+                            made.instrument.type == arrangement.item_instruments().front()->id &&
+                            !made.instrument.audio_bindings.empty() && made.instrument.audio_bindings.front().asset == accented.asset,
+                            "The item did not become an instrument track");
+                    dispatch(undo);
+                    dispatch(undo);
+                    require(state.view.project->tracks.size() == tracks_before && !items_now()[0].snap && state.view.revision > revision,
+                            "The new instrument was not one undo step");
+                    state.selection.choose(drums, {}, false);
+                    state.publish();
+                }
                 // Implode Items into Takes turns the pieces into one item with an alternate take; T switches takes.
                 state.commit({SplitAudioRegion{item.id, middle}});
                 state.selection.regions = {state.view.project->tracks[0].regions[0].id, state.view.project->tracks[0].regions[1].id};
@@ -1444,6 +1518,16 @@ bool Workspace::verify_production(const juce::File& folder) {
                 catch (const Error& e) { refused = e.code == ErrorCode::conflict; }
                 request_close([] {});
                 require(refused && checks == 1 && captures == 2, "Silent effect edits escaped Save, render admission or close");
+                // #245: a refusal names the plug-in, its place and the track, and an editor that cannot answer counts too.
+                const EditorRecord silent{state.view.project->tracks.front().id.value, 0,
+                                          state.view.project->tracks.front().instrument.type, EditorPhase::unresponsive, true};
+                const auto& owner = state.view.project->tracks.front().name;
+                require(state.describe_editor(silent).ends_with("the instrument of \"" + owner + "\""), "The editor's place is not named");
+                try { state.refuse_editors({silent}); }
+                catch (const EditorConflict& e) {
+                    require(e.editors.size() == 1 && std::string_view(e.what()).find("does not respond") != std::string_view::npos,
+                            "The refusal does not say that the plug-in is silent");
+                }
             }
             cancelled_save_prompts = 0;
             editor_session.checkpoint = [&] {
@@ -3626,9 +3710,26 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                 require(state.path.filename() == "Chosen.kj", "The chosen location was not used");
             });
             checkpoint("deny-export", [&] { live.decide_file(request(true, L"Drop A.wav", root), false); });
-            checkpoint("allow-export", [&] { live.decide_file(request(true, L"Drop A.wav", root), true); });
+            // #245: a plug-in window with changes that the project does not hold. The export asks what to do with them.
+            const auto real_editors = state.pending_editors;
+            const auto real_apply = state.apply_editors;
+            const auto open_editor = [&] {
+                const auto& first = state.view.project->tracks.front();
+                state.pending_editors = [record = EditorRecord{first.id.value, 0, first.instrument.type, EditorPhase::open, true}] {
+                    return std::vector{record};
+                };
+            };
+            checkpoint("allow-export", [&] {
+                live.decide_file(request(true, L"Drop A.wav", root), true);
+                open_editor();
+            });
             checkpoint("allow-second", [&] {
-                live.decide_file(request(true, L"Drop A 2.wav", root), true);
+                const auto id = request(true, L"Drop A 2.wav", root);
+                require(live.pending_file()->editors.size() == 1, "The export did not mention the open plug-in window");
+                const auto prior = state.view.revision;
+                live.decide_file(id, true);
+                require(state.view.revision == prior, "Exporting without the changes applied them");
+                state.pending_editors = real_editors;
                 require(wait([&] { return !export_busy; }, 20s), "The second export did not finish");
             });
             // ADR-074: one answer covers every file of a track export, in a folder that must not exist.
@@ -3684,10 +3785,21 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             checkpoint("pair-new", [&] {
                 require(live.pending().has_value(), "Expected the client in the new project");
                 live.allow_all(live.pending()->ticket);
+                open_editor();
+                state.apply_editors = [&] {
+                    state.pending_editors = real_editors;
+                    state.commit({RenameTrack{state.view.project->tracks.front().id, "Applied"}});
+                    return true;
+                };
             });
             const auto folder_name = std::filesystem::path(juce::String(state.display_name()).toWideCharPointer());
             checkpoint("first-export", [&] {
-                live.decide_file(request(true, L"First.wav", root / folder_name, true), true);
+                const auto id = request(true, L"First.wav", root / folder_name, true);
+                live.apply_editors(id);
+                state.apply_editors = real_apply;
+                require(live.pending_file() && live.pending_file()->editors.empty() && state.view.project->tracks.front().name == "Applied",
+                        "The changes of the plug-in window were not applied before the export");
+                live.decide_file(id, true);
                 require(wait([&] { return !export_busy; }, 20s), "The first export did not finish");
             });
             checkpoint("done", [&] { stop_live(); });
@@ -4749,7 +4861,19 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
         });
         checkpoint("save", [&] {
             const auto prior = state.view.revision;
+            // #245: the musician sees which window the agent waits for, and settles it there.
+            timerCallback();
+            if (!editor_wait.isVisible() || !editor_wait_apply.isVisible() || !editor_wait_close.isVisible() ||
+                !editor_wait.getText().contains(" waits for \"") ||
+                !editor_wait.getText().contains(juce::String::fromUTF8(state.view.project->tracks.front().name.c_str())))
+                throw std::runtime_error("The refused agent edit did not show which window it waits for");
+            if (!image(*this, folder.getChildFile("editor-wait.png"), 1.f)) throw std::runtime_error("Waiting notice capture failed");
             if (!kj::test::edit_fixture_level(kj::test::fixture_window(), 2)) throw std::runtime_error("Missing gesture end");
+            wait([&] { return !editor_session.phase || editor_session.phase() == EditorPhase::open; });
+            editor_wait_apply.onClick();
+            timerCallback();
+            if (state.view.revision != prior + 1 || editor_wait.isVisible() || live.waiting_editors())
+                throw std::runtime_error("Apply did not put the changes into the project once");
             const std::filesystem::path path(folder.getChildFile("saved.kj").getFullPathName().toWideCharPointer());
             save_project_to(path, {});
             if (state.dirty() || !std::filesystem::exists(path) || state.view.revision != prior + 1 || !editor_session.phase ||
