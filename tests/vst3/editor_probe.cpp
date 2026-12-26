@@ -57,6 +57,7 @@ struct Outsider {
         AllowSetForegroundWindow(GetProcessId(process.value));
         SetEvent(enter.value);
         until([&] { return GetForegroundWindow() == window; }, "outsider did not get the foreground", 3000);
+        Sleep(50);
     }
     void give(HWND target) {
         SetPropW(window, L"KJ-target", target);
@@ -176,16 +177,25 @@ void cycle(std::ostream& out, const ScanEntry& entry, const DeviceState& state, 
                     for (int i = 0; i < 5; ++i) exchange(p::Action::service);
                     check(p::is_above(other.window, hwnd) && p::is_above(other.window, main), "editor covers another application");
                 };
-                for (const bool permit : {false, true}) {
-                    child->permit = permit;
-                    away();
-                    other.give(main);
-                    out << (permit ? " raised=" : " raised_without_permission=") << raised(1000) << std::flush;
-                    away();
-                    other.give(main);
-                    exchange(p::Action::front);
-                    Sleep(50);
-                    out << (permit ? " front=" : " front_without_permission=") << (p::is_above(hwnd, main) && GetForegroundWindow() == hwnd) << std::flush;
+                DWORD lock{};
+                SystemParametersInfoW(SPI_GETFOREGROUNDLOCKTIMEOUT, 0, &lock, 0);
+                out << " lock=" << lock << std::flush;
+                for (const DWORD timeout : {lock, DWORD{200000}}) {
+                    out << " set=" << SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, reinterpret_cast<void*>(static_cast<UINT_PTR>(timeout)), 0);
+                    for (const int permit : {0, 1, 2}) {
+                        child->permit = permit;
+                        away();
+                        other.give(main);
+                        out << " | permit=" << permit << " raised=" << raised(500) << " granted=" << child->granted << std::flush;
+                        away();
+                        other.give(main);
+                        const auto time = GetTickCount64();
+                        exchange(p::Action::front);
+                        Sleep(50);
+                        out << " front above=" << p::is_above(hwnd, main) << " foreground=" << (GetForegroundWindow() == hwnd) << " main=" << (GetForegroundWindow() == main)
+                            << " granted=" << child->granted << " direct=" << child->direct << " first=" << reinterpret_cast<INT_PTR>(GetPropW(hwnd, L"KJ-first"))
+                            << " second=" << reinterpret_cast<INT_PTR>(GetPropW(hwnd, L"KJ-second")) << " ms=" << GetTickCount64() - time << std::flush;
+                    }
                 }
                 away();
                 other.give(main);
@@ -257,7 +267,14 @@ int run_outsider(const juce::String& name) {
     for (;;) {
         const auto signal = MsgWaitForMultipleObjects(2, events, FALSE, 60000, QS_ALLINPUT);
         if (signal == WAIT_OBJECT_0) SetForegroundWindow(static_cast<HWND>(GetPropW(window, L"KJ-target")));
-        else if (signal == WAIT_OBJECT_0 + 1) SetForegroundWindow(window);
+        else if (signal == WAIT_OBJECT_0 + 1) {
+            SetForegroundWindow(window);
+            // The musician works here: the last input belongs to this process.
+            std::array<INPUT, 2> key{};
+            for (auto& event : key) { event.type = INPUT_KEYBOARD; event.ki.wVk = VK_F15; }
+            key[1].ki.dwFlags = KEYEVENTF_KEYUP;
+            SendInput(2, key.data(), sizeof(INPUT));
+        }
         else if (signal != WAIT_OBJECT_0 + 2) return 0;
         MSG message{};
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {

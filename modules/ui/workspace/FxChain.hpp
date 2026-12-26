@@ -82,7 +82,7 @@ public:
 
     FxChain(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
         setTitle("FX chain");
-        setSize(440, 8 * 2 + 28 + 8 + static_cast<int>(rows.size()) * 30 + 6 + 24 + 28);
+        setSize(440, 8 * 2 + 28 + 8 + static_cast<int>(rows.size()) * 30 + 6 + 84);
         setWantsKeyboardFocus(true);
         for (auto* child : std::array<juce::Component*, 6>{&add, &remove, &bypass, &presets, &control, &value})
             addAndMakeVisible(child);
@@ -136,17 +136,19 @@ public:
         presets.apply = [this](Command command) { submit(std::move(command)); };
         presets.report = [this](const juce::String& text) { if (report) report(text); };
         presets.done = [this](const juce::String& text) { if (notify) notify(text); };
-        value.setSliderStyle(juce::Slider::LinearHorizontal);
-        value.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
-        value.onDragStart = [this] { gesture = base; };
+        value.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+        value.setRotaryParameters(juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+        value.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 72, 20);
+        value.onDragStart = [this] { abandoned = false; gesture = base; };
         value.onDragEnd = [this] {
+            if (std::exchange(abandoned, false)) refresh();
             if (!gesture || !current()) return;
             const auto start = *gesture;
             gesture.reset();
             if (apply) apply(SetInsert{owner, current()->id, static_cast<int>(value.getValue())}, start);
         };
         value.onValueChange = [this] {
-            if (!gesture && current()) submit(SetInsert{owner, current()->id, static_cast<int>(value.getValue())});
+            if (!gesture && !abandoned && current()) submit(SetInsert{owner, current()->id, static_cast<int>(value.getValue())});
         };
     }
 
@@ -159,7 +161,14 @@ public:
     }
 
     juce::String title() const { return "FX  /  " + channel_label(*state.view.project, owner); }
-    void cancel_drag() { drag.cancel(); }
+    // Ends the movement of an effect or of the knob without an edit.
+    bool cancel_drag() {
+        const bool turning = gesture.has_value();
+        gesture.reset();
+        abandoned |= turning;
+        if (turning) refresh();
+        return drag.cancel() || turning;
+    }
 
     // Returns false once the displayed channel no longer exists.
     bool refresh() {
@@ -237,12 +246,12 @@ public:
             row.name.setBounds(line);
         }
         area.removeFromTop(6);
+        if (value.isVisible()) value.setBounds(area.removeFromRight(84));
         control.setBounds(area.removeFromTop(24));
-        value.setBounds(area.removeFromTop(28));
     }
 
     bool keyPressed(const juce::KeyPress& key) override {
-        if (key == juce::KeyPress::escapeKey) return drag.cancel(); // Otherwise the panel closes.
+        if (key == juce::KeyPress::escapeKey) return cancel_drag(); // Otherwise the panel closes.
         const bool alt = key.getModifiers().isAltDown() && !key.getModifiers().isCtrlDown();
         if (alt && key.isKeyCode(juce::KeyPress::upKey)) { move(-1); return true; }
         if (alt && key.isKeyCode(juce::KeyPress::downKey)) { move(1); return true; }
@@ -271,6 +280,7 @@ private:
     PresetButton presets{state, theme};
     juce::Slider value;
     std::optional<Revision> gesture;
+    bool abandoned{}; // Escape ended a movement of the knob whose button is still down.
     std::uint64_t owner{}, generation{};
     Revision base{};
     int count{}, active{};

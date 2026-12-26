@@ -122,6 +122,8 @@ int run_window(Host& host, const juce::String& name, const DeviceState& state, c
             shown = true;
             window.setVisible(true);
             window.toFront(true);
+            SetPropW(hwnd, L"KJ-first", reinterpret_cast<HANDLE>(static_cast<INT_PTR>(1 + (GetForegroundWindow() == hwnd))));
+            SetPropW(hwnd, L"KJ-second", reinterpret_cast<HANDLE>(static_cast<INT_PTR>(1 + (SetForegroundWindow(hwnd) != 0) + 2 * (GetForegroundWindow() == hwnd))));
         } else if (action == Action::restore) {
             const auto update = std::make_unique<Restore>(box.restore);
             require_frame(update->bytes >= 120 && update->bytes <= update->preset.size() &&

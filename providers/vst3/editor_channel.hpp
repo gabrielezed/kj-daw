@@ -96,7 +96,8 @@ struct Connection {
     Peer peer;
     Link link;
     HWND window{}, desktop{};
-    bool permit{true}; // TEMPORARY measurement
+    int permit{1}; // TEMPORARY measurement: 0 none, 1 grant, 2 grant and direct
+    mutable int granted{-1}, direct{-1};
     explicit Connection(const ScanEntry& entry, const DeviceState& state, HWND main)
         : peer(entry, state, ProcessorSetup{48000, frames_limit, 2, false}, false, false, true,
                initialize(main)) {}
@@ -131,7 +132,8 @@ struct Connection {
     void allow_front(Action action) const {
         if (!permit) return;
         if (desktop && has_foreground(GetCurrentProcessId()) && (action == Action::front || !is_above(window, desktop)))
-            AllowSetForegroundWindow(peer.local->child);
+            granted = AllowSetForegroundWindow(peer.local->child) ? 1 : static_cast<int>(GetLastError()) * 10;
+        if (permit == 2 && action == Action::front) direct = SetForegroundWindow(window) != 0;
     }
 };
 
