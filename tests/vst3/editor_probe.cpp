@@ -215,7 +215,10 @@ void cycle(std::ostream& out, const ScanEntry& entry, const DeviceState& state, 
                 child->submit(p::Action::service);
                 check(child->peer.wait(0, 100) == WAIT_TIMEOUT, "idle child still replied");
             }
+            SetForegroundWindow(main);
             const auto sent = GetTickCount64();
+            out << " hung_front=" << p::has_foreground(GetCurrentProcessId()) << std::flush;
+            if (child->window) child->give_front();
             check(PostMessageW(main, WM_APP + 93, 0, 0) != 0, "desktop post");
             MSG message{};
             check(PeekMessageW(&message, main, WM_APP + 93, WM_APP + 93, PM_REMOVE) != 0,

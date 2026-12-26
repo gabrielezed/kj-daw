@@ -120,14 +120,16 @@ struct Connection {
     }
     void submit(Action action) {
         check(window != nullptr, "Plug-in editor is still opening");
-        if (action == Action::front) allow_front();
+        if (action == Action::front) give_front();
         view.data->command = link.begin(action);
         check(SetEvent(peer.send0.value) != 0, "Could not signal the plug-in editor");
     }
-    // Windows lets a process take the input only with permission, which the editor loses when another application gets
-    // it. KJ has the foreground at this moment and passes it on, without touching the window (#238).
-    void allow_front() const {
-        if (has_foreground(GetCurrentProcessId())) AllowSetForegroundWindow(peer.local->child);
+    // Once another application had the input, Windows refuses it to the editor process, even after
+    // AllowSetForegroundWindow. KJ has the foreground at this moment and passes it on itself (#238). The first
+    // request finds the window still hidden, and the editor shows it.
+    void give_front() const {
+        if (IsWindowVisible(window) && !IsHungAppWindow(window) && has_foreground(GetCurrentProcessId()))
+            SetForegroundWindow(window);
     }
 };
 
