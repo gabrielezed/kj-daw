@@ -333,7 +333,7 @@ func TestUnknownFieldNamesItsCounterpart(t *testing.T) {
 	}
 }
 
-// ADR-096: optional fields come last. A record leaves out the ones after the last value and fills a gap before it.
+// ADR-097: optional fields come last. A record leaves out the ones after the last value and fills a gap before it.
 func TestOptionalOperationFields(t *testing.T) {
 	optional := func(name string, value int) obj {
 		return obj{"name": name, "type": "integer", "required": false, "default": number(value)}

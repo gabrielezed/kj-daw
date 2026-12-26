@@ -140,11 +140,17 @@ ValueMap note_row(const Note& note) {
                  field("pitch", note.data.pitch), field("velocity", note.data.velocity));
 }
 
+template<class Write>
+Value device_with_audio(Write&& write) {
+    auto device = written(std::forward<Write>(write));
+    if (auto* bindings = member(device, "audioBindings"))
+        for (auto& binding : std::get<ValueMap>(bindings->data)) restore_id(binding.second);
+    return device;
+}
+
 QueryRows track_devices(const Project& project, const DeviceCatalog& devices, bool historical, bool include_audio) {
     return rows_of(project.tracks, [&devices, historical, include_audio](const Track& track) {
-        auto instrument = written([&](std::ostream& out) { write_instrument_state(out, devices, track.instrument, historical, include_audio); });
-        if (auto* bindings = member(instrument, "audioBindings"))
-            for (auto& binding : std::get<ValueMap>(bindings->data)) restore_id(binding.second);
+        auto instrument = device_with_audio([&](std::ostream& out) { write_instrument_state(out, devices, track.instrument, historical, include_audio); });
         return table(field("id", id(track.id.value)), field("name", track.name), field("role", name_of(track.role)), field("instrument", std::move(instrument)),
                      field("mixer", table(field("gain", track.mix.gain), field("pan", track.mix.pan), field("mute", track.mix.mute),
                                           field("solo", track.mix.solo), field("inverted", track.mix.inverted))));
@@ -164,7 +170,7 @@ ValueList inserts(const std::vector<Insert>& chain, const DeviceCatalog& devices
                 item.emplace_back("key", Value{table(field("source", id(slot.key.channel)), field("pre", slot.key.pre))});
             if (slot.notes.value || (provider && provider->note_input))
                 item.emplace_back("notes", Value{table(field("source", id(slot.notes.value)))});
-            item.emplace_back("device", written([&](std::ostream& out) { write_effect_state(out, slot.state); }));
+            item.emplace_back("device", device_with_audio([&](std::ostream& out) { write_effect_state(out, slot.state, provider && !provider->audio_bindings.empty()); }));
         }
         values.push_back({std::move(item)});
     }
@@ -202,7 +208,7 @@ ValueMap track_routing(const Project& project, const DeviceCatalog& devices, con
                  field("sendGain", first ? first->gain : 0), field("sends", std::move(sends)), field("inserts", inserts(track.inserts, devices)));
 }
 
-// ADR-098: where every effect is, without its parameters. Tracks, then groups, then the master, each in chain order.
+// ADR-099: where every effect is, without its parameters. Tracks, then groups, then the master, each in chain order.
 QueryRows insert_places(const Project& project, const DeviceCatalog& devices, std::optional<std::uint64_t> channel, std::string_view filter) {
     std::vector<ValueMap> rows;
     bool known = !channel;
@@ -315,7 +321,7 @@ ValueMap changed_parameters(const DeviceState& state, const DeviceState& default
     return changed;
 }
 
-// ADR-098: the instrument of every track, with only the parameters that differ from its defaults.
+// ADR-099: the instrument of every track, with only the parameters that differ from its defaults.
 QueryRows instruments(const Project& project, const DeviceCatalog& devices) {
     return rows_of(project.tracks, [&devices](const Track& track) {
         const auto* provider = devices.resolve(track.instrument);

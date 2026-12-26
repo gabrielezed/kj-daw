@@ -482,8 +482,11 @@ private:
     void finish_wave_export(std::shared_ptr<WaveExportTask>);
     void cancel_wave_export();
     void update_export_progress();
-    void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {});
-    void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base, std::optional<Tick> drop = {});
+    // The insert binding that takes an imported file, in the same undo step.
+    struct AudioTarget { std::uint64_t channel; SlotId slot; std::string binding; };
+    void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {}, std::optional<AudioTarget> target = {});
+    void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base, std::optional<Tick> drop = {},
+                       std::optional<AudioTarget> target = {});
     void show_settings(const juce::String& section);
     void set_dark(bool);
     void set_preview_automation(bool);

@@ -1304,22 +1304,31 @@ struct Apply {
     void operator()(const BindDeviceAudio& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;
         auto candidate = devices.effective(instrument, deferred);
-        const auto& descriptor = devices.audio_binding(candidate, cmd.binding);
-        auto& bindings = candidate.audio_bindings;
-        const auto position = std::ranges::lower_bound(bindings, cmd.binding, {}, &DeviceAudioBinding::id);
-        const bool present = position != bindings.end() && position->id == cmd.binding;
-        if (cmd.asset.value == 0) {
-            if (present) bindings.erase(position);
-        } else {
-            const auto* asset = find_asset(project, cmd.asset);
-            if (!asset) throw Error(ErrorCode::missing, "Audio asset does not exist");
-            if (asset->metadata.channels > descriptor.max_channels)
-                throw Error(ErrorCode::invalid, "Audio asset channel layout is incompatible with the binding");
-            if (present) position->asset = cmd.asset;
-            else bindings.insert(position, {cmd.binding, cmd.asset});
-        }
+        bind_audio(candidate, devices.audio_binding(candidate, cmd.binding), cmd.asset);
         instrument = devices.effective(candidate, deferred);
         defer(cmd.track);
+    }
+    void operator()(const BindInsertAudio& cmd) {
+        auto& slot = processor_slot(cmd.channel, cmd.slot);
+        auto candidate = devices.effective_effect(slot.state, deferred);
+        bind_audio(candidate, devices.effect_audio_binding(candidate, cmd.binding), cmd.asset);
+        slot.state = devices.effective_effect(candidate, deferred);
+        defer(cmd.channel, cmd.slot);
+    }
+    void bind_audio(DeviceState& state, const AudioBindingDescriptor& descriptor, AudioAssetId id) const {
+        auto& bindings = state.audio_bindings;
+        const auto position = std::ranges::lower_bound(bindings, descriptor.id, {}, &DeviceAudioBinding::id);
+        const bool present = position != bindings.end() && position->id == descriptor.id;
+        if (id.value == 0) {
+            if (present) bindings.erase(position);
+            return;
+        }
+        const auto* asset = find_asset(project, id);
+        if (!asset) throw Error(ErrorCode::missing, "Audio asset does not exist");
+        if (asset->metadata.channels > descriptor.max_channels)
+            throw Error(ErrorCode::invalid, "Audio asset channel layout is incompatible with the binding");
+        if (present) position->asset = id;
+        else bindings.insert(position, {std::string(descriptor.id), id});
     }
     void operator()(const RemoveTrack& cmd) {
         erase(project.tracks, cmd.track);

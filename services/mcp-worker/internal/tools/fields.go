@@ -641,7 +641,7 @@ func ordered(operation string, command *int, fields []any, values obj) ([]string
 		known[name] = true
 		names = append(names, name)
 	}
-	// An operation's optional fields come last (ADR-096). What follows the last given one is left out, and a gap before
+	// An operation's optional fields come last (ADR-097). What follows the last given one is left out, and a gap before
 	// it takes the published default, because a record holds its values in order.
 	count := len(fields)
 	for count > 0 && dict(fields[count-1])["required"] == false && values[get(dict(fields[count-1]), "name")] == nil {

@@ -1,5 +1,6 @@
 #include <kj/composition.hpp>
 #include <kj/native/compressor.hpp>
+#include <kj/native/convolver.hpp>
 #include <kj/native/distortion.hpp>
 #include <kj/native/drive.hpp>
 #include <kj/native/drum.hpp>
@@ -22,7 +23,7 @@ DeviceCatalog make_application_devices() {
     devices.register_effect(native::drive());
     for (auto make : {native::gate, native::compressor, native::filter, native::equalizer, native::delay, native::reverb,
                       native::limiter, native::distortion, native::step_gate,
-                      native::multiband, native::envelope})
+                      native::multiband, native::envelope, native::convolver})
         devices.admit_effect(std::make_shared<InstrumentProvider>(make()));
     return devices;
 }

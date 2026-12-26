@@ -107,6 +107,17 @@ std::vector<ResolvedAudioAsset> resolve_device_audio(const Project& project, con
     return resources;
 }
 
+std::vector<ResolvedAudioAsset> available_device_audio(const Project& project, const InstrumentProvider& provider,
+                                                       const DeviceState& state) {
+    std::vector<ResolvedAudioAsset> resources;
+    for (const auto& descriptor : provider.audio_bindings) {
+        const auto* asset = find_asset(project, bound_audio_asset(state, descriptor.id));
+        if (asset && asset->content && asset->metadata.channels <= descriptor.max_channels)
+            resources.push_back({descriptor.id, asset->metadata.rate, asset->metadata.channels, asset->content->samples(), asset->content});
+    }
+    return resources;
+}
+
 int normalization_take_gain(float peak, int target) noexcept {
     if (!(peak > 0)) return 0;
     const auto gain = static_cast<int>(std::lround(target - 2000.0 * std::log10(static_cast<double>(peak))));
@@ -119,10 +130,16 @@ const Send* find_send(const Track& track, GroupId destination) noexcept {
 }
 
 bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
-    return std::ranges::any_of(project.tracks, [&](const Track& track) {
-        return std::ranges::find(track.regions, id, &AudioRegion::asset) != track.regions.end() || std::ranges::find(track.instrument.audio_bindings, id, &DeviceAudioBinding::asset) !=
-            track.instrument.audio_bindings.end();
-    });
+    const auto bound = [id](const DeviceState& state) {
+        return std::ranges::find(state.audio_bindings, id, &DeviceAudioBinding::asset) != state.audio_bindings.end();
+    };
+    const auto chain = [&](const std::vector<Insert>& inserts) {
+        return std::ranges::any_of(inserts, [&](const Insert& insert) { return bound(insert.state); });
+    };
+    return chain(project.master_inserts) || std::ranges::any_of(project.groups, [&](const Group& group) { return chain(group.inserts); }) ||
+           std::ranges::any_of(project.tracks, [&](const Track& track) {
+               return std::ranges::find(track.regions, id, &AudioRegion::asset) != track.regions.end() || bound(track.instrument) || chain(track.inserts);
+           });
 }
 
 std::string control_name(unsigned control) {
@@ -458,8 +475,9 @@ void validate(const Project& project) {
             require(valid_device_id(insert.type), "Invalid effect ID");
             if (!insert.state.type.empty()) {
                 validate_device_state(insert.state);
-                require(insert.state.type == insert.type && insert.value == 0 && insert.state.audio_bindings.empty(),
-                        "Invalid processor effect state");
+                require(insert.state.type == insert.type && insert.value == 0, "Invalid processor effect state");
+                for (const auto& entry : insert.state.audio_bindings)
+                    require(find_asset(project, entry.asset) != nullptr, "Effect references an absent audio asset");
             }
             require(insert.key == InsertKey{} || (insert.key.channel != 0 && !insert.state.type.empty()), "Invalid insert key");
             require(!insert.notes.value || !insert.state.type.empty(), "Invalid note source");

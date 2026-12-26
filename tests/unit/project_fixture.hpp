@@ -118,6 +118,7 @@ struct Fixture {
         name("compressor", "inserts.add {track} \"kj.compressor\" 0");
         name("gate", "inserts.add {track} \"kj.gate\" 0");
         name("envelope", "inserts.add {track} \"kj.envelope\" 0");
+        name("convolver", "inserts.add {track} \"kj.convolver\" 0");
         name("keep", "inserts.add {track} \"test.keep\" 0");
         name("scalar", "inserts.add {track} \"test.scalar\" 0");
         name("pattern", "patterns.add \"Pattern\" 3840");
@@ -257,6 +258,7 @@ inline const std::map<std::string, std::string> samples{
     {"inserts.set-notes", "{track} {envelope} {other}"},
     {"inserts.set", "{track} {scalar} 0"},
     {"inserts.set-parameter", "{track} {compressor} \"threshold\" \"f:-12\""},
+    {"inserts.bind-audio", "{track} {convolver} \"ir-a\" {asset}"},
     {"inserts.invoke", "{track} {keep} \"keep\" \"none\""},
     {"automation.set", "{track} 0 \"gain\" 0:0"},
     {"automation.add-points", "{track} 0 \"gain\" 960:0"},

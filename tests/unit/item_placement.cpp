@@ -175,18 +175,18 @@ TEST_CASE("ITEM-001 the snap point is stored, compared and read by older files",
     std::stringstream file;
     write_project(file, *work.state.project);
     const auto text = file.str();
-    CHECK(text.starts_with("KJ-PROJECT 29\n"));
+    CHECK(text.starts_with("KJ-PROJECT 30\n"));
     CHECK(read_project(file).tracks[0].regions == work.items());
-    // Format 28 has no such field, and refuses one.
+    // Format 29 has no such field, and refuses one.
     auto newer = text;
-    newer.replace(0, 13, "KJ-PROJECT 28");
+    newer.replace(0, 13, "KJ-PROJECT 29");
     std::istringstream refused(newer);
     CHECK_THROWS_AS(read_project(refused), Error);
     work.run("audio-regions.set-snap " + word(id.value) + " 0");
     std::ostringstream plain;
     write_project(plain, *work.state.project);
     auto older = plain.str();
-    older.replace(0, 13, "KJ-PROJECT 28");
+    older.replace(0, 13, "KJ-PROJECT 29");
     std::istringstream before(older);
     CHECK(read_project(before) == *work.state.project);
     CHECK(json(read_project("routing", *work.state.project, test::devices())).find("\"snapFrames\":\"0\"") != std::string::npos);

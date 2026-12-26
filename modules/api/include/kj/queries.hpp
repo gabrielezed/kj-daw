@@ -38,7 +38,7 @@ ValueMap timing_position(const Project&, Tick, unsigned sample_rate);
 Value read_project(std::string_view kind, const Project&, const DeviceCatalog&, const ValueMap& fields = {},
                    const std::function<void(const DeviceOperation&)>& admit = {});
 
-// What tracks.add-from-item would make: type, changed parameters, root note and what the instrument leaves out (ADR-097).
+// What tracks.add-from-item would make: type, changed parameters, root note and what the instrument leaves out (ADR-098).
 Value item_instrument_value(const Project&, const DeviceCatalog&, const ItemInstrumentRequest&);
 
 // A JSON document as a value. Whole numbers become signed integers.

@@ -1101,7 +1101,7 @@ private:
         for (const auto x : {x_at(fade_in), x_at(frames - fade_out)})
             g.fillRect(juce::Rectangle<float>{x - 3, box.getY() + 1, 6, 6});
     }
-    // ADR-096: the point of the item that lands on the grid.
+    // ADR-097: the point of the item that lands on the grid.
     void paint_snap_point(juce::Graphics& g, const Palette& p, const AudioRegion& region, Tick start, std::uint64_t offset,
                           std::uint64_t frames, unsigned rate, juce::Rectangle<float> box, float opacity) const {
         if (!region.snap) return;
@@ -1128,7 +1128,7 @@ private:
         std::uint64_t fade_in{}, fade_out{};
         bool reversed{};
         std::uint32_t stretch{unit_stretch};
-        std::optional<Tick> anchor{}; // Where the snap point sounds, when the item has one (ADR-096).
+        std::optional<Tick> anchor{}; // Where the snap point sounds, when the item has one (ADR-097).
         std::uint64_t played() const { return played_frames(frames, stretch); }
         // Source frames that an edge drag can reveal before the timeline start and after the timeline end.
         std::uint64_t room_before() const { return reversed ? asset_frames - offset - frames : offset; }
@@ -1675,7 +1675,7 @@ public:
         auto& box = juce::CallOutBox::launchAsynchronously(std::move(panel), {anchor.x, anchor.y, 1, 1}, this);
         box.setTitle("Item Properties");
     }
-    // Where a copy after the item goes: at its end, or with its snap point on the grid (ADR-096).
+    // Where a copy after the item goes: at its end, or with its snap point on the grid (ADR-097).
     Tick copy_place(const AudioRegion& item) const {
         const auto end = region_end(*state.view.project, item).value;
         if (!item.snap) return {end};
@@ -1699,7 +1699,7 @@ public:
         };
         juce::CallOutBox::launchAsynchronously(std::move(panel), {anchor.x, anchor.y, 1, 1}, this).setTitle("Repeat Item");
     }
-    // The part of the item inside the time selection, in source frames (ADR-097).
+    // The part of the item inside the time selection, in source frames (ADR-098).
     std::optional<FrameRange> selected_part(const AudioRegion& item) const {
         const auto* asset = find_asset(*state.view.project, item.asset);
         if (!asset || !time_selection) return {};
@@ -1910,7 +1910,7 @@ private:
         accent.addItem(20, "Set at Playhead", played_offset(*item, playhead).has_value());
         accent.addItem(21, "Clear", item->snap != 0);
         m.addSubMenu("Snap Point", accent);
-        // Any instrument that can play part of a recording. The menu knows only what it declares (ADR-097).
+        // Any instrument that can play part of a recording. The menu knows only what it declares (ADR-098).
         const auto part = selected_part(*item);
         const auto makers = item_instruments();
         juce::PopupMenu instruments;

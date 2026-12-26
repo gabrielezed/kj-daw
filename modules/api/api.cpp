@@ -383,7 +383,7 @@ constexpr std::array operations{
     operation<[](Input& r) {
         return TrimAudioRegion{entity<AudioRegionId>(r), tick(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
     }>("audio-regions.trim", "region:audioRegionId start:tick offset:u32 frames:u32"),
-    // Optional fields (`?`) come last and take their default when left out (ADR-096).
+    // Optional fields (`?`) come last and take their default when left out (ADR-097).
     operation<[](Input& r) {
         return PlaceAudioRegion{entity<TrackId>(r), entity<AudioAssetId>(r), tick(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>(),
                                 r.integer_or<std::uint64_t>(0), r.integer_or(unit_stretch), r.integer_or(0), r.integer_or<std::uint64_t>(0),
@@ -437,6 +437,8 @@ constexpr std::array operations{
     }>("inserts.set-key", "channel:channelId slot:slotId source:channelId pre:u32"),
     operation<[](Input& r) { return SetInsertNotes{r.integer<std::uint64_t>(), entity<SlotId>(r), entity<TrackId>(r)}; }>(
         "inserts.set-notes", "channel:channelId slot:slotId source:trackId"),
+    operation<[](Input& r) { return BindInsertAudio{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), entity<AudioAssetId>(r)}; }>(
+        "inserts.bind-audio", "channel:channelId slot:slotId binding:string asset:audioAssetId"),
     operation<[](Input& r) { return SetInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), r.integer<int>()}; }>(
         "inserts.set", "channel:channelId slot:slotId value:i32"),
     operation<[](Input& r) {
@@ -660,7 +662,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"minimum\":0,\"maximum\":4294967295,\"default\":0";
         } else {
             const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
-                                     ((operation_name == "routing.output" || operation_name == "routing.send") && key == "destination") || key == "channel" || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
+                                     ((operation_name == "routing.output" || operation_name == "routing.send") && key == "destination") || key == "channel" || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "inserts.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
                                      ((operation_name == "pattern-lanes.add" || operation_name == "inserts.set-key" || operation_name == "inserts.set-notes") && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
@@ -975,7 +977,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         }
         if (op.name.starts_with("devices.") && profile != Discovery::devices && !assets) continue;
         if (op.name.starts_with("assets.") && !assets) continue;
-        if (op.name == "devices.bind-audio" && !assets) continue;
+        if ((op.name == "devices.bind-audio" || op.name == "inserts.bind-audio") && !assets) continue;
         emit(op.name, op.input, op.creates, [&] { write_fields(stream, op.input, op.name); });
     }
     stream << "\n]";
@@ -1330,7 +1332,16 @@ void write_operations(std::ostream& stream, const InstrumentProvider& provider, 
 }
 }
 
-void write_effect_state(std::ostream& stream, const DeviceState& state) {
+namespace {
+void write_audio_bindings(std::ostream& stream, const DeviceState& state) {
+    stream << ",\"audioBindings\":{";
+    for (std::size_t i = 0; i < state.audio_bindings.size(); ++i)
+        stream << (i ? "," : "") << std::quoted(state.audio_bindings[i].id) << ":\"" << state.audio_bindings[i].asset.value << '"';
+    stream << '}';
+}
+}
+
+void write_effect_state(std::ostream& stream, const DeviceState& state, bool audio) {
     stream << "{\"deviceType\":" << std::quoted(state.type) << ",\"schema\":" << state.schema
            << ",\"opaqueBytes\":" << state.opaque.size() << ",\"parameters\":{";
     bool first = true;
@@ -1340,7 +1351,9 @@ void write_effect_state(std::ostream& stream, const DeviceState& state) {
         stream << std::quoted(parameter.id) << ':';
         write_value(stream, parameter.value);
     }
-    stream << "}}";
+    stream << '}';
+    if (audio || !state.audio_bindings.empty()) write_audio_bindings(stream, state);
+    stream << '}';
 }
 
 namespace {
@@ -1351,6 +1364,18 @@ void write_kernel_effect(std::ostream& stream, const EffectProvider& effect, boo
            << ",\"maximum\":" << effect.maximum << ",\"default\":" << effect.initial;
     if (describe) stream << ",\"parameters\":[]";
     stream << '}';
+}
+
+// What devices.bind-audio and inserts.bind-audio can assign.
+void write_binding_types(std::ostream& stream, const InstrumentProvider& provider) {
+    stream << ",\"audioBindings\":[";
+    for (std::size_t i = 0; i < provider.audio_bindings.size(); ++i) {
+        const auto& binding = provider.audio_bindings[i];
+        stream << (i ? "," : "") << "{\"id\":" << std::quoted(binding.id) << ",\"label\":" << std::quoted(binding.label)
+               << ",\"category\":\"audio-asset\",\"required\":" << (binding.required ? "true" : "false")
+               << ",\"maxChannels\":" << binding.max_channels << ",\"maxItems\":1}";
+    }
+    stream << ']';
 }
 
 // One instrument or processor effect. `contents` writes its parameters and operations, or what stands in for them.
@@ -1374,6 +1399,7 @@ void write_device_type(std::ostream& stream, const ListedDevice& device, bool in
         if (provider.note_input)
             stream << ",\"noteInput\":{\"operation\":\"inserts.set-notes\",\"source\":\"track whose notes play the effect, muted or not, "
                       "0 for the effect's own track\"}";
+        if (include_audio && !provider.audio_bindings.empty()) write_binding_types(stream, provider);
         if (!provider.readings.empty()) {
             stream << ",\"readings\":[";
             for (std::size_t i = 0; i < provider.readings.size(); ++i) {
@@ -1420,16 +1446,8 @@ void write_device_type(std::ostream& stream, const ListedDevice& device, bool in
                   "\"note\":\"pitch bend over the bend range parameter, volume, expression and sustain pedal\"}";
     else stream << "{\"controls\":[]}";
     if (include_audio) {
-        stream << ",\"postNoteSeconds\":" << provider.post_note_seconds << ",\"audioBindings\":[";
-        bool first_binding = true;
-        for (const auto& binding : provider.audio_bindings) {
-            if (!first_binding) stream << ',';
-            first_binding = false;
-            stream << "{\"id\":" << std::quoted(binding.id) << ",\"label\":" << std::quoted(binding.label)
-                << ",\"category\":\"audio-asset\",\"required\":" << (binding.required ? "true" : "false")
-                << ",\"maxChannels\":" << binding.max_channels << ",\"maxItems\":1}";
-        }
-        stream << ']';
+        stream << ",\"postNoteSeconds\":" << provider.post_note_seconds;
+        write_binding_types(stream, provider);
     }
     stream << '}';
 }
@@ -1623,16 +1641,7 @@ void write_instrument_state(std::ostream& stream, const DeviceCatalog& catalog, 
         write_value(stream, parameter.value);
     }
     stream << '}';
-    if (include_audio) {
-        stream << ",\"audioBindings\":{";
-        bool first_binding = true;
-        for (const auto& binding : state.audio_bindings) {
-            if (!first_binding) stream << ',';
-            first_binding = false;
-            stream << std::quoted(binding.id) << ":\"" << binding.asset.value << '"';
-        }
-        stream << '}';
-    }
+    if (include_audio) write_audio_bindings(stream, state);
     stream << '}';
 }
 

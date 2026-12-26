@@ -134,7 +134,7 @@ inline constexpr struct MethodInfo {
     {"pattern-placements.list", "project.read", "revision offset limit", "pattern_placements"},
     {"clips.list-ordinary", "project.read", "revision trackId offset limit", "ordinary_clips"},
     {"plugins.list", "project.read", "revision offset limit", "plugins"},
-    // ADR-098: short lists for clients that pay for every character they read.
+    // ADR-099: short lists for clients that pay for every character they read.
     {"instruments.list", "project.read", "revision offset limit", "instruments"},
     {"inserts.list", "project.read", "revision offset limit [channelId] [\"filter\"]", "inserts"},
     {"automation.list", "project.read", "revision offset limit [channelId]", "automation"},
@@ -148,7 +148,7 @@ inline constexpr struct MethodInfo {
     // process, so the first reply can be {"state":"pending"}: ask again.
     {"devices.values", "project.read", "revision channelId slotId offset limit [\"filter\"]", "device_values"},
     {"devices.value-for-text", "project.read", "revision channelId slotId \"parameter\" \"text\"", "device_value_for_text"},
-    // ADR-097: what tracks.add-from-item would make of an audio item. Also requires audio.analyze.
+    // ADR-098: what tracks.add-from-item would make of an audio item. Also requires audio.analyze.
     {"devices.from-item", "project.read", "revision regionId \"type\" [startFrame endFrame] [slices]", "instrument_from_item"},
     // ADR-079: the user's preset library. devices.apply-preset and inserts.apply-preset use its IDs in a transaction.
     {"presets.list", "project.read", "revision offset limit [\"type\"]", "presets"},
@@ -157,7 +157,7 @@ inline constexpr struct MethodInfo {
     {"project.changes", "project.read", "since offset limit", "changes"},
     // ADR-059: the operations that reach a described project, and one edit that applies them.
     {"project.plan", "project.write", "baseRevision + KJ-PLAN document"},
-    // ADR-098: `short` answers with the created objects by kind and the number of notes.
+    // ADR-099: `short` answers with the created objects by kind and the number of notes.
     {"transaction.preview", "project.write", "baseRevision [short] + KJ-EDIT batch"},
     {"transaction.commit", "project.write", "baseRevision [\"step\"] [short] + KJ-EDIT batch"},
     {"project.apply", "project.write", "baseRevision [\"step\"] [short] + KJ-PLAN document"},

@@ -625,7 +625,7 @@ std::vector<DeviceParameter> count_attacks(const DeviceOperationContext& context
             {"limited", found + 1 > most_slices}};
 }
 
-// ADR-097: plays part of an audio item as the arrangement does, as far as the parameters reach.
+// ADR-098: plays part of an audio item as the arrangement does, as far as the parameters reach.
 AudioInstrument from_audio(DeviceState state, const AudioSelection& selection) {
     AudioInstrument result{std::move(state)};
     const auto& source = selection.audio;

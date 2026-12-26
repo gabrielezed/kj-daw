@@ -271,7 +271,7 @@ struct ResolvedAudioAsset {
 struct ProcessorSetup {
     unsigned rate, max_block, channels;
     bool offline;
-    // The bound audio of an instrument with `audio_bindings` (ADR-088), valid during create_processor. A binding without audio
+    // The bound audio of a device with `audio_bindings` (ADR-088, ADR-096), valid during create_processor. A binding without audio
     // is left out. Keep `owner` to keep the samples.
     std::span<const ResolvedAudioAsset> audio{};
 };
@@ -456,6 +456,9 @@ struct ProcessorHealth {
 struct RetainedProcessor {
     // Opt in only with a thread-safe handoff to process(). False requires reconstruction.
     virtual bool deliver(std::string_view, ParameterValue) { return false; }
+    // The same for the bound audio of a provider with `in_place_audio`: everything that is bound now. Owner thread, and the
+    // span is valid during the call only. The device prepares it on a thread of its own and changes over without a click.
+    virtual bool deliver_audio(std::span<const ResolvedAudioAsset>) { return false; }
     virtual ~RetainedProcessor() = default;
     virtual void prepare(std::stop_token) {} // cooperative worker phase
     virtual ProcessorTiming activate() = 0;
@@ -553,7 +556,7 @@ struct SourceDivisions {
 };
 inline constexpr std::size_t device_max_operations = 32;
 
-// ADR-097: part of a recording as an audio item plays it, for an instrument that can play it from keys.
+// ADR-098: part of a recording as an audio item plays it, for an instrument that can play it from keys.
 struct AudioSelection {
     ResolvedAudioAsset audio; // The whole recording.
     std::uint64_t offset{}, frames{}; // The source frames to play, exactly.
@@ -638,8 +641,10 @@ struct InstrumentProvider {
     std::optional<DevicePresetFiles> preset_files{};
     // ADR-089: an effect that notes can play. ProcessorContext::history and the events of the block carry those of one track.
     bool note_input{};
-    // ADR-097: an instrument that can start from part of an audio item.
+    // ADR-098: an instrument that can start from part of an audio item.
     std::optional<AudioInstrumentSupport> from_audio{};
+    // ADR-096: a device edited in place whose running instance also takes other bound audio, through deliver_audio().
+    bool in_place_audio{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,
@@ -722,6 +727,7 @@ public:
     enum class Check { complete, deferred };
     DeviceState effective_effect(const DeviceState&, Check = Check::complete) const;
     const ParameterDescriptor& effect_parameter(const DeviceState&, std::string_view id) const;
+    const AudioBindingDescriptor& effect_audio_binding(const DeviceState&, std::string_view id) const;
     // An automation value written against `state`, in the units of the registered provider's schema.
     int effective_automation(const DeviceState& state, std::string_view parameter, int value) const;
     // The identifier in the registered provider's schema of a parameter written against `state`.

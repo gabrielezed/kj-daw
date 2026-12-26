@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 29
+RECORDS = """KJ-PROJECT 30
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40 92308 5 4
@@ -36,6 +36,9 @@ master
 insert 10 "kj.drive" 300 0 0
 insert 16 "kj.envelope" 0 0 1 0 0 4
 insert-device "kj.envelope" 1 0 0
+insert 18 "kj.convolver" 0 0 1
+insert-device "kj.convolver" 1 0 0
+insert-audio ir-a 1
 pattern 11 "Beat" 3840
 pattern-lane 12 "Kick" 4 1
 pattern-placement 13 11 0
@@ -77,7 +80,10 @@ def reads():
             {"kind": "master", "id": "0", "gain": -150,
              "inserts": [{"id": "10", "type": "kj.drive", "value": 300, "bypass": False, "kind": "kernel"},
                          {"id": "16", "type": "kj.envelope", "value": 0, "bypass": False, "kind": "processor", "notes": {"source": "4"},
-                          "device": {"deviceType": "kj.envelope", "schema": 1, "opaqueBytes": 0, "parameters": {}}}]}],
+                          "device": {"deviceType": "kj.envelope", "schema": 1, "opaqueBytes": 0, "parameters": {}}},
+                         {"id": "18", "type": "kj.convolver", "value": 0, "bypass": False, "kind": "processor",
+                          "device": {"deviceType": "kj.convolver", "schema": 1, "opaqueBytes": 0, "parameters": {},
+                                     "audioBindings": {"ir-a": "1"}}}]}],
         "ordinary_clips": {"4": [{"id": "7", "name": "Phrase", "start": 0, "length": 1920, "sourceId": "1"}]},
         "automation": [{"channelId": "4", "slotId": "6", "parameter": "drive",
                         "points": [{"tick": "0", "value": 100, "curve": -40},
@@ -98,8 +104,9 @@ class FieldCoverageTests(unittest.TestCase):
         del changed["resources"][0]["instrument"]["audioBindings"]["sample"]
         changed["automation"][0]["points"].pop()
         changed["routing"][0]["sends"][0]["pre"] = False
+        changed["routing"][2]["inserts"][2]["device"]["audioBindings"]["ir-a"] = "2"
         problems = compare(RECORDS, changed)
-        self.assertEqual(len(problems), 4, problems)
+        self.assertEqual(len(problems), 5, problems)
 
     def test_older_schemas_are_read_migrated(self):
         older = RECORDS.replace('"kj.sampler" 2 1 0', '"kj.sampler" 1 1 0').replace("parameter level f:-3.5",

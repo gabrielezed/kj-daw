@@ -4,7 +4,7 @@
 
 namespace kj {
 
-// ADR-097: which part of an audio item an instrument should play, and on which instrument type.
+// ADR-098: which part of an audio item an instrument should play, and on which instrument type.
 struct ItemInstrumentRequest {
     AudioRegionId region;
     std::string type;

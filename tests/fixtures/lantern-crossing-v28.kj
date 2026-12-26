@@ -1,5 +1,5 @@
 KJ-PROJECT 28
-project "Lantern Crossing" 85 11 8 0
+project "Lantern Crossing" 84 11 8 0
 assets 1 1 0
 tempo 1 0 108000 1
 tempo 3 7680 132000
@@ -9,7 +9,6 @@ meter 2 0 4 4
 meter 6 15360 6 8
 meter 7 26880 4 4
 marker 77 "Crossing" 15360 11520
-relation 84 bleed 54 73 proposed agent "Lanterns leak into the tones"
 source 1 "Lantern motif" 7680
 note 1 0 720 69 76
 note 2 960 660 72 81
@@ -78,7 +77,6 @@ note 51 3840 3840 45 52
 note 52 3840 3840 57 48
 note 53 3840 3840 64 43
 track 54 "Lanterns" -300 200 0 0 "kj.reference-sine" 1 0 0
-role microphone
 route 79
 send 82 80 -600 0 1
 insert 78 "kj.compressor" 0 0 1 62 1
@@ -123,7 +121,6 @@ clip 70 "Compound bass variation" 24000 2880 9
 clip 71 "F major pulse" 26880 3840 4
 clip 72 "A minor pulse" 30720 3840 3
 track 73 "Crossing tones" 0 0 0 0 "kj.reference-sine" 1 0 0
-role microphone
 lane 62
 route 79
 clip 74 "Crossing drone" 5760 3840 5
