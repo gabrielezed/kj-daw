@@ -213,7 +213,7 @@ private:
         const auto frames = left.size();
         // One broken sample must not silence the track for good.
         const auto clean = [](float x) { return std::isfinite(x) ? std::clamp(x, -1e4f, 1e4f) : 0.f; };
-        Sound input;
+        Sound input{};
         for (std::size_t i = 0; i < frames; ++i) {
             input[0][i] = clean(left[i]);
             input[1][i] = clean(right[i]);

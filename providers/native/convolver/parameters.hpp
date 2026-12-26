@@ -40,7 +40,7 @@ inline double number(const ParameterValue& value) { return std::visit([](auto it
 
 using Values = std::array<double, count>;
 inline Values values_of(const DeviceState& state) {
-    Values values;
+    Values values{};
     for (std::size_t i = 0; i < count; ++i) {
         const auto* stored = device_value(state, parameters[i].id);
         values[i] = number(stored ? *stored : parameters[i].initial);
