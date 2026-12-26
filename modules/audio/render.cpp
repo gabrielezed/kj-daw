@@ -271,17 +271,17 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
         warm_start -= warm_start % playback_block;
     }
     // Compensated paths drain mix.latency frames beyond the emitted range.
-    const auto processor_work = [&](std::uint64_t until) { return lanes * ((until + mix.latency) - warm_start); };
-    const auto overlap = [&](std::uint64_t first, std::uint64_t last, std::uint64_t until) {
-        first = std::max(warm_start, first), last = std::min(until, last);
+    const auto processor_work = [&](std::uint64_t last_frame) { return lanes * ((last_frame + mix.latency) - warm_start); };
+    const auto overlap = [&](std::uint64_t first, std::uint64_t last, std::uint64_t last_frame) {
+        first = std::max(warm_start, first), last = std::min(last_frame, last);
         return last > first ? last - first : 0;
     };
     // The same start with an earlier end, when one passes every check below.
     const auto longest = [&]() -> std::optional<RenderLimitError::Fit> {
-        const auto fits = [&](std::uint64_t until) {
-            auto total = processor_work(until);
-            for (const auto& region : plan.regions) total += overlap(region.begin, region.end, until);
-            for (const auto& voice : plan.voices) total += overlap(voice.begin, voice.tail_end, until);
+        const auto fits = [&](std::uint64_t last_frame) {
+            auto total = processor_work(last_frame);
+            for (const auto& region : plan.regions) total += overlap(region.begin, region.end, last_frame);
+            for (const auto& voice : plan.voices) total += overlap(voice.begin, voice.tail_end, last_frame);
             return total <= work_limit;
         };
         auto low = start, high = std::min(end, start + budget);

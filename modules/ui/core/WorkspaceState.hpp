@@ -426,18 +426,18 @@ public:
         return "\"" + place.device + "\", " + (editor.slot ? "slot " + std::to_string(place.position) : std::string("the instrument")) +
                " of \"" + place.channel + "\"";
     }
-    [[noreturn]] void refuse_editors(std::vector<EditorRecord> editors) const {
+    [[noreturn]] void refuse_editors(std::vector<EditorRecord> pending) const {
         std::string message;
-        for (const auto& editor : editors) {
+        for (const auto& editor : pending) {
             const bool silent = editor.phase == EditorPhase::unresponsive;
             message += (message.empty() ? "" : ". ") + describe_editor(editor) +
                        (silent ? " does not respond and may hold changes. Close its window, then try again"
                                : " has changes that are not applied. Apply them or close its window, then try again");
         }
-        throw EditorConflict(message, std::move(editors));
+        throw EditorConflict(message, std::move(pending));
     }
     void require_synchronized() const {
-        if (auto editors = pending_editors(); !editors.empty()) refuse_editors(std::move(editors));
+        if (auto pending = pending_editors(); !pending.empty()) refuse_editors(std::move(pending));
     }
 
 private:

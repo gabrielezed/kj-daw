@@ -664,9 +664,9 @@ AudioInstrument from_audio(DeviceState state, const AudioSelection& selection) {
     if (selection.slices) {
         // Each key plays one slice from Root Note on, so the pitch of the sound does not choose the root.
         result.root.reset();
-        const std::array audio{source};
+        const std::array bound{source};
         const std::array<DeviceParameter, 2> arguments{DeviceParameter{"sensitivity", 50.0}, DeviceParameter{"threshold", 0.001}};
-        result.state = detect_slices({result.state, audio, arguments});
+        result.state = detect_slices({result.state, bound, arguments});
     } else if (result.root) {
         set("root", static_cast<std::int32_t>(*result.root));
     } else {
