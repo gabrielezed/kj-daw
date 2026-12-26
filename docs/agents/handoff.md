@@ -4,12 +4,12 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 
 ## In flight
 
-- **PLUGIN-002** [#110](https://github.com/gabrielezed/kj-daw/pull/110). [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. Editor and monitor share a presentation host. Check commercial editors, WebView2 under the job limit, physical input and mixed DPI. Check samplers over 768 MiB.
+- **PLUGIN-002** [#110](https://github.com/gabrielezed/kj-daw/pull/110). [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. Editor and monitor share a presentation host. Check commercial editors, WebView2 under the job limit, physical input, mixed DPI, samplers over 768 MiB.
 
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and track table ([ADR-056](../decisions/0056-track-table.md)): VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md) implemented. Next: owner listening, recorded voices.
 - **AUTO-002 and MIDI-004** instrument automation and MIDI controls ([ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md)) implemented. Next: owner listening, then MIDI files in live and MCP.
-- **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)) implemented. Next: agent use.
+- **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)) implemented.
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)) implemented. Next: listening, tempo-following lengths.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
@@ -30,7 +30,7 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 - **RENDER-001** [Render to Audio](../decisions/0075-render-to-audio.md) (#152) with VST3, **UX-008** Settings (#171, #128): owner checks.
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.
 - **PERSIST-002** [autosave](../decisions/0081-autosave.md) (#196), **PERSIST-003** [older projects](../decisions/0086-saving-older-projects-in-place.md): owner check.
-- **MIX-008** [Distortion](../engineering/native-distortion.md) (#192), **MIX-009** [Envelope](../engineering/native-envelope.md) (#209), **INST-004** [Drum](../engineering/native-drum.md) (#210), **#189** [loop tempo](../decisions/0087-pattern-loop-tempo.md): listening, CPU.
+- **MIX-008** [Distortion](../engineering/native-distortion.md) (#192), **MIX-009** [Envelope](../engineering/native-envelope.md) (#209), **MIX-011** [IR Loader](../engineering/native-convolver.md) (#237), **INST-004** [Drum](../engineering/native-drum.md) (#210), **#189** [loop tempo](../decisions/0087-pattern-loop-tempo.md): listening, CPU.
 - **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): owner review of the [panel](../decisions/0068-dedicated-device-panels.md).
 
 ## Owner checks still open

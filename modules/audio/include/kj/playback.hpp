@@ -67,6 +67,8 @@ struct ProcessorBinding {
     // A running lane that already matches the project. The new schedule adopts it
     // instead of starting another device.
     std::shared_ptr<ProcessorLane> lane{};
+    // The audio that the running lane has now, when it took other audio after it was made (ADR-096).
+    std::optional<std::vector<std::shared_ptr<const void>>> audio{};
 };
 // Shared by retained instruments and inserts. Only live schedules attach health.
 // Successive live schedules may own the same lane. One callback renders one schedule

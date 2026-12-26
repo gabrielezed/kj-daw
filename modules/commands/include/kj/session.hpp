@@ -109,6 +109,7 @@ struct MoveInsert { std::uint64_t channel; SlotId slot; unsigned position; };
 struct BypassInsert { std::uint64_t channel; SlotId slot; bool bypass; };
 struct SetInsert { std::uint64_t channel; SlotId slot; int value; };
 struct SetInsertKey { std::uint64_t channel; SlotId slot; InsertKey key; }; // Key channel zero removes the key.
+struct BindInsertAudio { std::uint64_t channel; SlotId slot; std::string binding; AudioAssetId asset; }; // Asset zero clears.
 struct SetInsertNotes { std::uint64_t channel; SlotId slot; TrackId source; }; // Source zero is the insert's own track.
 struct SetInsertParameter {
     std::uint64_t channel;
@@ -236,7 +237,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              PlacePattern, MovePatternPlacement, DuplicatePatternPlacement, MakePatternUnique,
                              RemovePatternPlacement,
                              AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddSend, RemoveSend, SetSendGain, SetSendDestination, SetSendPre,
-                             SetSendEnabled, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert, SetInsertKey, SetInsertNotes,
+                             SetSendEnabled, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert, SetInsertKey, SetInsertNotes, BindInsertAudio,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, AddAutomationPoints,
                              ReplaceAutomationRange, RemoveAutomationRange, RepeatAutomationRange, SetSourceControl, ReplaceSourceControlRange, SetRegionFades, SetRegionProperties, SetRegionTimePitch, SetRegionSpeed,
