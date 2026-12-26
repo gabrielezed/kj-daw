@@ -6,13 +6,12 @@ namespace kj::ui {
 
 // A panel that KJ draws over the workspace, with a title, an X and any content (#239). It is a child of the workspace, so
 // it has no window of the system, follows the theme and leaves everything around it usable. Drag its title to move it.
-// Content that does not fit the room scrolls.
+// Content that does not fit the room scrolls. The corners are those of the native instrument panel, a CallOutBox.
 class PanelFrame final : public juce::Component, private juce::ComponentListener {
 public:
-    static constexpr int title_height = 34, border = 1;
+    static constexpr int title_height = 34, border = 1, radius = 9;
 
     explicit PanelFrame(Theme& appearance) : theme(appearance), close(appearance) {
-        setOpaque(true);
         setWantsKeyboardFocus(true);
         setBroughtToFrontOnMouseClick(true);
         setFocusContainerType(FocusContainerType::keyboardFocusContainer);
@@ -44,7 +43,7 @@ public:
         const auto* shown = content();
         const auto limits = room ? room() : juce::Rectangle<int>{};
         if (!shown || limits.isEmpty()) return;
-        constexpr int extra = title_height + border;
+        constexpr int extra = title_height + radius;
         const auto bar = scroll.getScrollBarThickness();
         auto width = shown->getWidth() + 2 * border, height = shown->getHeight() + extra;
         const bool tall = height > limits.getHeight(), wide = width + (tall ? bar : 0) > limits.getWidth();
@@ -61,11 +60,15 @@ public:
     void resized() override {
         auto area = getLocalBounds();
         close.setBounds(area.removeFromTop(title_height).removeFromRight(title_height).withSizeKeepingCentre(CloseButton::size, CloseButton::size));
-        scroll.setBounds(area.reduced(border, 0).withTrimmedBottom(border));
+        scroll.setBounds(area.reduced(border, 0).withTrimmedBottom(radius)); // Content stays clear of the corners.
     }
     void paint(juce::Graphics& g) override {
         const auto& colors = theme.colors;
-        g.fillAll(colors.panel);
+        const auto shape = outline();
+        g.setColour(colors.panel);
+        g.fillPath(shape);
+        juce::Graphics::ScopedSaveState state(g);
+        g.reduceClipRegion(shape);
         const auto bar = getLocalBounds().removeFromTop(title_height);
         g.setColour(colors.panel.interpolatedWith(colors.ink, 0.07f));
         g.fillRect(bar);
@@ -76,9 +79,10 @@ public:
         text(g, getTitle(), bar.withTrimmedLeft(14).withTrimmedRight(title_height), colors.ink, 14, true);
     }
     void paintOverChildren(juce::Graphics& g) override {
-        g.setColour(theme.colors.line.interpolatedWith(theme.colors.ink, 0.25f));
-        g.drawRect(getLocalBounds(), border);
+        g.setColour(theme.colors.muted);
+        g.strokePath(outline(), juce::PathStrokeType(static_cast<float>(border)));
     }
+    bool hitTest(int x, int y) override { return outline().contains(static_cast<float>(x), static_cast<float>(y)); }
 
     void mouseDown(const juce::MouseEvent& e) override { held = e.getPosition(); }
     void mouseDrag(const juce::MouseEvent& e) override {
@@ -96,8 +100,20 @@ public:
 private:
     Theme& theme;
     CloseButton close;
-    juce::Viewport scroll;
+    // Opaque, so that a moving meter does not repaint the workspace behind the rounded frame.
+    struct Body final : juce::Viewport {
+        explicit Body(Theme& appearance) : palette(appearance) { setOpaque(true); }
+        void paint(juce::Graphics& g) override { g.fillAll(palette.colors.panel); }
+        Theme& palette;
+    };
+    Body scroll{theme};
     juce::Point<int> held;
+
+    juce::Path outline() const {
+        juce::Path shape;
+        shape.addRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), static_cast<float>(radius));
+        return shape;
+    }
 
     void attach(juce::Component& component, bool owned) {
         clear();
