@@ -485,6 +485,8 @@ private:
                 result[name] = *t;
             } else if (kind == "automation" || kind == "control") {
                 result[name] = "";
+            } else if (kind == "insert" && name.starts_with("state.audio.")) {
+                result[name] = "0"; // Asset zero clears a binding.
             } else if (kind == "audioItem" && name.starts_with("takes.")) {
                 result[name] = "";
             } else if (instrument_switched &&
@@ -1143,6 +1145,14 @@ private:
                                                     text("parameter", record_text(parameter)),
                                                     {{"value", record_text(encoded)}, record_text(encoded)}});
             });
+            for (const auto& [name, val] : fields) {
+                if (!name.starts_with("state.audio.")) continue;
+                left.erase(name);
+                if (const auto asset = mapped("asset", val))
+                    step(key, "inserts.bind-audio", {number("channel", *channel), number("slot", *id),
+                                                     text("binding", record_text(name.substr(12))), number("asset", *asset)});
+                else issue(key, name, "The bound audio asset is not in ours");
+            }
             if (use({"state.opaque"})) issue(key, "state.opaque", "Opaque plug-in state cannot be written by a transaction");
         } else if (kind == "source") {
             if (use({"name"})) step(key, "sources.rename", {number("source", *id), text("name", value("name"))});

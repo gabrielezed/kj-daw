@@ -855,7 +855,37 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             "PASS: local WAV import, waveform, search, rename, resource control, piano-roll note, stereo render, Save As and export.\n"
             + (audio ? "PASS: device callback observed playback. " + profile :
                        juce::String("BLOCKED: no audio output for the hardware callback."))), "Cannot record results");
-        done(true);
+        // ADR-096: a file dropped on the audio of an effect, here in the generic editor, is imported and bound in one undo step.
+        const auto owner = state.view.project->tracks.front().id.value;
+        state.commit({AddInsert{owner, "kj.convolver", 0}});
+        const auto slot = state.view.project->tracks.front().inserts.back().id;
+        show_fx_editor(owner, slot);
+        require(fx_controls != nullptr, "The IR Loader did not open");
+        auto* zone = dynamic_cast<juce::FileDragAndDropTarget*>(control<juce::Component>(*fx_controls, "IR B audio"));
+        const juce::StringArray dropped{fixture_file("click.mp3").getFullPathName()};
+        require(zone != nullptr, "The IR Loader has no slot for a file");
+        require(zone->isInterestedInFileDrag(dropped), "A slot refuses an MP3");
+        require(!zone->isInterestedInFileDrag({"demo.txt"}), "A slot takes a text file");
+        const auto before = state.view;
+        zone->filesDropped(dropped, 5, 5);
+        const auto wait = std::make_shared<std::function<void(int)>>();
+        *wait = [this, done, before, owner, slot, wait](int turn) {
+            if (asset_busy && turn < 500) {
+                juce::Timer::callAfterDelay(20, [wait, turn] { (*wait)(turn + 1); });
+                return;
+            }
+            const auto* insert = find_insert(owner, slot);
+            const auto bound = insert ? bound_audio_asset(insert->state, "ir-b") : AudioAssetId{};
+            const bool loaded = state.view.revision == before.revision + 1 && bound.value && bound == state.view.project->assets.back().id;
+            dispatch(undo);
+            const auto* restored = find_insert(owner, slot);
+            const bool ok = loaded && restored && !bound_audio_asset(restored->state, "ir-b").value &&
+                            state.view.project->assets.size() == before.project->assets.size();
+            if (!ok) std::cerr << (loaded ? "Undo did not take a dropped file back\n" : "A dropped file was not imported and bound in one step\n");
+            close_fx_editor();
+            done(ok);
+        };
+        (*wait)(0);
     } catch (const std::exception& error) {
         folder.getChildFile("asset-desktop.txt").replaceWithText("FAIL: " + juce::String(error.what()));
         std::cerr << error.what() << '\n';

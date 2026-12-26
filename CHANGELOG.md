@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- #237: a new **IR Loader** effect plays a sound through an impulse response, such as a guitar cabinet or a room, without latency. Drop a file on a slot, or step through the audio of the project with the arrows while the song plays. Load a second IR to blend two microphones, delay one or turn it upside down, and watch the frequency response of both. Long rooms can be shortened, and all IRs play about equally loud. Agents use `inserts.bind-audio`. Projects are saved in format 29 ([guide](docs/engineering/native-convolver.md), [ADR-096](docs/decisions/0096-audio-in-effects.md)).
 - #239: drag an effect to another place in its chain, and click it once to open it. The FX chain and the native effects are now panels inside KJ that you can move, with an X, instead of Windows windows. You can use the mixer, the arrangement and the transport while they are open. Right-click an effect to bypass or remove it without opening it. **Up**, **Down** and **Edit** are gone; Alt+Up and Alt+Down move the selected effect. Tooltips now show in the main window.
 - #240: the panel of a track instrument has an X.
 - #238: the original editor of a VST3 plug-in returns above KJ after Alt+Tab, and **Editor open** always brings it to the front.

@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <numbers>
 #include <set>
 #include <thread>
 
@@ -604,8 +605,8 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
             play(500);
             for (const bool darker : {false, true}) {
                 theme.apply(darker);
-                sixth.sendLookAndFeelChange();
-                capture(name + (darker ? "-dark" : "-light"), 2, sixth);
+                fx_controls->sendLookAndFeelChange();
+                capture(name + (darker ? "-dark" : "-light"), 2, *fx_controls);
             }
         };
         picture("envelope-drawn");
@@ -614,6 +615,67 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         picture("envelope-notes");
         state.commit({SetInsertParameter{track.value, envelope, "trigger", std::int32_t{2}}, SetInsertParameter{track.value, envelope, "attack", 1.0}});
         picture("envelope-hits");
+        theme.apply(dark);
+        close_fx_editor();
+
+        // MIX-011 (#237): the IR Loader. A file gives it a sound, and every choice of audio is one undo step.
+        std::vector<float> cabinet(9'600), room(96'000);
+        for (std::size_t i = 0; i < cabinet.size(); ++i) {
+            const auto t = static_cast<double>(i) / 48'000;
+            cabinet[i] = static_cast<float>(std::exp(-90 * t) * std::sin(2 * std::numbers::pi * 110 * t) + std::exp(-700 * t) * std::sin(2 * std::numbers::pi * 2'400 * t));
+        }
+        std::uint32_t seed = 1;
+        for (std::size_t i = 0; i < room.size(); ++i) {
+            seed = seed * 1'664'525 + 1'013'904'223;
+            room[i] = static_cast<float>(std::exp(-5e-5 * static_cast<double>(i)) * (static_cast<double>(seed >> 8) / 8'388'608 - 1));
+        }
+        state.commit({AdmitAudioAsset{"Cab 4x12", AssetMedia::create(48'000, 1, cabinet)}, AdmitAudioAsset{"Stone Room", AssetMedia::create(48'000, 1, room)},
+                      AddInsert{track.value, "kj.convolver", 0}});
+        const auto loader = state.view.project->tracks.front().inserts.back().id;
+        ready();
+        show_fx_editor(track.value, loader);
+        require(fx_controls != nullptr, "The IR Loader did not open");
+        auto& seventh = *fx_controls;
+        require(control<juce::Component>(seventh, "IR Loader panel") != nullptr, "The IR Loader has no dedicated panel");
+        for (const auto& parameter : state.devices.processor_effect("kj.convolver")->parameters) {
+            auto* found = control<juce::Component>(seventh, juce::String(std::string(parameter.label)));
+            require(found && found->isVisible() && found->getWidth() >= 24 && found->getHeight() >= 20 &&
+                        seventh.getLocalBounds().contains(seventh.getLocalArea(found->getParentComponent(), found->getBounds())),
+                    "An IR Loader parameter has no control: " + std::string(parameter.id));
+        }
+        const auto bound = [&](const char* binding) { return bound_audio_asset(find_insert(track.value, loader)->state, binding); };
+        const auto& loaded = state.view.project->assets;
+        const auto cab = loaded[loaded.size() - 2].id, stone = loaded.back().id;
+        const auto press = [&](const char* name) {
+            auto* button = control<juce::Button>(seventh, name);
+            require(button && button->isEnabled(), std::string("An arrow is missing: ") + name);
+            button->onClick();
+            ready();
+        };
+        edits = state.view.revision;
+        press("Previous IR A"); // From an empty slot it enters the list at its end.
+        press("Previous IR A");
+        press("Previous IR B");
+        require(state.view.revision == edits + 3 && bound("ir-a") == cab && bound("ir-b") == stone, "The arrows did not choose the audio");
+        auto* zone = dynamic_cast<juce::FileDragAndDropTarget*>(control<juce::Component>(seventh, "IR B waveform"));
+        require(zone && zone->isInterestedInFileDrag({"/room.wav"}) && !zone->isInterestedInFileDrag({"/room.txt"}), "A slot takes the wrong files");
+        transport.seek({});
+        play(20);
+        require(play(60) > 0.001f, "The IR Loader is silent");
+        auto* across = control<DeviceKnob>(seventh, "Blend");
+        edits = state.view.revision;
+        across->onDragStart();
+        across->setValue(35, juce::sendNotificationSync);
+        play(10);
+        require(state.view.revision == edits, "Blend committed before its release");
+        across->onDragEnd();
+        ready();
+        require(state.view.revision == edits + 1, "A Blend drag did not make one revision");
+        state.commit({SetInsertParameter{track.value, loader, "length", 900.0}, SetInsertParameter{track.value, loader, "invert-b", true}});
+        close_fx_editor();
+        ready();
+        show_fx_editor(track.value, loader);
+        picture("ir-loader");
         theme.apply(dark);
         close_fx_editor();
         transport.stop();

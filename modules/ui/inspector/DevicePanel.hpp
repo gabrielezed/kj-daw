@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AudioPicker.hpp"
 #include "DeviceControl.hpp"
 
 #include <map>
@@ -31,6 +32,8 @@ struct DevicePanelHost {
     struct Channel { std::uint64_t id; juce::String name; };
     std::function<std::vector<Channel>()> channels{};
     std::function<void(std::uint64_t channel)> watch{};
+    // For effects (ADR-096). The picker of an audio binding, which also loads a dropped file. It belongs to the editor.
+    std::function<AudioPicker&(std::string_view binding)> audio{};
     // For instruments. The picker and the waveform with markers of an audio binding. Both belong to the editor.
     struct Source { juce::Component& picker; juce::Component& waveform; };
     std::function<Source(std::string_view binding)> source{};
@@ -45,6 +48,8 @@ public:
     virtual void show(const DeviceState& state) = 0;
     // A value that is heard but not committed, while its control moves. `show` follows when the movement ends.
     virtual void hear(std::string_view parameter, const ParameterValue& value) = 0;
+    // The bound audio of an effect that is available, after `show` and when a missing file is restored.
+    virtual void show_audio(std::vector<ResolvedAudioAsset>) {}
     // What a running effect measured since the last call, oldest first, one entry every 10 ms in the order of its reading
     // descriptors. Called while the panel is open and new entries exist.
     virtual void measured(std::span<const ReadingFeed::Values>) {}

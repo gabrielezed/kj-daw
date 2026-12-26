@@ -60,13 +60,20 @@ bool same_audio_bindings(const Project& earlier, const Project& current) noexcep
 
 namespace {
 template<class Owner>
-bool same_lanes(const std::vector<Owner>& a, const std::vector<Owner>& b, const std::function<bool(std::uint64_t, SlotId)>& settled) {
+bool same_lanes(const Project& earlier, const Project& current, const std::vector<Owner>& a, const std::vector<Owner>& b,
+                const std::function<bool(std::uint64_t, SlotId)>& settled) {
+    const auto same_audio = [&](const DeviceState& state) {
+        return std::ranges::all_of(state.audio_bindings, [&](const DeviceAudioBinding& binding) {
+            const auto *prior = find_asset(earlier, binding.asset), *now = find_asset(current, binding.asset);
+            return prior && now && prior->content == now->content;
+        });
+    };
     const auto active = [](const Insert& slot) { return !slot.bypass && !slot.state.type.empty(); };
     return std::ranges::equal(a, b, [&](const Owner& x, const Owner& y) {
         return x.id == y.id && std::ranges::equal(x.inserts | std::views::filter(active), y.inserts | std::views::filter(active),
             [&](const Insert& p, const Insert& q) {
                 if (p.id != q.id || p.state.type != q.state.type || p.notes != q.notes) return false;
-                return p.state == q.state || (settled && settled(y.id.value, q.id));
+                return (p.state == q.state && same_audio(q.state)) || (settled && settled(y.id.value, q.id));
             });
     });
 }
@@ -75,8 +82,8 @@ bool same_lanes(const std::vector<Owner>& a, const std::vector<Owner>& b, const 
 bool same_effect_lanes(const Project& earlier, const Project& current, const std::function<bool(std::uint64_t, SlotId)>& settled) {
     struct Master { TrackId id; // Zero is the master.
                      const std::vector<Insert>& inserts; };
-    return same_lanes(earlier.tracks, current.tracks, settled) && same_lanes(earlier.groups, current.groups, settled) &&
-           same_lanes(std::vector<Master>{{{}, earlier.master_inserts}}, std::vector<Master>{{{}, current.master_inserts}}, settled);
+    return same_lanes(earlier, current, earlier.tracks, current.tracks, settled) && same_lanes(earlier, current, earlier.groups, current.groups, settled) &&
+           same_lanes(earlier, current, std::vector<Master>{{{}, earlier.master_inserts}}, std::vector<Master>{{{}, current.master_inserts}}, settled);
 }
 
 bool same_instrument_automation(const Track& earlier, const Track& current, const DeviceCatalog& devices) {

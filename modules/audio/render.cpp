@@ -170,6 +170,26 @@ void require_loaded_recordings(const Project& project) {
     throw Error(ErrorCode::limit, "The recordings of this project need " + memory_text(needed) + " of memory and " +
                 memory_text(audio_memory_budget()) + " are available, so some are not loaded");
 }
+// Playback goes on without the audio of an effect, but an export of something else than the project must not happen (ADR-096).
+void require_effect_audio(const Project& project, const PlaybackPlan& plan, const DeviceCatalog& devices) {
+    const auto check = [&](std::uint64_t channel, const std::string& name, const std::vector<Insert>& inserts) {
+        for (const auto& insert : inserts) {
+            if (insert.state.audio_bindings.empty() ||
+                std::ranges::none_of(plan.effect_lanes, [&](const auto& lane) { return lane->owner == channel && lane->slot == insert.id; })) continue;
+            for (const auto& binding : insert.state.audio_bindings) {
+                const auto* asset = find_asset(project, binding.asset);
+                if (asset && asset->content) continue;
+                require_loaded_recordings(project);
+                const auto& descriptor = devices.effect_audio_binding(insert.state, binding.id);
+                throw Error(ErrorCode::missing, "Production render requires the unavailable audio of " + std::string(descriptor.label) + " in " +
+                            std::string(devices.processor_effect(insert.type)->name) + " on " + name + ". Restore it, or clear or bypass it");
+            }
+        }
+    };
+    for (const auto& track : project.tracks) check(track.id.value, "track \"" + track.name + '"', track.inserts);
+    for (const auto& group : project.groups) check(group.id.value, "group \"" + group.name + '"', group.inserts);
+    check(0, "the master", project.master_inserts);
+}
 } // namespace
 
 ProductionRender prepare_production_render(const Project& project, const RenderConfig& config,
@@ -192,6 +212,7 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     if (!plan.unavailable.empty())
         throw Error(ErrorCode::missing, "Production render requires unavailable instruments or audio assets on " +
                     std::to_string(plan.unavailable.size()) + " arranged track(s)");
+    require_effect_audio(project, plan, devices);
     auto mix = prepare_mix(project, plan, true);
     const auto budget = retain_pcm ? render_frame_budget(config, plan.timing) :
                                      std::uint64_t{config.sample_rate} * wave_export_max_seconds;

@@ -444,19 +444,25 @@ private:
                 step(path, "devices.assign-instrument", {target, text_field("type", wanted)});
         }
         if (const auto* audio = instrument.find("audio")) {
-            const auto place = member(path, "audio");
-            if (audio->kind != Kind::object) fail(place, "Expected an object of audio bindings", ErrorCode::format);
-            for (const auto& [binding, asset] : audio->members) {
-                const auto id = refer(asset, member(place, binding), project().assets);
-                if (bound_audio_asset(instrument_of(track.id), binding).value != id)
-                    step(member(place, binding), "devices.bind-audio", {target, text_field("binding", binding), entity_field("asset", id)});
-            }
+            set_audio(*audio, member(path, "audio"), instrument_of(track.id), "devices.bind-audio", {target});
         }
         if (const auto* values = instrument.find("parameters")) {
             const auto state = located(path, [&] { return devices_.effective(instrument_of(track.id)); });
             set_parameters(*values, member(path, "parameters"), state,
                            [&](std::string_view id) -> const ParameterDescriptor& { return devices_.parameter(state, id); },
                            "devices.set-parameter", {target});
+        }
+    }
+
+    void set_audio(const Json& audio, const std::string& path, DeviceState state, const std::string& operation, const std::vector<Field>& target) {
+        if (audio.kind != Kind::object) fail(path, "Expected an object of audio bindings", ErrorCode::format);
+        for (const auto& [binding, asset] : audio.members) {
+            const auto id = asset.kind == Kind::null ? 0 : refer(asset, member(path, binding), project().assets);
+            if (bound_audio_asset(state, binding).value == id) continue;
+            auto fields = target;
+            fields.push_back(text_field("binding", binding));
+            fields.push_back(entity_field("asset", id));
+            step(member(path, binding), operation, std::move(fields));
         }
     }
 
@@ -497,7 +503,7 @@ private:
             entry.id = id;
         };
         for (auto& entry : wanted) {
-            check_fields(*entry.json, entry.path, {"as", "id", "type", "value", "bypass", "parameters", "key", "notes", "remove"});
+            check_fields(*entry.json, entry.path, {"as", "id", "type", "value", "bypass", "audio", "parameters", "key", "notes", "remove"});
             const auto *id = entry.find("id"), *type = entry.find("type");
             if (!id && !type) fail(entry.path, "Give a type or an id");
             if (type) (void)string(*type, member(entry.path, "type"));
@@ -567,6 +573,11 @@ private:
                 step(entry.path, "inserts.set", {target, slot, number_field("value", wanted)});
         if (const auto* bypass = entry.find("bypass"))
             step(entry.path, "inserts.bypass", {target, slot, number_field("bypass", boolean(*bypass, member(entry.path, "bypass")))});
+        if (const auto* audio = entry.find("audio")) {
+            const auto path = member(entry.path, "audio");
+            if (current().state.type.empty()) fail(path, "This insert takes no audio");
+            set_audio(*audio, path, current().state, "inserts.bind-audio", {target, slot});
+        }
         if (const auto* values = entry.find("parameters")) {
             const auto path = member(entry.path, "parameters");
             if (current().state.type.empty()) fail(path, "This insert has a single value and no parameters");

@@ -20,6 +20,10 @@ public:
         std::function<std::vector<DeviceParameter>()> listening;
         std::function<std::vector<DevicePanelHost::Channel>()> channels;
         std::function<void(std::uint64_t)> watch;
+        // ADR-096: `bind` commits `inserts.bind-audio`, `load` imports a file and binds it in one step, `restore` asks for a missing file.
+        std::function<void(std::string_view binding, AudioAssetId)> bind;
+        std::function<void(std::string_view binding, std::optional<juce::File>)> load;
+        std::function<void(AudioAssetId)> restore;
     };
 
     // `write_key` commits `inserts.set-key` for an effect with a key input, `write_notes` `inserts.set-notes` for one with notes.
@@ -31,6 +35,11 @@ public:
         addAndMakeVisible(panels);
         if (provider.key_input) key = std::make_unique<KeyPanel>(theme, std::move(write_key));
         if (provider.note_input) notes = std::make_unique<NotesPanel>(std::move(write_notes));
+        for (const auto& binding : provider.audio_bindings)
+            pickers.push_back(std::make_unique<AudioPicker>(theme, binding, AudioPicker::Actions{
+                [bind = links.bind, id = binding.id](AudioAssetId asset) { if (bind) bind(id, asset); },
+                [load = links.load, id = binding.id](std::optional<juce::File> file) { if (load) load(id, std::move(file)); },
+                [restore = links.restore](AudioAssetId asset) { if (restore) restore(asset); }}));
         if (dedicated)
             panel = dedicated->make({
                 .theme = theme,
@@ -51,7 +60,12 @@ public:
                 .listen = std::move(links.listen),
                 .listening = std::move(links.listening),
                 .channels = std::move(links.channels),
-                .watch = std::move(links.watch)});
+                .watch = std::move(links.watch),
+                .audio = [this](std::string_view binding) -> AudioPicker& {
+                    const auto found = std::ranges::find_if(pickers, [&](const auto& picker) { return picker->binding().id == binding; });
+                    jassert(found != pickers.end());
+                    return **found;
+                }});
         if (panel) {
             panels.addAndMakeVisible(*panel);
             resize();
@@ -76,6 +90,7 @@ public:
         }
         if (key) panels.addAndMakeVisible(*key);
         if (notes) panels.addAndMakeVisible(*notes);
+        for (auto& picker : pickers) panels.addAndMakeVisible(*picker);
         resize();
     }
 
@@ -93,6 +108,13 @@ public:
     }
     void show_notes(const juce::String& own, std::vector<NotesPanel::Source> sources, TrackId value) {
         if (notes) notes->show(own, std::move(sources), value);
+    }
+
+    // The audio assets to choose from, and the ones that the effect uses.
+    void show_audio(const Project& project, const DeviceState& state) {
+        if (pickers.empty()) return;
+        for (auto& picker : pickers) picker->show(project, bound_audio_asset(state, picker->binding().id));
+        if (panel) panel->show_audio(available_device_audio(project, provider, state));
     }
 
     void show(const DeviceState& state) {
@@ -124,6 +146,16 @@ public:
         if (notes) {
             notes->setBounds(area.removeFromBottom(NotesPanel::height));
             panels.panels.push_back({notes->getBounds(), "Notes"});
+            area.removeFromBottom(key_gap);
+        }
+        if (!pickers.empty()) {
+            auto place = area.removeFromBottom(audio_height());
+            panels.panels.push_back({place, "Audio"});
+            place = place.withTrimmedTop(ControlPanels::header + 8).reduced(12, 0);
+            for (auto& picker : pickers) {
+                picker->setBounds(place.removeFromTop(AudioPicker::height));
+                place.removeFromTop(6);
+            }
             area.removeFromBottom(key_gap);
         }
         panels.panels.insert(panels.panels.begin(), {area, juce::String(std::string(provider.name))});
@@ -200,8 +232,9 @@ private:
         for (const auto& field : fields) width += span(*field);
         for (const auto& bank : banks) width = std::max(width, bank.second->shown() * StepBank::step_width);
         setSize(std::max(300, width + 40), ControlPanels::header + 118 + 20 + static_cast<int>(banks.size()) * bank_height +
-                                             (key ? KeyPanel::height + key_gap : 0) + (notes ? NotesPanel::height + key_gap : 0));
+                                             (key ? KeyPanel::height + key_gap : 0) + (notes ? NotesPanel::height + key_gap : 0) + (pickers.empty() ? 0 : audio_height() + key_gap));
     }
+    int audio_height() const { return ControlPanels::header + 10 + static_cast<int>(pickers.size()) * (AudioPicker::height + 6); }
     static constexpr int cell = 84, bank_height = 118, key_gap = 8;
     static int span(const Field& field) { return field.descriptor.kind == ParameterKind::choice ? 130 : cell; }
     Theme& theme;
@@ -213,7 +246,8 @@ private:
     std::vector<Bank> banks;
     std::unique_ptr<KeyPanel> key;
     std::unique_ptr<NotesPanel> notes;
-    std::unique_ptr<DevicePanel> panel; // Shows the controls of `fields`, `key` and `notes`, so it goes before them.
+    std::vector<std::unique_ptr<AudioPicker>> pickers;
+    std::unique_ptr<DevicePanel> panel; // Shows the controls of `fields`, `key`, `notes` and `pickers`, so it goes before them.
 };
 
 } // namespace kj::ui

@@ -196,6 +196,8 @@ def compare(text, reads):
             check(where + " device type", fields[0], (device or {}).get("deviceType"))
             check(where + " schema", int(fields[1]), (device or {}).get("schema"))
             check(where + " opaque bytes", int(fields[3]), (device or {}).get("opaqueBytes"))
+        elif record == "insert-audio" and arity(fields, 2, record):
+            check(where + " asset", fields[1], (device or {}).get("audioBindings", {}).get(fields[0]))
         elif record == "clip" and arity(fields, 5, record):
             row = by_id(reads["ordinary_clips"].get(channel[1] if channel else "", [])).get(fields[0], {})
             check(where + " name", fields[1], row.get("name"))
@@ -234,7 +236,7 @@ def compare(text, reads):
         elif record == "end":
             break
         elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "source", "note", "control", "track",
-                            "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device",
+                            "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device", "insert-audio",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
                             "pattern-placement"):
             problems.append(f"persistent record {record!r} has no public-read mapping")

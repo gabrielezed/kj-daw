@@ -300,7 +300,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                 if constexpr (std::is_same_v<T, RemoveTrack>) effect |= change.track.value == fx_owner;
                 if constexpr (std::is_same_v<T, RemoveGroup>) effect |= change.group.value == fx_owner;
                 if constexpr (std::is_same_v<T, RemoveInsert> || std::is_same_v<T, SetInsertParameter> ||
-                              std::is_same_v<T, InvokeInsertOperation> || std::is_same_v<T, ApplyInsertPreset> || std::is_same_v<T, CheckpointInsertState>)
+                              std::is_same_v<T, InvokeInsertOperation> || std::is_same_v<T, ApplyInsertPreset> || std::is_same_v<T, CheckpointInsertState> || std::is_same_v<T, BindInsertAudio>)
                     effect |= change.channel == fx_owner && change.slot == fx_slot;
             }, command);
         }
@@ -2438,6 +2438,7 @@ void Workspace::show_fx_sources() {
         else players.push_back({track.id, juce::String::fromUTF8(track.name.c_str())});
     }
     fx_controls->show_notes(on_track ? "This track" : "Off", std::move(players), slot->notes.value == fx_owner ? TrackId{} : slot->notes);
+    fx_controls->show_audio(project, slot->state);
 }
 
 void Workspace::show_fx_readings() {
@@ -2557,7 +2558,20 @@ EditorSession Workspace::descriptor_editor(
              if (!guard) return;
              guard->transport.effect_tap().channel.store(watched);
              guard->transport.effect_tap().other.clear();
-         }});
+         },
+         .bind = [guard, commit](std::string_view binding, AudioAssetId asset) {
+             if (!guard) return;
+             commit.run(*guard, {BindInsertAudio{commit.channel, commit.slot, std::string(binding), asset}});
+             guard->show_fx_sources();
+         },
+         .load = [guard, commit](std::string_view binding, std::optional<juce::File> file) {
+             if (!guard || guard->fx_editor_id != commit.window) return;
+             AudioTarget target{commit.channel, commit.slot, std::string(binding)};
+             if (!file) { guard->choose_assets({}, {}, std::move(target)); return; }
+             try { guard->import_assets({*file}, {}, guard->state.generation, guard->state.view.revision, {}, std::move(target)); }
+             catch (const std::exception& e) { guard->report(error_text(e)); }
+         },
+         .restore = [guard](AudioAssetId asset) { if (guard) guard->choose_assets(asset); }});
     editor->show(device);
     editor->hear = [guard, channel, slot](std::string_view parameter, const ParameterValue* value) {
         if (!guard) return;
@@ -2834,38 +2848,39 @@ void Workspace::filesDropped(const juce::StringArray& files, int x, int y) {
     catch (const std::exception& e) { report(error_text(e)); }
 }
 
-void Workspace::choose_assets(AudioAssetId restore, std::optional<Tick> drop) {
+void Workspace::choose_assets(AudioAssetId restore, std::optional<Tick> drop, std::optional<AudioTarget> target) {
     if (chooser || asset_busy) return;
     using Browser = juce::FileBrowserComponent;
     const int file_flags = Browser::openMode | Browser::canSelectFiles |
-        (restore.value ? 0 : Browser::canSelectMultipleItems);
-    chooser = std::make_unique<juce::FileChooser>(restore.value ? "Locate the original audio file" : "Import Audio",
+        (restore.value || target ? 0 : Browser::canSelectMultipleItems);
+    chooser = std::make_unique<juce::FileChooser>(restore.value ? "Locate the original audio file" : target ? "Load Audio" : "Import Audio",
         recent.start(RecentFiles::Kind::imports, state.path), audio_import::filter);
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto generation = state.generation;
     const auto base = state.view.revision;
-    chooser->launchAsync(file_flags, [guard, restore, generation, base, drop](const auto& dialog) {
+    chooser->launchAsync(file_flags, [guard, restore, generation, base, drop, target = std::move(target)](const auto& dialog) {
         if (!guard) return;
         auto files = dialog.getResults();
-        juce::MessageManager::callAsync([guard, restore, generation, base, drop, files = std::move(files)]() mutable {
+        juce::MessageManager::callAsync([guard, restore, generation, base, drop, target, files = std::move(files)]() mutable {
             if (!guard) return;
             guard->chooser.reset();
             if (files.isEmpty()) return;
             guard->recent.use_folder(RecentFiles::Kind::imports, files.getReference(0).getParentDirectory());
-            try { guard->import_assets(std::move(files), restore, generation, base, drop); }
+            try { guard->import_assets(std::move(files), restore, generation, base, drop, std::move(target)); }
             catch (const std::exception& e) { guard->report(error_text(e)); }
         });
     });
 }
 
-void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restore, std::uint64_t generation, Revision base, std::optional<Tick> drop) {
+void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restore, std::uint64_t generation, Revision base, std::optional<Tick> drop,
+                              std::optional<AudioTarget> target) {
     if (asset_busy) return;
     if (files.isEmpty() || files.size() > 16 || (restore.value != 0 && files.size() != 1))
         throw Error(ErrorCode::limit, "Select up to 16 audio files per import or one original file to restore");
     if (asset_job.joinable()) asset_job.join();
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto* original = restore.value ? find_asset(*state.view.project, restore) : nullptr;
-    asset_job = std::jthread([guard, files = std::move(files), restore, generation, base, drop,
+    asset_job = std::jthread([guard, files = std::move(files), restore, generation, base, drop, target = std::move(target),
                               digest = original ? original->metadata.digest : std::string()](std::stop_token stop) {
         std::vector<Command> changes;
         juce::String failure, importing;
@@ -2889,7 +2904,7 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
         } catch (const std::exception& e) {
             failure = importing + "  /  " + error_text(e);
         }
-        juce::MessageManager::callAsync([guard, changes = std::move(changes), failure, late, restore, generation, base, drop]() mutable {
+        juce::MessageManager::callAsync([guard, changes = std::move(changes), failure, late, restore, generation, base, drop, target]() mutable {
             if (!guard) return;
             guard->asset_busy = false;
             guard->assets.set_busy(false);
@@ -2913,6 +2928,10 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
                         changes.emplace_back(RemoveInstrument{{ids.created.at(i)}});
                         changes.emplace_back(SetTrackAudio{{ids.created.at(i)}, ids.created_assets.at(i), *drop});
                     }
+                }
+                if (target) {
+                    const auto ids = guard->state.preview(changes, base, 1);
+                    changes.emplace_back(BindInsertAudio{target->channel, target->slot, target->binding, ids.created_assets.front()});
                 }
                 const auto edit = guard->state.commit_result(changes, base);
                 if (drop) {
