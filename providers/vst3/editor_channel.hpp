@@ -95,16 +95,13 @@ struct Connection {
     Mapping view{mapping.value};
     Peer peer;
     Link link;
-    HWND window{}, desktop{};
-    int permit{1}; // TEMPORARY measurement: 0 none, 1 grant, 2 grant and direct
-    mutable int granted{-1}, direct{-1};
+    HWND window{};
     explicit Connection(const ScanEntry& entry, const DeviceState& state, HWND main)
         : peer(entry, state, ProcessorSetup{48000, frames_limit, 2, false}, false, false, true,
                initialize(main)) {}
 
     // Called on the launch worker. Resume does not wait for vendor code.
     HANDLE initialize(HWND main) {
-        desktop = main;
         view.data->main_window = reinterpret_cast<U64>(main);
         return mapping.value;
     }
@@ -123,17 +120,14 @@ struct Connection {
     }
     void submit(Action action) {
         check(window != nullptr, "Plug-in editor is still opening");
-        allow_front(action);
+        if (action == Action::front) allow_front();
         view.data->command = link.begin(action);
         check(SetEvent(peer.send0.value) != 0, "Could not signal the plug-in editor");
     }
-    // Windows lets a process bring its window to the front only with permission, which the editor loses when another
-    // application gets the input. KJ has the foreground at this moment and passes it on, without touching the window (#238).
-    void allow_front(Action action) const {
-        if (!permit) return;
-        if (desktop && has_foreground(GetCurrentProcessId()) && (action == Action::front || !is_above(window, desktop)))
-            granted = AllowSetForegroundWindow(peer.local->child) ? 1 : static_cast<int>(GetLastError()) * 10;
-        if (permit == 2 && action == Action::front) direct = SetForegroundWindow(window) != 0;
+    // Windows lets a process take the input only with permission, which the editor loses when another application gets
+    // it. KJ has the foreground at this moment and passes it on, without touching the window (#238).
+    void allow_front() const {
+        if (has_foreground(GetCurrentProcessId())) AllowSetForegroundWindow(peer.local->child);
     }
 };
 

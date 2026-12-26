@@ -177,26 +177,6 @@ void cycle(std::ostream& out, const ScanEntry& entry, const DeviceState& state, 
                     for (int i = 0; i < 5; ++i) exchange(p::Action::service);
                     check(p::is_above(other.window, hwnd) && p::is_above(other.window, main), "editor covers another application");
                 };
-                DWORD lock{};
-                SystemParametersInfoW(SPI_GETFOREGROUNDLOCKTIMEOUT, 0, &lock, 0);
-                out << " lock=" << lock << std::flush;
-                for (const DWORD timeout : {lock, DWORD{200000}}) {
-                    out << " set=" << SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, reinterpret_cast<void*>(static_cast<UINT_PTR>(timeout)), 0);
-                    for (const int permit : {0, 1, 2}) {
-                        child->permit = permit;
-                        away();
-                        other.give(main);
-                        out << " | permit=" << permit << " raised=" << raised(500) << " granted=" << child->granted << std::flush;
-                        away();
-                        other.give(main);
-                        const auto time = GetTickCount64();
-                        exchange(p::Action::front);
-                        Sleep(50);
-                        out << " front above=" << p::is_above(hwnd, main) << " foreground=" << (GetForegroundWindow() == hwnd) << " main=" << (GetForegroundWindow() == main)
-                            << " granted=" << child->granted << " direct=" << child->direct << " first=" << reinterpret_cast<INT_PTR>(GetPropW(hwnd, L"KJ-first"))
-                            << " second=" << reinterpret_cast<INT_PTR>(GetPropW(hwnd, L"KJ-second")) << " ms=" << GetTickCount64() - time << std::flush;
-                    }
-                }
                 away();
                 other.give(main);
                 check(raised(2000), "editor stayed behind KJ");

@@ -18,7 +18,7 @@ HWND native(Window& window) { return static_cast<HWND>(window.getWindowHandle())
 
 // The editor manages its own Z order. Never attach the two input queues, even
 // indirectly via an owner. Only raise over KJ when KJ itself is foreground, with
-// its main window or with a dialog. KJ grants the permission (#238).
+// its main window or with a dialog (#238).
 void follow(HWND main, HWND editor) {
     if (!main) return;
     if (IsIconic(main) || !IsWindowVisible(main)) {
@@ -122,8 +122,6 @@ int run_window(Host& host, const juce::String& name, const DeviceState& state, c
             shown = true;
             window.setVisible(true);
             window.toFront(true);
-            SetPropW(hwnd, L"KJ-first", reinterpret_cast<HANDLE>(static_cast<INT_PTR>(1 + (GetForegroundWindow() == hwnd))));
-            SetPropW(hwnd, L"KJ-second", reinterpret_cast<HANDLE>(static_cast<INT_PTR>(1 + (SetForegroundWindow(hwnd) != 0) + 2 * (GetForegroundWindow() == hwnd))));
         } else if (action == Action::restore) {
             const auto update = std::make_unique<Restore>(box.restore);
             require_frame(update->bytes >= 120 && update->bytes <= update->preset.size() &&
