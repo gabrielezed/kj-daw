@@ -30,12 +30,12 @@ async def call(client, tool_name, /, *, error=None, **args):
     return body
 
 
-def write_tone_wav(path: Path, rate: int = 48000, frames: int = 12000, freq: float = 440.0) -> None:
+def write_tone_wav(path: Path, rate: int = 48000, frames: int = 12000, freq: float = 440.0, channels: int = 1) -> None:
     with wave.open(str(path), "wb") as wav:
-        wav.setnchannels(1)
+        wav.setnchannels(channels)
         wav.setsampwidth(2)
         wav.setframerate(rate)
-        samples = [int(20000 * math.sin(2.0 * math.pi * freq * i / rate)) for i in range(frames)]
+        samples = [int(20000 * math.sin(2.0 * math.pi * freq * i / rate)) for i in range(frames) for _ in range(channels)]
         wav.writeframes(struct.pack(f"<{len(samples)}h", *samples))
 
 
@@ -223,6 +223,10 @@ async def run(args):
                                 files=[*kit, {"path": str(directory / "absent.wav"), "name": "Absent"}])
             assert broken["error"]["details"]["file"] == 12, broken
             assert broken["error"]["details"]["path"].endswith("absent.wav"), broken
+            # #227: one reply names every bad file.
+            several = await tool("assets_import_files", error="missing", base=rev, files=[
+                {"path": str(directory / "absent.wav"), "name": "Absent"}, *kit, {"path": str(not_audio), "name": "Text"}])
+            assert [(item["file"], item["code"]) for item in several["error"]["details"]["files"]] == [(0, "missing"), (13, "format")], several
             corrupt = directory / "corrupt.wav"
             # A valid container header admits the prompt; the content only fails once it is decoded.
             corrupt.write_bytes(b"RIFF" + struct.pack("<I", 56) + b"WAVE" + b"\xff" * 52)
@@ -230,10 +234,18 @@ async def run(args):
             denied_kit = asyncio.create_task(tool("assets_import_files", error="import_denied", base=rev, files=kit))
             await step(directory, "deny-files", app)
             await denied_kit
-            broken_kit = asyncio.create_task(tool("assets_import_files", error="format", base=rev, files=[
-                *kit[:11], {"path": str(corrupt), "name": "Kit 11"}]))
+            surround, slow = directory / "surround.wav", directory / "slow.wav"
+            write_tone_wav(surround, channels=6)
+            write_tone_wav(slow, rate=6000)
+            bad = [*kit[:11], {"path": str(corrupt), "name": "Kit 11"}]
+            bad[3], bad[7] = {"path": str(surround), "name": "Kit 3"}, {"path": str(slow), "name": "Kit 7"}
+            broken_kit = asyncio.create_task(tool("assets_import_files", error="limit", base=rev, files=bad))
             await step(directory, "corrupt-files", app)
-            assert (await broken_kit)["error"]["details"]["file"] == 11
+            refused = (await broken_kit)["error"]
+            assert refused["details"]["file"] == 3 and refused["message"].startswith("3 of 12 files"), refused
+            assert [item["file"] for item in refused["details"]["files"]] == [3, 7, 11], refused
+            assert refused["details"]["files"][0]["message"] == "6 channels, at most 2", refused
+            assert "6000 Hz" in refused["details"]["files"][1]["message"], refused
             assert (await tool("query", kind="assets", base=rev))["total"] == 1
 
             allowed_kit = asyncio.create_task(tool("assets_import_files", base=rev, files=kit))

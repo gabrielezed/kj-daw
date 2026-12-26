@@ -100,7 +100,7 @@ public:
         } else {
             level.setTooltip("Send to " + name + (send.pre ? ", before the fader" : ", after the fader") +
                              ". Drag up or down, double-click for 0 dB.");
-            setTooltip("Send to " + name);
+            setTooltip("Send to " + name + ". Click to go to its strip.");
         }
         level.setTitle("Send level to " + name);
         enabled.setToggleState(send.enabled, juce::dontSendNotification);
@@ -123,6 +123,13 @@ public:
         destination.setBounds(area.withTrimmedRight(3).withTrimmedLeft(2));
     }
 
+    void mouseMove(const juce::MouseEvent& event) override {
+        setMouseCursor(leads(event.getPosition()) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    }
+    void mouseUp(const juce::MouseEvent& event) override {
+        if (leads(event.getPosition()) && event.mouseWasClicked()) follow(send.destination);
+    }
+
     void paint(juce::Graphics& g) override {
         if (full) return;
         auto area = label;
@@ -136,6 +143,7 @@ public:
     LampButton pre;
     juce::TextButton remove{"x"};
     std::function<void(Command, Revision)> apply;
+    std::function<void(GroupId)> follow; // A click on the name of the destination in a mixer strip.
     std::function<void(const Command*)> preview;
 
 private:
@@ -156,6 +164,7 @@ private:
     juce::Rectangle<int> label;
 
     static juce::String gain_text(double value) { return value < min_gain / 100.0 ? juce::String("-inf") : juce::String(value, 1); }
+    bool leads(juce::Point<int> point) const { return !full && follow && label.contains(point); }
     Command command() const { return SetSendGain{send.id, static_cast<int>(std::lround(100 * level.getValue()))}; }
     void submit(Command edit, Revision at) { if (apply) apply(std::move(edit), at); }
     void show() {

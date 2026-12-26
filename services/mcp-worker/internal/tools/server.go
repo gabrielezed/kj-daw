@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
 	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/pipe"
@@ -19,7 +18,7 @@ import (
 type obj = live.Object
 type handler func(context.Context, obj) (obj, live.Error)
 type worker struct {
-	mu        sync.Mutex
+	turns     queue
 	server    *mcp.Server
 	client    live.Client
 	current   *catalog
@@ -42,22 +41,29 @@ func Run(ctx context.Context, p pipe.Transport) error {
 	w.shipped = shipped
 	w.offer()
 	w.server.AddReceivingMiddleware(w.admit)
-	defer func() { w.mu.Lock(); defer w.mu.Unlock(); w.client.Close() }()
+	defer func() {
+		if w.turns.enter(context.Background(), true, queuePatience) == nil {
+			defer w.turns.exit()
+			w.client.Close()
+		}
+	}()
 	return w.server.Run(ctx, &mcp.StdioTransport{MaxLineLength: 512 * 1024})
 }
 
 // Some clients call a known tool immediately after consent. Complete the same
 // approval poll and version handshake before the SDK looks up that tool.
+// Calls take turns, because everything below belongs to the one that runs.
 func (w *worker) admit(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		call, ok := req.(*mcp.CallToolRequest)
 		if !ok {
 			return next(ctx, method, req)
 		}
-		if !w.mu.TryLock() {
-			return result(nil, live.Fail("busy"))
+		if e := w.turns.enter(ctx, call.Params.Name == "kj_disconnect", queuePatience); e != nil {
+			return result(nil, e)
 		}
-		defer w.mu.Unlock()
+		defer w.turns.exit()
+		ctx = w.turns.running(ctx)
 		defer func() {
 			if !w.client.Authorized() {
 				w.clear()
@@ -137,7 +143,7 @@ func (w *worker) add(name, description string, properties obj, required []string
 			}
 			key := unknown[0]
 			return nil, argError("arguments", nil, name, key, formatReceived(args[key]), expected,
-				fmt.Sprintf("unknown field %q", key))
+				unknownField(key, allowed))
 		}
 		for _, key := range required {
 			if args[key] == nil {

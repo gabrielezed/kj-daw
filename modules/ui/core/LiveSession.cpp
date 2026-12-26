@@ -90,8 +90,29 @@ var success(std::uint64_t id, var result) {
 std::string import_file_label(std::size_t index, const std::string& path) {
     return "file " + std::to_string(index) + " (" + path + "): ";
 }
-var import_file_details(std::size_t index, const std::string& path) {
-    return object({{"file", static_cast<int>(index)}, {"path", utf8(path)}});
+
+// #227: every file that cannot be imported, so that one answer is enough to correct them all. `file` and `path` name the
+// first one, as they did when the check stopped there.
+struct ImportProblem {
+    std::size_t index;
+    std::string path;
+    const char* code;
+    std::string message;
+};
+LiveError refuse_files(std::span<const ImportProblem> problems, std::size_t total) {
+    juce::Array<var> files;
+    std::string message;
+    if (problems.size() > 1)
+        message = std::to_string(problems.size()) + " of " + std::to_string(total) + " files cannot be imported. ";
+    for (const auto& problem : problems) {
+        files.add(object({{"file", static_cast<int>(problem.index)}, {"path", utf8(problem.path)},
+            {"code", problem.code}, {"message", utf8(problem.message)}}));
+        if (&problem != &problems.front()) message += "; ";
+        message += import_file_label(problem.index, problem.path) + problem.message;
+    }
+    const auto& first = problems.front();
+    return {first.code, std::move(message), nullptr,
+            object({{"file", static_cast<int>(first.index)}, {"path", utf8(first.path)}, {"files", files}})};
 }
 
 var serialize_ids(const auto& ids) {
@@ -934,7 +955,9 @@ struct LiveSession::PendingImport {
     std::vector<StagedAudioImport> staged;
     bool batch{}; // Reports a list of assets and names the file that failed.
     bool approved{};
-    std::vector<ImportedAudio> contents;
+    std::size_t next{}; // The file to decode. A bad file does not stop the check of the others.
+    std::vector<ImportedAudio> contents; // Empty once a file was refused.
+    std::vector<ImportProblem> problems;
 };
 
 namespace {
@@ -1009,6 +1032,25 @@ void LiveSession::cancel_export() {
     // The workspace owns the export and cleans up. A publication that already started still completes.
     if (running_export) running_export->task->control.cancel();
     running_export.reset();
+}
+
+void LiveSession::refuse_export(const std::string& owner) const {
+    const auto refuse = [](const char* what, const char* key, const std::string& id, std::uint64_t done, std::uint64_t total) {
+        const auto percent = total ? " (" + std::to_string(100 * std::min(done, total) / total) + "% done)" : std::string();
+        throw LiveError{"busy", std::string("Your ") + what + " " + id + " is still running" + percent + ". Follow or cancel it, then ask again",
+                        nullptr, object({{key, juce::String(id)}, {"state", "running"}, {"completedFrames", number(done)},
+                                         {"totalFrames", number(total)}, {"retryAfterSeconds", 2}})};
+    };
+    if (running_export && same_ticket(running_export->owner, owner)) {
+        const auto& task = *running_export->task;
+        if (task.state == WaveExportTask::State::running)
+            refuse("export", "requestId", running_export->id, task.completed.load(std::memory_order_relaxed), task.total.load(std::memory_order_relaxed));
+    }
+    for (const auto& job : bounces)
+        if (same_ticket(job.owner, owner) && job.task->state == AudioRenderTask::State::running)
+            refuse("render to audio", "jobId", job.id, job.task->completed.load(std::memory_order_relaxed), job.task->total.load(std::memory_order_relaxed));
+    // The musician or another client started it, so its ID stays private.
+    throw LiveError{"busy", "Another render or export is running. Ask again when it has ended", nullptr, object({{"retryAfterSeconds", 5}})};
 }
 
 void LiveSession::drop_requests_for(const std::string& owner) {
@@ -1372,23 +1414,31 @@ void LiveSession::advance_import() {
         fail("conflict", "Working revision changed during import confirmation");
         return;
     }
-    const auto index = import_request->contents.size();
+    const auto index = import_request->next++;
     const auto& file = import_request->info.files[index];
-    const auto blame = [&](const char* message) {
-        return import_request->batch ? import_file_label(index, file.path) + message : std::string(message);
+    const auto refuse = [&](const char* code, const char* message) {
+        import_request->problems.push_back({index, file.path, code, message});
+        import_request->contents.clear(); // Nothing will be imported, so do not hold the audio.
     };
-    const auto where = import_request->batch ? import_file_details(index, file.path) : var{};
     try {
-        import_request->contents.push_back(import_request->staged[index].admit(audio_import::convert));
-        import_request->staged[index].release();
+        auto content = import_request->staged[index].admit(audio_import::convert);
+        if (import_request->problems.empty()) import_request->contents.push_back(std::move(content));
     } catch (const Error& error) {
-        fail(std::string(code_name(error.code)), blame(error.what()), where);
-        return;
+        refuse(code_name(error.code).data(), error.what());
     } catch (const std::exception& error) {
-        fail("internal", blame(error.what()), where);
+        refuse("internal", error.what());
+    }
+    import_request->staged[index].release();
+    if (import_request->next < import_request->info.files.size()) return;
+    if (const auto& problems = import_request->problems; !problems.empty()) {
+        if (import_request->batch) {
+            const auto refused = refuse_files(problems, import_request->info.files.size());
+            fail(refused.code, refused.message, refused.details);
+        } else {
+            fail(problems.front().code, std::string(problems.front().message));
+        }
         return;
     }
-    if (import_request->contents.size() < import_request->info.files.size()) return;
 
     const auto request = std::move(import_request);
     const auto& files = request->info.files;
@@ -1439,7 +1489,7 @@ juce::String LiveSession::status() const {
     }
     if (running_preset) return "Local access: waiting for a plug-in to read or write a preset file";
     if (import_request && import_request->approved)
-        return "Local access: importing audio " + juce::String(import_request->contents.size()) + " of " +
+        return "Local access: importing audio " + juce::String(import_request->next) + " of " +
             juce::String(import_request->info.files.size());
     // A run that is over in a moment does not flicker in the footer.
     if (const auto run = scripts.active(); run && run->elapsed > script_shown_after)
@@ -1506,7 +1556,9 @@ void LiveSession::tick() {
     }
     try {
         synchronize();
-        if (job && state.opening) throw LiveError{"busy", "KJ is opening a project"};
+        if (job && state.opening)
+            throw LiveError{"busy", "KJ is opening a project. Nothing was done. Try again in a few seconds", nullptr,
+                            object({{"retryAfterSeconds", 2}})};
         if (job) job->result.set_value(dispatch(job->request));
     } catch (const Error& error) {
         if (job) job->result.set_value(refusal(job->request, error));
@@ -1729,7 +1781,9 @@ juce::var LiveSession::dispatch(Request& r) {
         request->base = r.base;
         request->batch = batch;
         request->approved = grant.allow_all;
-        for (const auto& file : r.import_files) {
+        std::vector<ImportProblem> problems;
+        for (std::size_t i = 0; i < r.import_files.size(); ++i) {
+            const auto& file = r.import_files[i];
             try {
                 auto staged = StagedAudioImport::inspect(
                     std::filesystem::path(std::u8string(file.path.begin(), file.path.end())), true, true);
@@ -1738,16 +1792,17 @@ juce::var LiveSession::dispatch(Request& r) {
                 request->info.files.push_back({std::string(reinterpret_cast<const char*>(path.data()), path.size()),
                     info.bytes, info.format, file.name});
                 request->staged.push_back(std::move(staged));
-                // Every file is held in memory until the shared commit.
-                if (request->info.bytes() > max_audio_asset_bytes)
-                    throw Error(ErrorCode::limit, "The files of one import request exceed 2 GiB in total");
             } catch (const Error& error) {
                 if (!batch) throw;
-                const auto index = static_cast<std::size_t>(&file - r.import_files.data());
-                throw LiveError{code_name(error.code).data(), import_file_label(index, file.path) + error.what(), nullptr,
-                                import_file_details(index, file.path)};
+                problems.push_back({i, file.path, code_name(error.code).data(), error.what()});
             }
         }
+        if (!problems.empty()) throw refuse_files(problems, r.import_files.size());
+        // Every file is held in memory until the shared commit.
+        if (const auto bytes = request->info.bytes(); bytes > max_audio_asset_bytes)
+            throw LiveError{"limit", "The files of this import hold " + std::to_string(bytes) + " bytes, at most " +
+                                std::to_string(max_audio_asset_bytes) + " fit in one request. Import them in several",
+                            nullptr, limit_details("importBytes", std::to_string(bytes), std::to_string(max_audio_asset_bytes))};
         const auto describe = [](const ImportRequest::File& file) {
             return object({{"path", utf8(file.path)}, {"bytes", static_cast<juce::int64>(file.bytes)},
                 {"format", juce::String(file.format)}, {"name", utf8(file.name)}});
@@ -2327,7 +2382,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
     request->owner = owner;
     request->base = r.base;
     if (r.method != project_save_as) {
-        if (file_actions.exporting()) throw LiveError{"busy", "Another export is running"};
+        if (file_actions.exporting()) refuse_export(owner);
         request->project = state.view.project;
         request->config = r.render_config;
         request->options = r.track_options;
@@ -2412,12 +2467,14 @@ juce::var LiveSession::dispatch_bounce(Request& r, Grant& grant) {
             if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
             if (r.section) r.bounce.range = section_range(*state.view.project, *r.section);
             auto task = file_actions.render_audio(state.view.project, r.bounce, r.placement);
-            if (!task) grant.audio_response = failure(r.id, "busy", "Another render or export is running");
+            if (!task) refuse_export(owner);
             else {
                 bounces.push_back({platform::LocalPipe::random_id(), owner, r.base, std::move(task)});
                 if (bounces.size() > 16) bounces.pop_front();
                 grant.audio_response = reply(describe(bounces.back()));
             }
+        } catch (const LiveError& error) {
+            grant.audio_response = failure(r.id, error.code, error.message.c_str(), error.reason, error.details);
         } catch (const Error& error) {
             grant.audio_response = failure(r.id, error, r.commands);
         }
@@ -2569,8 +2626,17 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 limit_details(error.limit, error.actual, error.maximum));
         } catch (const Error& error) {
             grant.audio_response = refusal(r, error);
-        } catch (const AudioBusy&) {
-            grant.audio_response = failure(r.id, "busy", "The audio job capacity is exhausted");
+        } catch (const AudioBusy& full) {
+            const bool active = full.active >= AudioJobs::active_limit;
+            const auto count = active ? full.active : full.kept, most = active ? AudioJobs::active_limit : AudioJobs::entry_limit;
+            const auto message = std::to_string(count) + (active
+                ? " audio jobs run or wait, at most " + std::to_string(most) + " can. Wait for one to end or cancel one, then submit again"
+                : " audio jobs are kept, at most " + std::to_string(most) + " can be. Release a finished one, then submit again");
+            auto details = limit_details(active ? "activeJobs" : "entries", std::to_string(count), std::to_string(most));
+            auto& out = *details.getDynamicObject();
+            out.setProperty("waiting", static_cast<int>(full.active ? full.active - 1 : 0)); // One job runs at a time.
+            out.setProperty("retryAfterSeconds", 2);
+            grant.audio_response = failure(r.id, "busy", message.c_str(), nullptr, details);
         }
         return grant.audio_response;
     }

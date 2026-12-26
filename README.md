@@ -130,6 +130,46 @@ cmake --preset debug && cmake --build --preset debug && ctest --preset debug
 
 The code is written by coding agents directed by the owner. Agents start from [AGENTS.md](AGENTS.md). Direction is in the [Project Vision](PROJECT_VISION.md) and the [roadmap](docs/roadmap/README.md).
 
+## Thanks
+
+KJ stands on the work of other people. Thank you to everyone who wrote, documented and maintains these projects.
+
+**[JUCE](https://juce.com), by Raw Material Software, comes first.** The whole desktop is built on it: windows and drawing, audio devices, audio files and plug-in hosting. JUCE in turn brings these into KJ:
+
+- [VST3 SDK](https://github.com/steinbergmedia/vst3sdk) and the ASIO SDK, by Steinberg, for plug-ins and low-latency audio on Windows.
+- [HarfBuzz](https://harfbuzz.github.io) and [SheenBidi](https://github.com/Tehreer/SheenBidi), which shape every line of text.
+- [FLAC](https://xiph.org/flac/) and [Ogg Vorbis](https://xiph.org/vorbis/), by Xiph.Org, for audio files.
+- [libpng](http://www.libpng.org/pub/png/libpng.html), the [Independent JPEG Group](https://ijg.org)'s library and [zlib](https://zlib.net), for images and compression.
+
+**In the engine**
+
+- [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch), by Geraint Luff, changes the pitch and length of audio items independently.
+- [Signalsmith Linear](https://github.com/Signalsmith-Audio/linear), by the same author, is the small library with the FFT that Stretch runs on.
+- [Lua](https://www.lua.org), from PUC-Rio, runs the scripts.
+
+**In the MCP worker**
+
+- [Go](https://go.dev) and its `oauth2`, `sync`, `sys` and `time` modules.
+- The [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk), with [jsonschema-go](https://github.com/google/jsonschema-go).
+- [asm](https://github.com/segmentio/asm) and [encoding](https://github.com/segmentio/encoding), by Segment, and [uritemplate](https://github.com/yosida95/uritemplate), by Kohei Yoshida.
+
+**Behind the scenes**
+
+- [Catch2](https://github.com/catchorg/Catch2) runs the C++ tests. The [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk), [pywin32](https://github.com/mhammond/pywin32) and the packages in [requirements.lock](tests/mcp/requirements.lock) test the agent connection.
+- [CMake](https://cmake.org), [Ninja](https://ninja-build.org), [ccache](https://ccache.dev), [GCC](https://gcc.gnu.org), [clang-tidy](https://clang.llvm.org/extra/clang-tidy/), [Python](https://www.python.org) and [PowerShell](https://github.com/PowerShell/PowerShell) build and check KJ.
+- On Linux, desktop development builds also use [ALSA](https://www.alsa-project.org), [FreeType](https://freetype.org), [Fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/), [X.Org](https://www.x.org) and, when present, [JACK](https://jackaudio.org).
+
+**Published research**
+
+KJ's own code also follows methods that their authors chose to share:
+
+- Filters and dynamics: Andrew Simper, Martin Vicanek, Julius O. Smith, and Giannoulis, Massberg and Reiss.
+- Drum: Werner, Abel and Smith, on the TR-808 cymbal.
+- Pitch, key and fit: de Cheveigné and Kawahara, Temperley, Plomp and Levelt, Hutchinson and Knopoff, and Parncutt.
+- Tempo: Böck and Widmer, Percival and Tzanetakis, Font and Serra, Grosche and Müller, and Ellis.
+
+Versions and license terms are in the [third-party notices](THIRD_PARTY_NOTICES.md).
+
 ## License
 
 [GNU Affero General Public License, version 3 only](LICENSE) (AGPL-3.0-only). [Third-party notices](THIRD_PARTY_NOTICES.md).

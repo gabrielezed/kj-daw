@@ -87,9 +87,7 @@ Wave inspect(Bytes bytes) {
     }
     if (bits != 8 && bits != 16 && bits != 24 && bits != 32)
         throw Error(ErrorCode::format, "Unsupported PCM sample width");
-    if (rate < min_audio_asset_rate || rate > max_audio_asset_rate ||
-        channels == 0 || channels > max_audio_asset_channels)
-        throw Error(ErrorCode::limit, "WAV channel count or sample rate exceeds its limits");
+    require_audio_layout(channels, rate, ErrorCode::limit);
     const auto width = bits / 8;
     if (alignment != channels * width || bytes_per_second != rate * alignment ||
         samples.size() % alignment != 0)
@@ -240,6 +238,16 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::create(unsigned rate, unsig
 
 std::shared_ptr<const AudioAssetContent> AssetMedia::import(const std::filesystem::path& file) {
     return read(file, nullptr).content;
+}
+
+void require_audio_layout(unsigned channels, double rate, ErrorCode code) {
+    if (channels == 0 || channels > max_audio_asset_channels)
+        throw Error(code, std::to_string(channels) + " channels, at most " + std::to_string(max_audio_asset_channels));
+    // A rate that is not a whole number keeps its first decimals, so that the message does not show an allowed value.
+    const bool whole = std::floor(rate) == rate;
+    if (!(rate >= min_audio_asset_rate && rate <= max_audio_asset_rate && whole))
+        throw Error(code, "Sample rate " + (whole ? std::to_string(static_cast<long long>(rate)) : std::to_string(rate)) + " Hz, expected a whole number from " +
+                              std::to_string(min_audio_asset_rate) + " to " + std::to_string(max_audio_asset_rate));
 }
 
 ImportedAudio AssetMedia::import_converted(const std::filesystem::path& file, Converter convert) {

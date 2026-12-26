@@ -22,11 +22,11 @@ inline ConvertedAudio convert(std::span<const std::uint8_t> bytes, bool trim) {
     const auto first = extent ? static_cast<juce::int64>(extent->start) : 0;
     const auto frames = extent ? static_cast<juce::int64>(extent->frames) : reader->lengthInSamples;
     const auto rate = reader->sampleRate;
-    if (channels < 1 || channels > max_audio_asset_channels || frames <= 0 ||
-        !(rate >= min_audio_asset_rate && rate <= max_audio_asset_rate && std::floor(rate) == rate))
-        throw Error(ErrorCode::format, "Expected mono or stereo audio at 8 to 192 kHz");
-    if (static_cast<std::uint64_t>(frames) > (max_audio_asset_bytes - 44) / (4 * channels))
-        throw Error(ErrorCode::limit, "Decoded audio exceeds the 2 GiB limit of one recording");
+    require_audio_layout(channels, rate, ErrorCode::format);
+    if (frames <= 0) throw Error(ErrorCode::format, "The file holds no audio frames");
+    if (const auto most = (max_audio_asset_bytes - 44) / (4 * channels); static_cast<std::uint64_t>(frames) > most)
+        throw Error(ErrorCode::limit, std::to_string(frames) + " frames, at most " + std::to_string(most) +
+                                          ". One recording can take 2 GiB once decoded");
 
     const auto size = static_cast<std::uint32_t>(frames * channels * 4);
     std::vector<std::uint8_t> wave;

@@ -10,9 +10,28 @@
 namespace kj::ui {
 
 class Mixer final : public juce::Component {
+    // Names where a channel plays, and leads to that strip.
+    struct RouteLink final : juce::Button {
+        explicit RouteLink(Theme& appearance) : Button("Output"), theme(appearance) { setWantsKeyboardFocus(true); }
+        void paintButton(juce::Graphics& g, bool hover, bool) override {
+            const bool lit = isEnabled() && (hover || hasKeyboardFocus(false));
+            ui::text(g, "OUT  " + target, getLocalBounds(), lit ? theme.colors.accent : theme.colors.ink, 12, true, juce::Justification::centred);
+        }
+        void show(const juce::String& name, bool leads) {
+            target = name;
+            setTitle("Output: " + name);
+            setTooltip(leads ? "Plays into " + name + ". Click to go to its strip." : "Plays into " + name);
+            setEnabled(leads);
+            setMouseCursor(leads ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+        Theme& theme;
+        juce::String target;
+    };
+
     class Strip final : public juce::Component {
     public:
-        Strip(Mixer& workspace, TrackId track, bool bus = false) : id(track), mixer(workspace), is_group(bus),
+        Strip(Mixer& workspace, TrackId track, GroupId bus = {}) : id(track), group(bus), mixer(workspace), is_group(bus.value != 0), route(workspace.theme),
             polarity(workspace.theme, juce::String::charToString(0x00d8), "Invert the polarity of the track before its effects, for example of a microphone that thins out the others") {
             addAndMakeVisible(name);
             // Channel 0 is the master bus.
@@ -35,6 +54,9 @@ class Mixer final : public juce::Component {
             };
             const bool is_master = id.value == 0 && !is_group;
             name.setVisible(!is_master);
+            route.onClick = [this] { mixer.go_to(target); };
+            addChildComponent(route);
+            route.setVisible(!is_master);
             gain.setTitle(is_master ? "Master gain" : is_group ? "Group gain" : "Track gain");
             gain.setWantsKeyboardFocus(true);
             gain.setRange(silent_gain / 100.0, max_gain / 100.0, 0.01);
@@ -110,11 +132,6 @@ class Mixer final : public juce::Component {
         }
 
         void refresh_group(const Group& item) {
-            if (group != item.id) {
-                held = {};
-                reading = {};
-            }
-            group = item.id;
             title(juce::String(item.name));
             describe(item.inserts, {});
             find_lanes(item.automation);
@@ -147,6 +164,7 @@ class Mixer final : public juce::Component {
                 auto& row = sends.emplace_back(std::make_unique<SendRow>(mixer.state, mixer.theme, false));
                 row->apply = [this](Command command, Revision base) { mixer.commit(std::move(command), base); };
                 row->preview = [this](const Command* command) { if (mixer.preview) mixer.preview(command); };
+                row->follow = [this](GroupId destination) { mixer.go_to(destination); };
                 addChildComponent(*row);
                 row->sendLookAndFeelChange();
             }
@@ -173,10 +191,12 @@ class Mixer final : public juce::Component {
 
         void describe(const std::vector<Insert>& chain, GroupId output) {
             const auto& groups = mixer.state.view.project->groups;
-            const auto target = std::ranges::find(groups, output, &Group::id);
+            const auto bus = std::ranges::find(groups, output, &Group::id);
             const auto& tracks = mixer.state.view.project->tracks;
             const auto parent = std::ranges::find(tracks, TrackId{output.value}, &Track::id);
-            route = target != groups.end() ? juce::String(target->name) : parent != tracks.end() ? juce::String(parent->name) : juce::String("Master");
+            target = output;
+            route.show(bus != groups.end() ? juce::String(bus->name) : parent != tracks.end() ? juce::String(parent->name) : juce::String("Master"),
+                       bus != groups.end() || parent != tracks.end());
             const auto enabled = std::ranges::count_if(chain, [](const auto& item) { return !item.bypass; });
             inserts = "FX   " + juce::String(static_cast<int>(enabled)) + " / " + juce::String(static_cast<int>(chain.size()));
             fx.setButtonText(chain.empty() ? juce::String("FX") : inserts);
@@ -194,7 +214,7 @@ class Mixer final : public juce::Component {
             instrument.setBounds(area.removeFromTop(24));
             area.removeFromTop(3);
             fx.setBounds(area.removeFromTop(24));
-            area.removeFromTop(22);
+            route.setBounds(area.removeFromTop(22).withHeight(20));
             auto switches = area.removeFromTop(26);
             mute.setBounds(switches.removeFromLeft(switches.getWidth() / 2).reduced(1, 0));
             solo.setBounds(switches.reduced(1, 0));
@@ -255,7 +275,6 @@ class Mixer final : public juce::Component {
             else text(g, "CH " + juce::String(static_cast<juce::int64>(id.value)), {32, 4, getWidth() - 32 - (automated.isVisible() ? 25 : 4), 20},
                       p.muted, 12, true, juce::Justification::centred);
             if (master_strip) line("Master", 27, p.ink);
-            else line("OUT  " + route, 106, p.ink);
             if (master_strip) line("STEREO", 106, p.muted);
             else if (!is_group && pan.isVisible())
                 text(g, pan_lane ? "A " + pan.getTextFromValue(automation_value(*pan_lane, playhead) / 10.0) : juce::String("PAN"), compact ? pan_label.withTrimmedRight(pan_label.getWidth() / 2) : pan_label,
@@ -333,11 +352,13 @@ class Mixer final : public juce::Component {
         }
 
         const TrackId id;
+        const GroupId group;
 
     private:
         Mixer& mixer;
-        bool is_group{};
-        GroupId group{};
+        const bool is_group;
+        GroupId target{}; // The group or parent track that this channel plays into, or none for the master.
+        RouteLink route;
         juce::TextButton name, instrument, fx{"FX"}, mute{"Mute"}, solo{"Solo"}, automated{"A"};
         LampButton polarity;
         juce::Slider gain{juce::Slider::LinearVertical, juce::Slider::TextBoxBelow},
@@ -369,7 +390,7 @@ class Mixer final : public juce::Component {
                 pan.setTextBoxStyle(juce::Slider::TextBoxRight, false, 42, 20);
             }
         }
-        juce::String inserts, route;
+        juce::String inserts;
         std::vector<std::unique_ptr<SendRow>> sends;
         std::size_t send_count{};
         int send_lines{}, hidden_sends{};
@@ -421,7 +442,10 @@ public:
         scroll.setViewedComponent(&channels, false);
         scroll.setScrollBarsShown(false, true, false, true);
         addAndMakeVisible(master);
-        addChildComponent(bus);
+        group_scroll.setTitle("Mixer groups");
+        addChildComponent(group_scroll);
+        group_scroll.setViewedComponent(&buses, false);
+        group_scroll.setScrollBarsShown(false, true, false, true);
         addAndMakeVisible(path);
         path.apply = [this](Command command, Revision base) { commit(std::move(command), base); };
         path.changed = [this] { refresh(); };
@@ -445,16 +469,41 @@ public:
         path.refresh();
         for (std::size_t i = 0; i < strips.size(); ++i) strips[i]->refresh(&project.tracks[i], 0);
         master.refresh(nullptr, project.master_gain);
-        const auto selected = path.group();
-        if (selected.value) pinned = selected;
-        const auto item = std::ranges::find(project.groups, pinned, &Group::id);
-        bus.setVisible(!project.groups.empty());
-        if (!project.groups.empty()) {
-            const auto& group = item == project.groups.end() ? project.groups.front() : *item;
-            pinned = group.id;
-            bus.refresh_group(group);
+        if (!std::ranges::equal(groups, project.groups, [](const auto& strip, const Group& group) { return strip->group == group.id; })) {
+            // Keep the strips of the groups that remain, so that an edit by another client does not end a drag.
+            std::vector<std::unique_ptr<Strip>> next;
+            next.reserve(project.groups.size());
+            for (const auto& group : project.groups) {
+                const auto kept = std::ranges::find_if(groups, [&](const auto& strip) { return strip && strip->group == group.id; });
+                if (kept != groups.end()) { next.push_back(std::move(*kept)); continue; }
+                auto& strip = next.emplace_back(std::make_unique<Strip>(*this, TrackId{}, group.id));
+                buses.addAndMakeVisible(*strip);
+                strip->sendLookAndFeelChange();
+            }
+            groups = std::move(next);
         }
+        for (std::size_t i = 0; i < groups.size(); ++i) groups[i]->refresh_group(project.groups[i]);
         resized();
+        const auto chosen = path.group();
+        if (chosen != inspected && chosen.value) reveal(chosen);
+        inspected = chosen;
+    }
+
+    // Shows the strip of a group or of a parent track, which share one space of IDs, and selects it.
+    void go_to(GroupId destination) {
+        if (std::ranges::any_of(groups, [&](const auto& strip) { return strip->group == destination; })) {
+            path.inspect(destination);
+            reveal(destination);
+            return;
+        }
+        const auto parent = std::ranges::find_if(strips, [&](const auto& strip) { return strip->id.value == destination.value; });
+        if (parent == strips.end()) return;
+        const auto index = static_cast<int>(parent - strips.begin());
+        path.follow_track();
+        state.selection.choose((*parent)->id, {}, false);
+        state.selection.piano = false;
+        show_strip(scroll, index);
+        state.publish();
     }
 
     // A docked mixer hides the signal path inspector until it is tall enough to show it whole.
@@ -476,7 +525,13 @@ public:
         if (inspect) path.setBounds(area.removeFromLeft(getWidth() - width * bank));
         else area.removeFromLeft(getWidth() - width * bank);
         master.setBounds(area.removeFromLeft(width).withTrimmedBottom(scroll.getScrollBarThickness()));
-        if (bus.isVisible()) bus.setBounds(area.removeFromRight(width).withTrimmedBottom(scroll.getScrollBarThickness()));
+        // Groups keep a section of their own at the right edge. It yields to the tracks only when both do not fit, and
+        // then holds at least half of the bank, or every group if that is less.
+        const int room = bank - 1;
+        const int count = static_cast<int>(groups.size());
+        const int shown = std::min({count, room, std::max(room - static_cast<int>(strips.size()), (room + 1) / 2)});
+        group_scroll.setVisible(shown > 0);
+        group_scroll.setBounds(area.removeFromRight(shown * width));
         scroll.setBounds(area);
         const auto height = std::max(0, area.getHeight() - scroll.getScrollBarThickness());
         const auto length = static_cast<int>(strips.size()) * width;
@@ -489,18 +544,25 @@ public:
             strips[i]->set_send_lines(lines);
             strips[i]->setBounds(static_cast<int>(i) * width, 0, width, height);
         }
+        buses.setSize(count * width, height);
+        for (int i = 0; i < count; ++i) {
+            groups[static_cast<std::size_t>(i)]->set_send_lines(lines);
+            groups[static_cast<std::size_t>(i)]->setBounds(i * width, 0, width, height);
+        }
         master.set_send_lines(lines);
-        bus.set_send_lines(lines);
     }
 
     void paint(juce::Graphics& g) override { g.fillAll(theme.colors.backdrop); }
 
     void tick(const Transport& transport) {
-        const auto visible = scroll.getViewArea();
-        const auto first = static_cast<std::size_t>(std::max(0, visible.getX()) / width);
-        const auto last = static_cast<std::size_t>(std::max(0, visible.getRight()) / width + 1);
-        for (std::size_t i = first; i < std::min(last, strips.size()); ++i) strips[i]->tick(transport);
-        if (bus.isVisible()) bus.tick(transport);
+        const auto update = [&](const juce::Viewport& view, const auto& bank) {
+            const auto visible = view.getViewArea();
+            const auto first = static_cast<std::size_t>(std::max(0, visible.getX()) / width);
+            const auto last = static_cast<std::size_t>(std::max(0, visible.getRight()) / width + 1);
+            for (std::size_t i = first; i < std::min(last, bank.size()); ++i) bank[i]->tick(transport);
+        };
+        update(scroll, strips);
+        if (group_scroll.isVisible()) update(group_scroll, groups);
         master.tick(transport);
     }
 
@@ -515,12 +577,23 @@ private:
     bool docked{};
     WorkspaceState& state;
     Theme& theme;
-    juce::Component channels;
-    juce::Viewport scroll;
+    juce::Component channels, buses;
+    juce::Viewport scroll, group_scroll;
     SignalPath path{state, theme};
-    GroupId pinned{};
-    Strip master{*this, {}}, bus{*this, {}, true};
-    std::vector<std::unique_ptr<Strip>> strips;
+    GroupId inspected{};
+    Strip master{*this, {}};
+    std::vector<std::unique_ptr<Strip>> strips, groups;
+
+    void reveal(GroupId id) {
+        const auto found = std::ranges::find_if(groups, [&](const auto& strip) { return strip->group == id; });
+        if (found != groups.end()) show_strip(group_scroll, static_cast<int>(found - groups.begin()));
+    }
+    void show_strip(juce::Viewport& view, int index) const {
+        const auto left = index * width, right = left + width;
+        const auto seen = view.getViewArea();
+        if (left < seen.getX()) view.setViewPosition(left, 0);
+        else if (right > seen.getRight()) view.setViewPosition(right - seen.getWidth(), 0);
+    }
 
     void commit(Command command, Revision base) {
         try { state.commit(std::span(&command, 1), base); }
