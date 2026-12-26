@@ -19,6 +19,7 @@ public:
     std::string name();
     void end();
     bool more(); // True while fields remain.
+    bool quoted(); // True when the next field is a quoted name.
     std::size_t position() const { return position_; } // Fields started so far, including the operation name.
     const std::string& last() const { return last_; }  // The last complete field, empty if it could not be read.
 

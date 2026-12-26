@@ -157,7 +157,7 @@ def compare(text, reads):
         elif record == "lane" and arity(fields, 1, record):
             check(where + " parent", fields[0], channels.get(channel, {}).get("parent"))
         elif record == "region" and len(fields) >= 15 and arity(
-                fields, 15 + 3 * int(fields[14]) + (2 if len(fields) == 17 + 3 * int(fields[14]) else 0), record):
+                fields, max(15 + 3 * int(fields[14]), min(len(fields), 18 + 3 * int(fields[14]))), record):
             row = by_id(channels.get(channel, {}).get("regions", [])).get(fields[0], {})
             names = ("asset", "start", "offsetFrames", "frames", "fadeIn", "fadeOut", "gain", "muted", "reversed",
                      "colour", "group", "takeGain", "take")
@@ -167,7 +167,8 @@ def compare(text, reads):
                 check(f"{where} {key}", str(stored) if key in ("offsetFrames", "frames") else stored,
                       str(read) if key in ("offsetFrames", "frames") else read)
             rest = fields[15 + 3 * int(fields[14]):] or ["1000000", "0"]
-            check(where + " stretch and pitch", [int(value) for value in rest], [row.get("stretch"), row.get("pitch")])
+            check(where + " stretch and pitch", [int(value) for value in rest[:2]], [row.get("stretch"), row.get("pitch")])
+            check(where + " snap", rest[2] if len(rest) > 2 else "0", row.get("snapFrames"))
             takes = row.get("takes", [])
             check(where + " take count", int(fields[14]), len(takes))
             for index, take in enumerate(takes[:int(fields[14])]):

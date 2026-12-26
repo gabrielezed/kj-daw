@@ -71,6 +71,8 @@ A retained instrument with `audio_bindings` receives its bound audio in `Process
 
 An effect with `audio_bindings` gets its audio in the same way, and all of them are optional ([ADR-096](../decisions/0096-audio-in-effects.md)). With `in_place_audio` the running effect receives another file through `deliver_audio()`, on a thread that may prepare it. The change must not click, and memory of the old file must not be freed in `process()`. Without the flag, the host starts a new instance.
 
+An instrument that can play part of a recording from keys sets `from_audio` ([ADR-098](../decisions/0098-instruments-from-audio-items.md)). It receives the frames and how the item plays them, and returns its state, the key that sounds as the item and what it left out. `tracks.add-from-item`, its plan and the item menu then offer it without naming it.
+
 A provider whose descriptors cannot say what a value means, such as a plug-in host, sets `create_inspector` ([ADR-078](../decisions/0078-readable-device-values.md)). Native providers state units and labels in their descriptors and need nothing else.
 
 Presets work for every device without provider code. A provider whose state names its build, such as a plug-in host, sets `adopt` to accept a preset from another build ([ADR-079](../decisions/0079-device-presets.md)). A provider whose presets have a file format that other hosts read sets `preset_files`: extension, size limit, a check of the first bytes, `read` and `write` ([ADR-080](../decisions/0080-preset-files.md)).

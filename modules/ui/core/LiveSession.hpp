@@ -58,6 +58,13 @@ public:
         std::filesystem::path path; // Proposed destination, free when the request arrived, or the file to import.
         bool new_folder{};          // The project was never saved, so KJ creates the folder of the path for it (ADR-094).
         std::string content;        // Section or tick range, sample format and tail of an export, or the preset and its device.
+        std::vector<EditorRecord> editors{}; // Plug-in windows whose changes an export leaves out unless they are applied first.
+    };
+
+    // A client whose request was refused because of open plug-in windows (#245).
+    struct EditorWait {
+        std::string label;
+        std::vector<EditorRecord> editors;
     };
 
     // Provided by the workspace. The gateway itself never writes a file.
@@ -92,6 +99,10 @@ public:
     // dialog may replace a file only when the musician confirmed that. Throws when the save or export cannot start.
     void decide_file(const std::string& id, bool allow, const std::filesystem::path& chosen = {}, bool replace = false);
     std::optional<FileRequest> pending_file() const;
+    // Puts the changes of open plug-in windows into the project and into the waiting export of this ID.
+    void apply_editors(const std::string& id);
+    std::optional<EditorWait> waiting_editors() const;
+    void editors_settled() { editor_wait.reset(); }
     // ADR-069: "Allow All in This Session" on the pending connection, import, save or export with this ticket or ID.
     // Answers it and stops asking about later requests of that client. A connection also receives every permission.
     void allow_all(const std::string& request);
@@ -117,6 +128,7 @@ private:
         std::string id, owner;
         Revision base{};
         std::shared_ptr<WaveExportTask> task;
+        juce::var left_out{}; // Plug-in windows whose changes are not in the files.
     };
     struct RunningPreset {
         std::string id, owner;
@@ -172,6 +184,13 @@ private:
     std::optional<RunningPreset> running_preset;
     std::deque<RequestOutcome> file_outcomes;
     std::deque<Bounce> bounces;
+    struct WaitingEditors {
+        EditorWait wait;
+        std::string owner;
+        bool changed{}; // The plug-in reported a change. Another one only differs from the project.
+        Clock::time_point until;
+    };
+    std::optional<WaitingEditors> editor_wait;
     std::vector<Grant> grants;
     std::deque<LostGrant> lost;
     std::mutex mailbox_lock;
@@ -199,7 +218,9 @@ private:
     [[noreturn]] void refuse_export(const std::string& owner) const;
     void drop_requests();
     // A refused base also says what changed after it, so the client can keep what is still true (ADR-073).
-    juce::var refusal(const Request& request, const Error& error) const;
+    juce::var refusal(const Request& request, const Error& error);
+    void wait_for_editors(const std::string& owner, const EditorConflict&);
+    juce::var describe_editors(std::span<const EditorRecord>) const;
     void cancel_export();
     // The folder that belongs to the open project, or empty when it has none yet.
     std::filesystem::path own_folder() const { return state.path.empty() ? home : state.path.parent_path(); }

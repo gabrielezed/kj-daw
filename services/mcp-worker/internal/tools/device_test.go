@@ -136,3 +136,34 @@ func TestValuesOfAPluginArriveAfterPolling(t *testing.T) {
 	}
 	p.call("query", read, "invalid")
 }
+
+// #228: a list of choices that parameters share is sent once, and only when asked for.
+func TestShortDetailSharesChoices(t *testing.T) {
+	sources := []any{}
+	for i := range 30 {
+		sources = append(sources, obj{"value": i, "label": fmt.Sprintf("Modulation source %d", i)})
+	}
+	parameters := []any{obj{"id": "tune", "label": "Pitch", "type": "integer"},
+		obj{"id": "mode", "label": "Mode", "type": "choice", "choices": []any{obj{"value": 0, "label": "One"}}}}
+	for i := range 16 {
+		parameters = append(parameters, obj{"id": fmt.Sprintf("source%d", i), "label": "Source", "type": "choice", "choices": sources})
+	}
+	c := &catalog{order: []string{""}, profiles: map[string]obj{"": {"instrumentTypes": []any{obj{"id": "test.matrix", "name": "Matrix", "parameters": parameters}}}}}
+	summary, e := c.discover(t.Context(), obj{"device": "test.matrix"})
+	if e != nil || summary["choiceLists"] != nil {
+		t.Fatalf("the summary changed: %v", e)
+	}
+	short, e := c.discover(t.Context(), obj{"device": "test.matrix", "detail": "short"})
+	if e != nil || short["detail"] != "short" || len(list(dict(short["choiceLists"])["choices1"])) != 30 {
+		t.Fatalf("unexpected short reply: %v %v", short, e)
+	}
+	rows := list(dict(short["device"])["parameters"])
+	if dict(rows[1])["choices"] == nil || dict(rows[2])["choices"] != nil || dict(rows[17])["choicesFrom"] != "choices1" {
+		t.Fatalf("unexpected parameters: %v", rows)
+	}
+	before, _ := json.Marshal(summary)
+	after, _ := json.Marshal(short)
+	if len(after)*4 > len(before) {
+		t.Fatalf("%d bytes became %d", len(before), len(after))
+	}
+}

@@ -641,12 +641,21 @@ func ordered(operation string, command *int, fields []any, values obj) ([]string
 		known[name] = true
 		names = append(names, name)
 	}
+	// An operation's optional fields come last (ADR-097). What follows the last given one is left out, and a gap before
+	// it takes the published default, because a record holds its values in order.
+	count := len(fields)
+	for count > 0 && dict(fields[count-1])["required"] == false && values[get(dict(fields[count-1]), "name")] == nil {
+		count--
+	}
 	var parts []string
-	for _, item := range fields {
+	for _, item := range fields[:count] {
 		f := dict(item)
 		name := get(f, "name")
 		raw, exists := values[name]
-		if !exists || raw == nil {
+		if raw == nil && f["required"] == false {
+			raw = f["default"]
+		}
+		if raw == nil {
 			received := ""
 			if exists {
 				received = "null"
@@ -666,23 +675,21 @@ func ordered(operation string, command *int, fields []any, values obj) ([]string
 		}
 		parts = append(parts, value)
 	}
-	if len(values) != len(fields) {
-		unknown := make([]string, 0, len(values))
-		for key := range values {
-			if !known[key] {
-				unknown = append(unknown, key)
-			}
+	unknown := make([]string, 0, len(values))
+	for key := range values {
+		if !known[key] {
+			unknown = append(unknown, key)
 		}
-		slices.Sort(unknown)
-		if len(unknown) > 0 {
-			key := unknown[0]
-			expected := "no fields"
-			if len(names) > 0 {
-				expected = "only fields: " + strings.Join(names, ", ")
-			}
-			return nil, argError("arguments", command, operation, key, formatReceived(values[key]), expected,
-				unknownField(key, names))
+	}
+	slices.Sort(unknown)
+	if len(unknown) > 0 {
+		key := unknown[0]
+		expected := "no fields"
+		if len(names) > 0 {
+			expected = "only fields: " + strings.Join(names, ", ")
 		}
+		return nil, argError("arguments", command, operation, key, formatReceived(values[key]), expected,
+			unknownField(key, names))
 	}
 	return parts, nil
 }

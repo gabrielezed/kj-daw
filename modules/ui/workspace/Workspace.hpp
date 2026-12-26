@@ -205,6 +205,10 @@ private:
     void update_notifications();
     juce::TextButton live_request{"Review Connection"};
     void show_live_request();
+    juce::Label editor_wait;
+    juce::TextButton editor_wait_apply{"Apply"}, editor_wait_close{"Close"};
+    void show_editor_wait();
+    void settle_editors(bool close);
     juce::TextButton script_stop{"Stop Script"};
     void show_script();
     void review_connection();
@@ -226,6 +230,7 @@ private:
     std::unique_ptr<juce::CallOutBox> properties_popup;
     void request_editor_close(bool effect, bool discard, std::function<void()> resume = {});
     void service_editor(EditorSession&, bool effect);
+    std::optional<EditorRecord> pending_editor(bool effect) const;
     bool synchronize_editor(EditorSession&, bool effect);
     EditorFactory editor_factory;
     EditorSession editor_session;

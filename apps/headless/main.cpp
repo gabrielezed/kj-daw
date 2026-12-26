@@ -78,7 +78,7 @@ constexpr auto usage =
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
     "kj-headless import-midi PROJECT MIDI OUTPUT [--report]\n"
     "kj-headless export-midi PROJECT MIDI\n"
-    "kj-headless preview PROJECT BATCH [--report]\n"
+    "kj-headless preview PROJECT BATCH [--report [--short]]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless script PROJECT SCRIPT.lua OUTPUT [--args JSON] [--seed N] [--report]\n"
     "kj-headless script PROJECT SCRIPT.lua --preview [--args JSON] [--seed N]\n"
@@ -88,7 +88,7 @@ constexpr auto usage =
     "kj-headless render-to-audio PROJECT TRACK|GROUP|master [--before-effects] [--range START_TICK END_TICK | --section NAME] [--items ITEM[,ITEM...]] [--cut-tail] [--rate HZ] [--name NAME] [--asset-only] [--mute-original] [--report]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
-    "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] --table all|TRACK[,TRACK...] [--bars-per-section BARS] [--analyzers all|ID[,ID...]]\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] --table all|mix|TRACK[,TRACK...] [--bars-per-section BARS] [--analyzers all|ID[,ID...]]\n"
     "kj-headless graph PROJECT\n"
     "kj-headless bench PROJECT\n";
 
@@ -499,7 +499,8 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         const auto project = load_music(args[1]);
         if (section) config.range = section_range(project, *section);
         ListeningTableRequest request{parse_listening_analyzers(list.value_or("loudness,bands")), table_bars.value_or(0), {}};
-        if (*table != "all") request.tracks = track_ids(*table, listening_table_max_rows);
+        if (*table == "mix") request.mix_only = true;
+        else if (*table != "all") request.tracks = track_ids(*table, listening_table_max_rows);
         const auto measured = listen_to_tracks(project, config, devices, request);
         std::cout << std::setprecision(10) << "{\"renderer\":\"native-stereo\",\"sampleRateHz\":" << measured.sample_rate
                   << ",\"startTick\":" << measured.ticks.start.value << ",\"endTick\":" << measured.ticks.end.value
@@ -878,7 +879,9 @@ int run(const std::vector<std::string>& args) {
         if (destination.open().saved)
             throw Error(ErrorCode::conflict, "Migration requires a new output file");
         destination.save(project);
-    } else if ((op == "preview" && (size == 3 || (size == 4 && args[3] == "--report"))) || (size == 4 && op == "apply")) {
+    } else if ((op == "preview" && (size == 3 || (size >= 4 && args[3] == "--report" && (size == 4 || (size == 5 && args[4] == "--short"))))) ||
+               (op == "apply" && (size == 4 || (size == 5 && args[4] == "--short")))) {
+        const auto write_receipt = size == 5 ? write_short_receipt : write_edit_receipt;
         Session session(load_project(path(args[1])), devices, application_media_services());
         std::ifstream batch(path(args[2]), std::ios::binary);
         if (!batch) throw Error(ErrorCode::io, "Cannot open edit batch");
@@ -900,8 +903,8 @@ int run(const std::vector<std::string>& args) {
         };
         if (op == "preview") {
             const auto result = located([&] { return session.preview(revision, commands); });
-            if (size == 4) {
-                write_edit_receipt(std::cout, revision, result, true, names);
+            if (size >= 4) {
+                write_receipt(std::cout, revision, result, true, names);
                 std::cout << '\n';
             } else {
                 write_project(std::cout, *result.state.project);
@@ -913,7 +916,7 @@ int run(const std::vector<std::string>& args) {
             }
             const auto result = located([&] { return session.commit(revision, commands); });
             save_project(output, *result.state.project);
-            write_edit_receipt(std::cout, revision, result, false, names);
+            write_receipt(std::cout, revision, result, false, names);
             std::cout << '\n';
         }
     } else if (op == "script" && size >= 4) {

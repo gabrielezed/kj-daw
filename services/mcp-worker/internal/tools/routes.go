@@ -59,7 +59,7 @@ func (c *catalog) definitions() map[string]*definition {
 		case name == "export.tracks":
 			defs["kj_export_tracks"] = c.confirmedTool(m, "Request one musician confirmation in KJ to export tracks and groups of this revision as separate WAV files of the same start and length, all or none, in one new folder. Propose a folder name without a path. effects before captures the instrument or audio items without inserts, volume and pan; after follows the inserts, volume, pan and automation of the channel; both writes two files per track. Groups have no before file. channels lists track and group IDs; without it every track that sounds is exported, with the groups fed only by sends. Muted channels are listed in skipped, and Solo is ignored. addsUpToMix tells whether the after files sum to the mix. The other options are those of kj_export_wav. Returns state running with a requestId once approved: follow it with kj_files_status until completed", fileConfirmation)
 		case name == "analysis.tracks":
-			d := &definition{description: "Measure every track, group and the mix per section in one job, for a song of any length: peak, level, contribution to the mix, loudness and band energy. Sections are the named ones, or runs of bars_per_section bars (" + get(m, "permission") + " and audio.render). Poll kj_audio_job with kind analysis; the result holds table", props: obj{}}
+			d := &definition{description: "Measure every track, group and the mix per section in one job, for a song of any length and without keeping audio: peak, level, contribution to the mix, loudness and band energy. mix_only measures the mix alone, much faster. operations measures the project as they would leave it, without committing. Sections are the named ones, or runs of bars_per_section bars (" + get(m, "permission") + " and audio.render). Poll kj_audio_job with kind analysis; the result holds table", props: obj{}}
 			d.run = d.ranged(c, m)
 			defs["kj_analyze_tracks"] = d
 		case name == "analysis.asset":
@@ -118,7 +118,7 @@ func (c *catalog) definitions() map[string]*definition {
 		}
 	}
 	if len(queries) > 0 {
-		d := c.group(queries, "kind", "Query one revision. Supply parent for child pages. Follow nextOffset using the same base. device_values reads what a device shows for its current values, by channel and slot (0 is the instrument). device_value_for_text turns a text such as 120 Hz into the argument that devices.set-parameter and inserts.set-parameter take.")
+		d := c.group(queries, "kind", "Query one revision. Supply parent for child pages. inserts lists every effect slot with its type, name, bypass and key source, and instruments each instrument with only the parameters that differ from their defaults; prefer both to resources and devices, which list everything. inserts takes an optional channel and a filter on the type or name. instrument_from_item, with an audio item as parent and a type whose discovery has fromAudioItem, shows what tracks.add-from-item would make. Follow nextOffset using the same base. device_values reads what a device shows for its current values, by channel and slot (0 is the instrument). device_value_for_text turns a text such as 120 Hz into the argument that devices.set-parameter and inserts.set-parameter take.")
 		if c.methods["history.snapshot"] != nil {
 			d.props["checkpoint"] = str()
 		}

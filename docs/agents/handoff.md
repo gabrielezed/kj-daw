@@ -4,17 +4,18 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 
 ## In flight
 
-- **PLUGIN-002** [#110](https://github.com/gabrielezed/kj-daw/pull/110). [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. Editor and monitor share a presentation host. Check commercial editors, WebView2 under the job limit, physical input, mixed DPI, samplers over 768 MiB.
+- **PLUGIN-002** [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. Editor and monitor share a presentation host. Check commercial editors, WebView2 under the job limit, physical input, mixed DPI, samplers over 768 MiB.
 
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and track table ([ADR-056](../decisions/0056-track-table.md)): VERIFY.
-- **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md) implemented. Next: owner listening, recorded voices.
-- **AUTO-002 and MIDI-004** instrument automation and MIDI controls ([ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md)) implemented. Next: owner listening, then MIDI files in live and MCP.
-- **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)) implemented.
-- **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)) implemented. Next: listening, tempo-following lengths.
+- **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md): owner listening, recorded voices.
+- **AUTO-002 and MIDI-004** instrument automation and MIDI controls ([ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md)): owner listening, then MIDI files in live and MCP.
+- **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)).
+- **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)): listening, tempo-following lengths.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
 - **API-004-EXPORT and TIME-003** (#78, #82): agent save, export and sections. Check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): agent use.
+- **CHOP-002, AGENT-003** (#222, #223, #228, #243, #245): owner check with commercial editors.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 
 - **AUDIO-006** [large sessions](../decisions/0090-one-copy-of-each-recording.md) (#230): real session.
@@ -22,7 +23,7 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 
 ## Next candidates
 
-- **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56) (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
+- **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56) (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent, owner listening.
 - **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
 - **Bug issues** #124, #140, #155, #180, #183 to #187, #216, #218, #238 to #240, [#219](../decisions/0094-a-folder-for-each-new-project.md), #227, #242: fixed; owner checks: alerts, tails, slices, plug-ins (#150), Alt+Tab.
 - **#111** [readable values](../decisions/0078-readable-device-values.md), [presets](../decisions/0079-device-presets.md), [files](../decisions/0080-preset-files.md): vendors.

@@ -68,6 +68,10 @@ Production shows one browser at a time. Click the selected tab again to close it
 
 Drop files over the arrangement to place them at the snapped horizontal position. Elsewhere use the playhead. File → Import Audio as Tracks uses the playhead too. Each file gets a new named track and one undo removes the batch. For a library asset choose Assets → New Track at Playhead. Right-click the header for Remove Audio from Track. Check [formats and memory limits](../engineering/audio-assets.md).
 
+## Snap point, repeats and instruments from audio items
+
+Right-click an audio item. **Snap Point → Set at Playhead** marks its accent with a line and a flag; dragging, Ctrl+D and Repeat then put that point on the grid. F2 shows the point in milliseconds and on the waveform, where it can be dragged. **Repeat** opens a panel with knobs for the number of copies and for the pitch and gain that each adds, and a step. **New Instrument from Item**, or from the selection when a time selection covers part of it, adds a track that plays it. Each is one Undo.
+
 ## Render to Audio
 
 Track → Render to Audio, or the context menu of a track, clip or audio item, opens one window with the source, range, capture point, tail, result and original. From a clip or item it starts with the selected ones. Editing continues while it renders. Progress and Cancel are in the window and above the transport. The new track is selected at the end, and one Undo removes it, its audio and the mute.

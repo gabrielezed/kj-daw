@@ -1,6 +1,6 @@
 # ADR-047 | Windowed render budgets and bounded processor pre-roll
 
-Status: proposed for issue #74 (`AUDIO-004`). Extends [ADR-011](0011-immutable-offline-audio-jobs.md), [ADR-021](0021-retained-processors.md) and [ADR-031](0031-serial-compensation-proposal.md).
+Status: proposed for issue #74 (`AUDIO-004`). The work limit was raised for #243, see the last section. Extends [ADR-011](0011-immutable-offline-audio-jobs.md), [ADR-021](0021-retained-processors.md) and [ADR-031](0031-serial-compensation-proposal.md).
 
 **Context.** Retained offline renders (`render_production_signal`, live `render.submit`, MCP `kj_render_audio`) cap retained output at 120 seconds (`render_max_seconds`) and 60,000,000 occurrence-frames (`render_max_note_frames`). Previously, whenever a project contained any retained instrument or processor effect, `prepare_production_render` forced `process_production_render` to start at frame zero and charged the entire prefix `[0, end + mix.latency)` against both budgets, while `prepare_retained_render` counted all occurrences in the whole project against the 8,192 occurrence limit. In a 160-second project (for example a 128-bar arrangement at 190 BPM with retained native effects), late 8-bar sections failed with a bare `limit` error even though the requested window was only ~10 seconds long, and earlier sections failed at 44.1 kHz while passing at 22.05 kHz. Bare `limit` messages did not identify which bound failed.
 
@@ -14,7 +14,7 @@ Status: proposed for issue #74 (`AUDIO-004`). Extends [ADR-011](0011-immutable-o
   - Before rendering, reset all compensation delay lines and let `process_track` / `process_effect` reset every retained processor on its first block at `warm_start`. Process `[warm_start, start + mix.latency)` and discard it, then emit `[start + mix.latency, end + mix.latency)`.
 - **Windowed budget accounting.**
   - Duration: check `end - start` against `render_max_seconds` (120 s for retained renders; 7,200 s for local WAV export).
-  - Processor work: charge `((end + mix.latency) - warm_start) * (processors + effect_lanes)` against `render_max_note_frames` (60,000,000 for retained renders).
+  - Processor work: charge `((end + mix.latency) - warm_start) * (processors + effect_lanes)` against `render_max_note_frames` (256,000,000 for retained renders, first 60,000,000).
   - Audio regions and non-retained voices: charge only frames intersecting `[warm_start, end)`.
   - Retained schedule preparation (`prepare_retained_render`): when an explicit range is requested, prepare and count only notes and regions intersecting `[max(0, start - max_pre_roll), end)` against the 8,192 occurrence limit, leaving `plan.length` equal to the full arrangement extent for range validation.
 - **Listening-equivalence criterion.** Against a full production render from frame zero over the same range, after the bounded pre-roll:
@@ -33,3 +33,7 @@ Status: proposed for issue #74 (`AUDIO-004`). Extends [ADR-011](0011-immutable-o
 **Consequences.** Any 8-bar range of a 160-second project (and longer projects up to the timeline extent) renders at 48 kHz within the existing 120 s and 60M work limits without changing the live wire protocol. Short ranges near the start of a project (`start <= pre_roll`) still start at frame zero and remain bit-identical to before. Exposing additional pre-roll constants (`minPreRollSeconds`, `maxPreRollSeconds`) in live `audio.discover` is a separate live-session follow-up.
 
 **Reconsider** if retained instruments or commercial VST3 plug-ins require exact reconstruction of notes held longer than 10 seconds or self-oscillating feedback loops during windowed analysis, in which case an explicit caller-selectable pre-roll override or opt-in full-prefix mode can be added.
+
+**Work limit measured for #243 (December 26, 2026).** The 60,000,000 limit refused 120 seconds with more than ten effects, which is an ordinary mix. On a four-core Linux container a release build renders 120 seconds at 48 kHz through 40 mixed native effects, 230 million processor-frames, in 23 seconds, about 10 million per second. Forty equalizers alone take 7 seconds, forty reverbs 8, forty multibands 21 and forty distortions 62. The limit is now 256,000,000: 40 effects over the full 120 seconds with pre-roll. The duration and memory limits do not change. The job runs on the audio worker, can be cancelled and keeps its two-minute lifetime, and playback does not wait for it.
+
+A refused range now comes with the longest range from the same start that fits, as text and as `longestRange` in the live error. It is found with the same accounting, so that range is admitted. The message names the track table for anything longer. `analysis.tracks` with `mixOnly` measures a whole song without keeping PCM, so this limit does not apply to it.

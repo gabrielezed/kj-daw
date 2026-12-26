@@ -1,3 +1,4 @@
+#include <kj/item_instrument.hpp>
 #include <kj/session.hpp>
 
 #include <algorithm>
@@ -527,6 +528,13 @@ struct Apply {
         if (cmd.frames > max_audio_asset_samples) throw Error(ErrorCode::invalid, "Audio region exceeds its asset");
         const auto old_end = item.offset + item.frames, new_end = cmd.offset + cmd.frames;
         auto removed_tail = old_end > new_end ? old_end - new_end : 0;
+        // The snap point stays on its sound, and goes with it when the trim cuts it off.
+        if (item.snap) {
+            const auto sound = item.reversed ? old_end - item.snap : item.offset + item.snap;
+            const auto first = item.reversed ? new_end : cmd.offset;
+            const auto snap = item.reversed ? first - std::min(first, sound) : sound - std::min(first, sound);
+            item.snap = snap < cmd.frames ? snap : 0;
+        }
         if (item.reversed) std::swap(removed_head, removed_tail);
         if (removed_head) removed_head = played_frames(removed_head, item.stretch);
         if (removed_tail) removed_tail = played_frames(removed_tail, item.stretch);
@@ -556,6 +564,7 @@ struct Apply {
             throw Error(ErrorCode::invalid, "Invalid audio region gain or colour");
         item.gain = cmd.gain;
         item.muted = cmd.muted;
+        if (item.snap && item.reversed != cmd.reversed) item.snap = item.frames - 1 - item.snap; // On the same sound.
         item.reversed = cmd.reversed;
         item.colour = cmd.colour;
     }
@@ -563,8 +572,10 @@ struct Apply {
         auto& item = region(cmd.region);
         if (cmd.stretch < min_stretch || cmd.stretch > max_stretch || cmd.pitch < -max_region_pitch || cmd.pitch > max_region_pitch)
             throw Error(ErrorCode::invalid, "Stretch must be 25% to 400% and pitch -2400 to 2400 cents");
+        const auto anchor = region_anchor(project, item);
         item.stretch = cmd.stretch;
         item.pitch = cmd.pitch;
+        if (item.snap) item.start = start_for_anchor(project, item, anchor);
         // Fades keep their length in time and shrink only to fit.
         item.fade_in = std::min(item.fade_in, played_frames(item));
         item.fade_out = std::min(item.fade_out, played_frames(item) - item.fade_in);
@@ -573,6 +584,67 @@ struct Apply {
         if (cmd.pitch < -max_region_pitch || cmd.pitch > max_region_pitch)
             throw Error(ErrorCode::invalid, "Pitch must be -2400 to 2400 cents");
         (*this)(SetRegionTimePitch{cmd.region, tape_stretch(cmd.pitch), cmd.pitch});
+    }
+    void operator()(const SetRegionSnap& cmd) {
+        auto& item = region(cmd.region);
+        if (cmd.snap >= item.frames) throw Error(ErrorCode::invalid, "The snap point must be inside the audio item");
+        item.snap = cmd.snap;
+    }
+    // The item itself can begin earlier than its snap point, so its own check would accept some places past the end.
+    static void anchor_place(Tick at) {
+        if (at.value < 0 || at.value > max_tick) throw Error(ErrorCode::invalid, "The place is outside the project timeline");
+    }
+    void operator()(const PlaceAudioRegion& cmd) {
+        anchor_place(cmd.at);
+        auto& track = get(project.tracks, cmd.track);
+        const auto& asset = region_asset(cmd.asset);
+        if (!cmd.frames || cmd.offset >= asset.metadata.frames || cmd.frames > asset.metadata.frames - cmd.offset)
+            throw Error(ErrorCode::invalid, "Audio region exceeds its asset, which has " + std::to_string(asset.metadata.frames) + " frames");
+        if (cmd.snap >= cmd.frames) throw Error(ErrorCode::invalid, "The snap point must be inside the audio item");
+        AudioRegion item{{allocate()}, cmd.asset, cmd.at, cmd.offset, cmd.frames};
+        const auto id = item.id;
+        track.regions.push_back(item);
+        (*this)(SetRegionProperties{id, cmd.gain, false, cmd.reversed, 0});
+        (*this)(SetRegionTimePitch{id, cmd.stretch, cmd.pitch});
+        (*this)(SetRegionFades{id, cmd.fade_in, cmd.fade_out});
+        auto& placed = region(id);
+        placed.snap = cmd.snap;
+        placed.start = start_for_anchor(project, placed, cmd.at);
+    }
+    void operator()(const AlignAudioRegion& cmd) {
+        anchor_place(cmd.at);
+        (*this)(MoveAudioRegion{cmd.region, cmd.track, start_for_anchor(project, region(cmd.region), cmd.at)});
+    }
+    void operator()(const DuplicateAudioRegion& cmd) {
+        anchor_place(cmd.at);
+        auto copy = region(cmd.region);
+        copy.start = start_for_anchor(project, copy, cmd.at);
+        copy.group = 0;
+        auto& target = get(project.tracks, cmd.track);
+        copy.id = {allocate()};
+        target.regions.push_back(std::move(copy));
+    }
+    void operator()(const RepeatAudioRegion& cmd) {
+        if (!cmd.count || cmd.count > max_batch) throw Error(ErrorCode::limit, "Repeat makes 1 to 1024 copies");
+        if (cmd.step.value <= 0) throw Error(ErrorCode::invalid, "The step between copies must be above zero");
+        Track* owner{};
+        const auto original = region(cmd.region, &owner);
+        const auto track = owner->id;
+        const auto anchor = region_anchor(project, original).value;
+        const std::int64_t count = cmd.count;
+        if (cmd.step.value > (max_tick - anchor) / count) throw Error(ErrorCode::invalid, "The copies would end after the longest project");
+        const auto last_pitch = original.pitch + count * cmd.pitch, last_gain = original.gain + count * cmd.gain;
+        if (last_pitch < -max_region_pitch || last_pitch > max_region_pitch)
+            throw Error(ErrorCode::invalid, "The last copy would be at " + std::to_string(last_pitch) + " cents. Items reach -2400 to 2400");
+        if (last_gain < silent_gain || last_gain > max_gain)
+            throw Error(ErrorCode::invalid, "The last copy would be at " + std::to_string(last_gain) + " centi-dB. Items reach " +
+                        std::to_string(silent_gain) + " to " + std::to_string(max_gain));
+        for (std::int64_t i = 1; i <= count; ++i) {
+            (*this)(DuplicateAudioRegion{cmd.region, track, {anchor + i * cmd.step.value}});
+            auto& copy = get(project.tracks, track).regions.back();
+            copy.pitch += static_cast<int>(i * cmd.pitch);
+            copy.gain += static_cast<int>(i * cmd.gain);
+        }
     }
     void operator()(const SetRegionGroup& cmd) { region(cmd.region).group = cmd.group; }
     void operator()(const AddTake& cmd) {
@@ -639,6 +711,7 @@ struct Apply {
         tail.offset = item.reversed ? item.offset : item.offset + cut;
         for (auto& take : tail.takes) if (!item.reversed) take.offset += cut;
         tail.frames = item.frames - cut;
+        tail.snap = item.snap > cut ? item.snap - cut : 0;
         tail.fade_in = 0;
         tail.fade_out = std::min(item.fade_out, played_frames(tail));
         auto& head = region(cmd.region);
@@ -648,6 +721,7 @@ struct Apply {
             head.offset += head.frames - cut;
         }
         head.frames = cut;
+        if (head.snap >= cut) head.snap = 0;
         head.fade_in = std::min(head.fade_in, played_frames(head));
         head.fade_out = 0;
         owner->regions.push_back(tail);
@@ -679,6 +753,22 @@ struct Apply {
         operator()(AdmitAudioAsset{(source ? source->name : std::string("Audio")) + " (glued)", rendered.content});
         for (const auto id : cmd.regions) erase(track->regions, id);
         track->regions.push_back({{allocate()}, created_assets.back(), rendered.start, 0, rendered.content->metadata().frames});
+    }
+    void operator()(const AddInstrumentFromItem& cmd) {
+        Track* owner{};
+        region(cmd.region, &owner);
+        auto plan = plan_item_instrument(project, devices, {cmd.region, cmd.type, cmd.offset, cmd.frames, cmd.slices});
+        const auto beside = owner->id, parent = owner->parent;
+        const auto output = owner->output;
+        std::size_t position = 1;
+        for (const auto& track : project.tracks) {
+            if (track.id == beside) break;
+            position += track.parent == parent;
+        }
+        const TrackId added{allocate()};
+        project.tracks.push_back({added, std::move(plan.name), {}, std::move(plan.instrument.state)});
+        (*this)(MoveTrack{added, parent, position});
+        get(project.tracks, added).output = output;
     }
     void operator()(const RenameTrack& cmd) { get(project.tracks, cmd.track).name = cmd.name; }
     void operator()(const AssignInstrument& cmd) {

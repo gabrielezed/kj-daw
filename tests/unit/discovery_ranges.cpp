@@ -56,7 +56,7 @@ std::vector<Published> published_operations(const DeviceCatalog& devices) {
 // Where the ends are valid depends on what the project holds: which entities exist, how long the material is, which
 // notes would move. Every other field takes both of its published ends in any project.
 bool depends_on_project(std::string_view name, std::string_view type) {
-    constexpr std::array material{"offset", "frames", "firstBeat", "fadeIn", "fadeOut", "position", "index", "times", "semitones"};
+    constexpr std::array material{"offset", "frames", "firstBeat", "fadeIn", "fadeOut", "snap", "position", "index", "times", "semitones", "slices"};
     return type.ends_with("Id") || type == "tick" || std::ranges::find(material, name) != material.end();
 }
 
@@ -146,9 +146,13 @@ TEST_CASE("Every operation reads typed fields like a text record and declares wh
             missing.erase(missing.begin() + static_cast<std::ptrdiff_t>(i));
             auto wrong = fields;
             wrong[i].second = {ValueMap{{"unexpected", {true}}}};
-            for (const auto& bad : {missing, wrong}) {
-                if (&bad != &missing && fields[i].first == "arguments") continue; // A table of arguments is valid here.
-                const auto error = error_of([&] { static_cast<void>(read_command(operation.name, bad)); });
+            const auto declared = operation.input.find(fields[i].first + ':');
+            const bool optional = operation.input.substr(declared, operation.input.find(' ', declared) - declared).ends_with('?');
+            if (optional) CHECK_NOTHROW(read_command(operation.name, missing));
+            for (const auto* bad : {&missing, &wrong}) {
+                if (bad == &missing && optional) continue;
+                if (bad != &missing && fields[i].first == "arguments") continue; // A table of arguments is valid here.
+                const auto error = error_of([&] { static_cast<void>(read_command(operation.name, *bad)); });
                 REQUIRE(error.fault);
                 CHECK(error.fault->operation == std::string(operation.name));
                 CHECK(error.fault->field == fields[i].first);
@@ -294,6 +298,7 @@ TEST_CASE("Every project query answers with typed rows", "[contract][coverage]")
         {"clips", {{"track", number("track")}}}, {"connections", {{"track", number("track")}}}, {"ordinary_clips", {{"track", number("track")}}}, {"notes", {{"clip", number("clip")}}},
         {"source_notes", {{"source", number("source")}}}, {"source_controls", {{"source", number("source")}}},
         {"pattern_lanes", {{"pattern", number("pattern")}}}, {"timing", {{"tick", {std::int64_t{960}}}}}, {"device_type", {{"type", text("kj.sampler")}}},
+        {"instrument_from_item", {{"region", number("region")}, {"type", text("kj.sampler")}}},
         {"device_operation", {{"channel", number("track")}, {"slot", {std::int64_t{0}}}, {"operation", text("count-attacks")}, {"arguments", {ValueMap{}}}}},
         {"device_values", {{"channel", number("track")}, {"slot", {std::int64_t{0}}}}},
         {"device_value_for_text", {{"channel", number("track")}, {"slot", {std::int64_t{0}}}, {"parameter", text("level")}, {"text", text("-6 dB")}}},

@@ -88,7 +88,7 @@ TEST_CASE("Every project query answers a script", "[scripting]") {
     const std::map<std::string_view, std::string> given{
         {"ordinary_clips", "track = " + id("track")}, {"connections", "track = " + id("track")}, {"notes", "clip = " + id("clip")}, {"source_notes", "source = " + id("source")},
         {"source_controls", "source = " + id("source")}, {"pattern_lanes", "pattern = " + id("pattern")}, {"timing", "tick = 960"},
-        {"device_type", "type = 'kj.sampler'"}, {"device_operation", "channel = " + id("track") + ", slot = 0, operation = 'count-attacks', arguments = {}"},
+        {"device_type", "type = 'kj.sampler'"}, {"instrument_from_item", "region = " + id("region") + ", type = 'kj.sampler'"}, {"device_operation", "channel = " + id("track") + ", slot = 0, operation = 'count-attacks', arguments = {}"},
         {"device_values", "channel = " + id("track") + ", slot = 0, filter = 'level'"},
         {"device_value_for_text", "channel = " + id("track") + ", slot = 0, parameter = 'level', text = '-6 dB'"}};
     fixture.run("sources.set-control {source} \"cc1\" 0:64");

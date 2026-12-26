@@ -9,12 +9,6 @@
 
 namespace kj::ui {
 
-inline const std::vector<Insert>* find_chain(const Project& project, std::uint64_t channel) {
-    if (channel == 0) return &project.master_inserts;
-    for (const auto& group : project.groups) if (group.id.value == channel) return &group.inserts;
-    for (const auto& track : project.tracks) if (track.id.value == channel) return &track.inserts;
-    return nullptr;
-}
 inline juce::String channel_label(const Project& project, std::uint64_t channel) {
     if (channel == 0) return "Master";
     for (const auto& group : project.groups) if (group.id.value == channel) return "Group " + juce::String::fromUTF8(group.name.c_str());

@@ -1,5 +1,7 @@
 #include "../test_devices.hpp"
+#include "../../modules/audio/production_render.hpp"
 #include "../providers/test_provider.hpp"
+#include <kj/wave_export.hpp>
 #include <kj/api.hpp>
 #include <kj/audio_jobs.hpp>
 #include <kj/composition.hpp>
@@ -233,7 +235,7 @@ TEST_CASE("Audio worker enforces aggregate reservations and cancels queued or ru
 } // namespace
 
 TEST_CASE("Failed audio jobs keep the reason and the exceeded limit", "[audio]") {
-    // 15 notes held for 120 s exceed the 60,000,000 note-frame budget, which only the worker can measure.
+    // 15 notes held for 120 s at 192 kHz exceed the 256,000,000 note-frame budget, which only the worker can measure.
     constexpr std::int64_t length = 60 * 4 * ticks_per_quarter;
     MidiSource dense{{1}, "Dense", {length}, {}};
     for (int i = 0; i < 15; ++i)
@@ -242,13 +244,13 @@ TEST_CASE("Failed audio jobs keep the reason and the exceeded limit", "[audio]")
     validate(heavy);
     const auto source = std::make_shared<const Project>(std::move(heavy));
     AudioJobs jobs(kj::test::devices());
-    jobs.submit_render("owner", "dense", {source, "session", 1, {}}, {48'000, {}});
+    jobs.submit_render("owner", "dense", {source, "session", 1, {}}, {192'000, {}});
     const auto failed = finished(jobs, "dense", AudioJobKind::render);
     REQUIRE(failed.state == AudioJobState::failed);
     CHECK(failed.error == "limit");
     CHECK(failed.error_limit == "noteFrames");
-    CHECK(failed.error_maximum == "60000000");
-    CHECK(failed.error_message == "noteFrames " + failed.error_actual + " > 60000000");
+    CHECK(failed.error_maximum == "256000000");
+    CHECK(failed.error_message == "noteFrames " + failed.error_actual + " > 256000000");
 
     // A range past the project is refused at submission and names both ticks.
     try {
@@ -532,7 +534,7 @@ TEST_CASE("Render limit errors name the limit, actual value and threshold", "[au
         }
     }
 
-    // 2. processorFrames exceeded (120 s at 48 kHz * 12 retained effect lanes = 69,120,000 > 60,000,000).
+    // 2. processorFrames exceeded (120 s at 192 kHz * 12 retained effect lanes = 276,480,000 > 256,000,000).
     {
         DeviceCatalog catalog{{&kj::test::pulse_fixture()}, "test.pulse"};
         catalog.admit_effect(tail_delay_provider(0.05, 0.1));
@@ -548,17 +550,29 @@ TEST_CASE("Render limit errors name the limit, actual value and threshold", "[au
         }
         validate(p);
         try {
-            (void)render_production_signal(p, {48'000, TickRange{{0}, {len_120s}}, true}, catalog);
+            (void)render_production_signal(p, {192'000, TickRange{{0}, {len_120s}}, true}, catalog);
             FAIL("Expected processorFrames limit error");
-        } catch (const Error& err) {
+        } catch (const RenderLimitError& err) {
             CHECK(err.code == ErrorCode::limit);
             const std::string msg(err.what());
             CHECK(msg.find("processorFrames ") != std::string::npos);
-            CHECK(msg.find(" > 60000000") != std::string::npos);
+            CHECK(msg.find(" > 256000000") != std::string::npos);
+            CHECK(msg.find("kj_analyze_tracks") != std::string::npos);
+            // #243: the range that the error offers renders, and nothing longer does.
+            REQUIRE(err.fits);
+            CHECK(err.fits->start == 0);
+            CHECK(msg.find("ends at tick " + std::to_string(err.fits->end)) != std::string::npos);
+            const auto fits = [&](std::int64_t end) {
+                try { (void)prepare_production_render(p, {192'000, TickRange{{0}, {end}}, true}, catalog, true, {}); }
+                catch (const RenderLimitError&) { return false; }
+                return true;
+            };
+            CHECK(fits(err.fits->end));
+            CHECK_FALSE(fits(err.fits->end + 1));
         }
     }
 
-    // 3. noteFrames exceeded on mono reference render (> 60,000,000 note-frames in 120 s).
+    // 3. noteFrames exceeded on mono reference render (> 256,000,000 note-frames in 120 s).
     {
         constexpr std::int64_t len_120s = 60 * bar;
         MidiSource src{{1}, "Dense", {len_120s}, {}};
@@ -568,13 +582,13 @@ TEST_CASE("Render limit errors name the limit, actual value and threshold", "[au
             {{{1}, "T", {{{2}, "C", {0}, {len_120s}, {1}}}}}, {std::move(src)}, 2};
         validate(p);
         try {
-            (void)render_signal(p, {48'000, TickRange{{0}, {len_120s}}, false}, kj::test::devices());
+            (void)render_signal(p, {192'000, TickRange{{0}, {len_120s}}, false}, kj::test::devices());
             FAIL("Expected noteFrames limit error");
         } catch (const Error& err) {
             CHECK(err.code == ErrorCode::limit);
             const std::string msg(err.what());
             CHECK(msg.find("noteFrames ") != std::string::npos);
-            CHECK(msg.find(" > 60000000") != std::string::npos);
+            CHECK(msg.find(" > 256000000") != std::string::npos);
         }
     }
 
@@ -716,6 +730,47 @@ TEST_CASE("ANALYSIS-001 the table covers songs longer than a retained render and
     CHECK(table.frames >= 140 * 8'000);
     CHECK(table.rows.size() == 13);
     CHECK(table.sections.size() >= 9);
+}
+
+TEST_CASE("ANALYSIS-004 the mix alone measures like the whole table and like an export") {
+    auto [project, loud, quiet] = table_band();
+    project.markers = {{{41}, "Verse", {0}, {960 * 4 * 8}}, {{42}, "Outro", {960 * 4 * 8}, {960 * 4 * 4}}};
+    project.tracks[0].mix.gain = project.tracks[1].mix.gain = 1200;
+    project.next_id = 60;
+    ListeningTableRequest request{parse_listening_analyzers("loudness,bands")};
+    const RenderConfig config{8'000, {}};
+    const auto whole = listen_to_tracks(project, config, kj::test::devices(), request);
+    request.mix_only = true;
+    const auto mix = listen_to_tracks(project, config, kj::test::devices(), request);
+    REQUIRE(mix.rows.size() == 1);
+    CHECK(std::string(mix.rows[0].kind) == "mix");
+    REQUIRE(mix.sections.size() == 2);
+    CHECK(mix.sections[1].name == "Outro");
+    const auto same = [&](const auto& left, const auto& right, std::string_view name, double within) {
+        const auto a = cell(mix, left, name), b = cell(whole, right, name);
+        REQUIRE((a && b));
+        CHECK_THAT(*a, Catch::Matchers::WithinAbs(*b, within));
+    };
+    for (const auto* name : {"loudness.integratedLufs", "loudness.samplePeakDbfs"}) {
+        same(mix.rows[0].whole, whole.rows[0].whole, name, 0.05);
+        same(mix.rows[0].sections[1], whole.rows[0].sections[1], name, 0.05);
+    }
+
+    const auto path = std::filesystem::current_path() / "mix-only.wav";
+    ExportControl control;
+    WaveExportOptions options;
+    options.samples = WaveSamples::float32, options.tail = WaveTail::cut, options.measure = true;
+    const auto exported = export_wave(project, {8'000, {}, true}, kj::test::devices(), select_wave_destination(path), true, control, {}, {}, options);
+    std::filesystem::remove(path);
+    REQUIRE((exported.loudness_lufs && exported.true_peak_dbtp));
+    CHECK_THAT(*cell(mix, mix.rows[0].whole, "loudness.integratedLufs"), Catch::Matchers::WithinAbs(*exported.loudness_lufs, 0.1));
+    CHECK_THAT(*cell(mix, mix.rows[0].whole, "loudness.truePeakDbtp"), Catch::Matchers::WithinAbs(*exported.true_peak_dbtp, 0.1));
+
+    std::stop_source stop;
+    stop.request_stop();
+    CHECK_THROWS(listen_to_tracks(project, config, kj::test::devices(), request, stop.get_token()));
+    request.tracks = {quiet};
+    CHECK_THROWS_AS(listen_to_tracks(project, config, kj::test::devices(), request), Error);
 }
 
 TEST_CASE("ANALYSIS-001 the written table is JSON in the order of its columns") {

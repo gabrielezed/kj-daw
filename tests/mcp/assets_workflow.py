@@ -242,6 +242,40 @@ async def tempo_and_fit(tool, finished, base, track, asset):
     return revision
 
 
+async def placed_items(tool, base, asset):
+    """#222, #223, #228: one operation places, repeats or turns an item into a track, and short replies stay short."""
+    made = await tool("commit_transaction", base=base, operations=[op("tracks.add", name="MCP Chops")])
+    track, frames = made["created"][0], min(int(asset["frames"]) // 2, 4000)
+
+    async def items(revision):
+        channel = next(row for row in await pages(tool, "routing", revision) if row["id"] == track)
+        return sorted(channel["regions"], key=lambda row: row["snap"])
+
+    # A field with a default can be left out, also before one that is given.
+    placed = await tool("commit_transaction", base=made["revision"], operations=[
+        op("audio-regions.place", track=track, asset=asset["id"], at=1920, offset=100, frames=frames, snap=1000, pitch=200, fadeOut=50)])
+    item, = await items(placed["revision"])
+    assert (item["snap"], item["snapFrames"], item["stretch"], item["pitch"], item["fadeOut"]) == (1920, "1000", 1000000, 200, 50), item
+    assert item["start"] < 1920, item
+    repeated = await tool("commit_transaction", base=placed["revision"], short=True, operations=[
+        op("audio-regions.add-repeats", region=item["id"], count=8, step=240, pitch=100)])
+    assert len(json.dumps(repeated)) < 2000, repeated
+    rows = await items(repeated["revision"])
+    assert [(row["snap"], row["pitch"]) for row in rows] == [(1920 + 240 * i, 200 + 100 * i) for i in range(9)], rows
+
+    offered = [row for row in (await tool("discover_operations", assets=True, detail="full"))["instrumentTypes"] if row.get("fromAudioItem")]
+    assert offered and offered[0]["fromAudioItem"]["operation"] == "tracks.add-from-item", offered
+    plan = await tool("query", kind="instrument_from_item", base=repeated["revision"], parent=item["id"], type=offered[0]["id"])
+    assert "leftOut" in json.dumps(plan), plan
+    turned = await tool("commit_transaction", base=repeated["revision"], operations=[
+        op("tracks.add-from-item", region=item["id"], type=offered[0]["id"])])
+    listed = await pages(tool, "instruments", turned["revision"])
+    assert any(row["id"] == turned["created"][0] for row in listed), listed
+    slots = await tool("query", kind="inserts", base=turned["revision"], filter="no such effect")
+    assert slots["items"] == [] and slots["total"] == 0, slots
+    return (await tool("undo", base=turned["revision"]))["revision"]
+
+
 async def glue_items(client, tool, base, asset):
     """API-007: glue renders items into a new asset inside the host and swaps them in one undoable step."""
     frames = min(int(asset["frames"]) // 2, 2000)
@@ -542,6 +576,7 @@ async def run(args):
             current = await routing_entities(tool, current, sampler["track"])
             current = await described_project(tool, current)
             current = await render_to_audio(tool, current, sampler["track"])
+            current = await placed_items(tool, current, assets[1])
             current = await glue_items(client, tool, current, assets[1])
             await step(directory, "assets-glued", app)
             # API-012: every field the desktop saved at this revision is readable through MCP.
