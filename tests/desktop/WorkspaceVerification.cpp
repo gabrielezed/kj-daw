@@ -1466,9 +1466,10 @@ bool Workspace::verify_production(const juce::File& folder) {
                     const auto tracks_before = state.view.project->tracks.size();
                     require(!arrangement.item_instruments().empty(), "No instrument can play an audio item");
                     arrangement.instrument_from_item(accented, 0, false);
+                    const auto& made = *std::ranges::find(state.view.project->tracks, state.selection.track, &Track::id); // The new track is selected.
                     require(state.view.project->tracks.size() == tracks_before + 1 &&
-                            state.view.project->tracks.back().instrument.type == arrangement.item_instruments().front()->id &&
-                            state.view.project->tracks.back().instrument.audio_bindings.front().asset == accented.asset,
+                            made.instrument.type == arrangement.item_instruments().front()->id &&
+                            !made.instrument.audio_bindings.empty() && made.instrument.audio_bindings.front().asset == accented.asset,
                             "The item did not become an instrument track");
                     dispatch(undo);
                     dispatch(undo);
