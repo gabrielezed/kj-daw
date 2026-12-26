@@ -80,6 +80,7 @@ Project read_records(std::istream& stream, unsigned format) {
     MidiSource* source = nullptr;
     Pattern* pattern = nullptr;
     bool pattern_section = false;
+    DeviceState* bound = nullptr; // The effect that insert-audio records belong to.
     std::size_t device_bytes{};
     const auto record_limit = (format == 1 ? max_entities : (format >= 10 ? 5 : format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points) +
         (format >= 11 ? max_automation_lanes + max_automation_points : 0) + (format >= 22 ? 2 * max_control_points : 0);
@@ -88,6 +89,16 @@ Project read_records(std::istream& stream, unsigned format) {
     for (std::size_t count = 0;; ++count) {
         auto record = next(stream);
         const auto kind = record.word();
+        const auto read_binding = [&](DeviceState& device) {
+            if (device.audio_bindings.size() == device_max_audio_bindings)
+                throw Error(ErrorCode::limit, "Too many audio bindings on one device");
+            auto id = record.word();
+            device_bytes += id.size() + device_parameter_weight;
+            if (device_bytes > max_project_device_bytes)
+                throw Error(ErrorCode::limit, "Project device state exceeds its limit");
+            device.audio_bindings.push_back({std::move(id), {record.integer<std::uint64_t>()}});
+        };
+        if (kind != "insert-audio") bound = nullptr;
         if (kind == "end") {
             record.end();
             std::string trailing;
@@ -167,9 +178,15 @@ Project read_records(std::istream& stream, unsigned format) {
                     if (device.word() != "insert-device") throw Error(ErrorCode::format, "Expected insert device state");
                     chain.back().state = read_device(device, stream, device_bytes);
                     device.end();
+                    bound = &chain.back().state;
                     continue;
                 }
             }
+        } else if (format >= 29 && kind == "insert-audio" && bound) {
+            // Format 29 follows an effect with the audio that is bound to it.
+            read_binding(*bound);
+            record.end();
+            continue;
         } else if (group || master) {
             throw Error(ErrorCode::format, "Unexpected record in group section");
         } else if (format >= 9 && kind == "lane" && track && !arranged) {
@@ -298,14 +315,7 @@ Project read_records(std::istream& stream, unsigned format) {
             if (format >= 27 && record.more()) track->mix.inverted = flag(record);
             source = nullptr;
         } else if (format >= 6 && kind == "audio-binding" && track && track->clips.empty()) {
-            auto& bindings = track->instrument.audio_bindings;
-            if (bindings.size() == device_max_audio_bindings)
-                throw Error(ErrorCode::limit, "Too many audio bindings on one device");
-            auto id = record.word();
-            device_bytes += id.size() + device_parameter_weight;
-            if (device_bytes > max_project_device_bytes)
-                throw Error(ErrorCode::limit, "Project device state exceeds its limit");
-            bindings.push_back({std::move(id), {record.integer<std::uint64_t>()}});
+            read_binding(track->instrument);
         } else if (kind == "clip" && track) {
             MidiClip clip{{record.integer<std::uint64_t>()}, record.name(),
                           {record.integer<std::int64_t>()}, {record.integer<std::int64_t>()}, {}};
@@ -445,6 +455,8 @@ void write_project(std::ostream& stream, const Project& project) {
                 line << '\n';
             });
             if (!slot.state.type.empty()) write_device("insert-device", slot.state);
+            for (const auto& binding : slot.state.audio_bindings)
+                emit([&](auto& line) { line << "insert-audio " << binding.id << ' ' << binding.asset.value << '\n'; });
         }
     };
     const auto automation = [&](const std::vector<Automation>& lanes) {

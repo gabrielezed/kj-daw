@@ -379,6 +379,8 @@ struct AudioLevels {
 AudioLevels measure_levels(const AudioAssetContent&, std::uint64_t offset, std::uint64_t frames);
 // API-010: the device's bound audio as a provider operation reads it; `missing` names an unavailable binding.
 std::vector<ResolvedAudioAsset> resolve_device_audio(const Project&, const InstrumentProvider&, const DeviceState&);
+// The same without the bindings whose audio is unavailable. Effects run without it (ADR-096).
+std::vector<ResolvedAudioAsset> available_device_audio(const Project&, const InstrumentProvider&, const DeviceState&);
 // The take gain in centi-dB that brings `peak` to `target` centi-dBFS, as Normalize Items sets it.
 // Silence needs no gain and returns 0.
 int normalization_take_gain(float peak, int target = 0) noexcept;

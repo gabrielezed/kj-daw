@@ -33,7 +33,8 @@ std::shared_ptr<ProcessorLane> activate_lane(std::uint64_t owner, SlotId slot,
     });
     // The callback may still be playing an adopted lane. Read only what never changes here.
     if (!setup.offline && binding != bindings.end() && binding->lane &&
-        std::ranges::equal(binding->lane->audio, setup.audio, {}, {}, &ResolvedAudioAsset::owner)) return binding->lane;
+        std::ranges::equal(binding->audio ? *binding->audio : binding->lane->audio, setup.audio, {}, {}, &ResolvedAudioAsset::owner))
+        return binding->lane;
     auto lane = std::make_shared<ProcessorLane>();
     lane->owner = owner;
     lane->slot = slot;
@@ -83,8 +84,10 @@ void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t o
                                    std::to_string(playback_max_effect_lanes));
         check_audio_stop(stop);
         prepare_boundaries(plan, project, looping);
+        // An effect runs without audio that is missing, and an export refuses it (require_effect_audio).
+        const auto audio = available_device_audio(project, *provider, slot.state);
         auto lane = activate_lane(owner, slot.id, *provider, devices.effective_effect(slot.state),
-                                  {plan.rate, playback_block, 2, offline}, domain, stop, bindings);
+                                  {plan.rate, playback_block, 2, offline, audio}, domain, stop, bindings);
         // Serial inserts add their tails. Unknown or infinite tails consume the whole cap.
         const auto cap = std::uint64_t{plan.rate} * playback_effect_tail_seconds;
         tail = std::min(cap, tail + (lane->tail < 0 ? cap : std::min<std::uint64_t>(cap, static_cast<std::uint64_t>(lane->tail))));

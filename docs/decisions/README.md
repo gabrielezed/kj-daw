@@ -95,6 +95,7 @@
 | [ADR-093](0093-roles-and-relations.md) | Roles of tracks and relations between them in the project, format 28 | Proposed, implemented, ROUTE-005 |
 | [ADR-094](0094-a-folder-for-each-new-project.md) | A folder for each project that an agent saves first, and one question about it | Proposed, implemented, #219 |
 | [ADR-095](0095-calls-take-turns.md) | Calls to the MCP worker wait their turn instead of getting `busy` | Implemented |
+| [ADR-096](0096-audio-in-effects.md) | Project audio in effects, delivered while they run, format 29 | Proposed, implemented, MIX-011 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 
