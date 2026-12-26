@@ -32,7 +32,9 @@ constexpr std::array queries{
     ProjectQuery{"devices", ""},
     ProjectQuery{"assets", ""},
     ProjectQuery{"resources", ""},
+    ProjectQuery{"instruments", ""},
     ProjectQuery{"routing", ""},
+    ProjectQuery{"inserts", "channel:channelId? filter:string?"},
     ProjectQuery{"patterns", ""},
     ProjectQuery{"pattern_lanes", "pattern:patternId"},
     ProjectQuery{"pattern_placements", ""},
@@ -42,6 +44,7 @@ constexpr std::array queries{
     ProjectQuery{"device_type", "type:string filter:string?"},
     ProjectQuery{"device_operation", "channel:channelId slot:slotId operation:string arguments:string"},
     ProjectQuery{"device_values", "channel:channelId slot:slotId filter:string?"},
+    ProjectQuery{"instrument_from_item", "region:audioRegionId type:string offset:u32? frames:u32? slices:u32?"},
     ProjectQuery{"device_value_for_text", "channel:channelId slot:slotId parameter:string text:string"},
 };
 
@@ -179,6 +182,7 @@ ValueMap region_row(const Project& project, const AudioRegion& region) {
                  field("fadeOut", region.fade_out), field("gain", region.gain), field("muted", region.muted),
                  field("reversed", region.reversed), field("colour", region.colour), field("group", region.group),
                  field("takeGain", region.take_gain), field("stretch", region.stretch), field("pitch", region.pitch),
+                 field("snapFrames", id(region.snap)), field("snap", at(region_anchor(project, region))),
                  field("playedFrames", id(played_frames(region))), field("take", region.take), field("takes", std::move(takes)),
                  field("levels", written([&](std::ostream& out) { write_item_levels(out, project, region); })));
 }
@@ -196,6 +200,34 @@ ValueMap track_routing(const Project& project, const DeviceCatalog& devices, con
                  field("audioStart", id(lead ? static_cast<std::uint64_t>(lead->start.value) : 0)), field("regions", std::move(regions)),
                  field("output", id(track.output.value)), field("send", id(first ? first->destination.value : 0)),
                  field("sendGain", first ? first->gain : 0), field("sends", std::move(sends)), field("inserts", inserts(track.inserts, devices)));
+}
+
+// ADR-098: where every effect is, without its parameters. Tracks, then groups, then the master, each in chain order.
+QueryRows insert_places(const Project& project, const DeviceCatalog& devices, std::optional<std::uint64_t> channel, std::string_view filter) {
+    std::vector<ValueMap> rows;
+    bool known = !channel;
+    const auto add = [&](std::uint64_t owner, const char* kind, const std::string& name, const std::vector<Insert>& chain) {
+        if (channel && *channel != owner) return;
+        known = true;
+        for (std::size_t i = 0; i < chain.size(); ++i) {
+            const auto& slot = chain[i];
+            const auto* processor = devices.processor_effect(slot.type);
+            const auto* kernel = devices.effect(slot.type);
+            const std::string label(processor ? processor->name : kernel ? kernel->name : std::string_view{});
+            if (!contains_text(slot.type, filter) && !contains_text(label, filter)) continue;
+            auto& row = rows.emplace_back(table(field("channel", id(owner)), field("kind", kind), field("channelName", name),
+                                                field("slot", id(slot.id.value)), field("position", i), field("type", slot.type),
+                                                field("name", label), field("bypass", slot.bypass)));
+            if (slot.key.channel) row.emplace_back("key", id(slot.key.channel));
+            if (slot.notes.value) row.emplace_back("notes", id(slot.notes.value));
+            if (!processor && !kernel) row.emplace_back("available", one(false));
+        }
+    };
+    for (const auto& track : project.tracks) add(track.id.value, "track", track.name, track.inserts);
+    for (const auto& group : project.groups) add(group.id.value, "group", group.name, group.inserts);
+    add(0, "master", "Master", project.master_inserts);
+    if (!known) throw Error(ErrorCode::missing, "This track or group does not exist");
+    return rows_of(std::move(rows), [](const ValueMap& row) { return row; });
 }
 
 // Tracks, then groups, then the master.
@@ -272,6 +304,43 @@ QueryRows sources(const Project& project) {
                      field("uses", count == uses.end() ? std::size_t{0} : count->second), field("noteCount", source.notes.size()),
                      field("controls", std::move(controls)));
     });
+}
+
+// The parameters that differ from the default state of the device.
+ValueMap changed_parameters(const DeviceState& state, const DeviceState& defaults) {
+    ValueMap changed;
+    for (const auto& parameter : state.parameters)
+        if (const auto* initial = device_value(defaults, parameter.id); !initial || *initial != parameter.value)
+            changed.emplace_back(parameter.id, std::visit([](auto value) { return one(value); }, parameter.value));
+    return changed;
+}
+
+// ADR-098: the instrument of every track, with only the parameters that differ from its defaults.
+QueryRows instruments(const Project& project, const DeviceCatalog& devices) {
+    return rows_of(project.tracks, [&devices](const Track& track) {
+        const auto* provider = devices.resolve(track.instrument);
+        const auto state = provider ? devices.effective(track.instrument, DeviceCatalog::Check::deferred) : track.instrument;
+        const auto defaults = provider ? devices.defaults(provider->id) : DeviceState{};
+        ValueMap audio;
+        for (const auto& binding : state.audio_bindings) audio.emplace_back(binding.id, id(binding.asset.value));
+        auto row = table(field("id", id(track.id.value)), field("name", track.name), field("type", state.type),
+                         field("instrument", device_label(devices, track.instrument)),
+                         field("parameters", changed_parameters(state, defaults)), field("audio", std::move(audio)));
+        // Slice markers or the saved state of a plug-in, which no parameter shows.
+        if (!(state.opaque == defaults.opaque)) row.emplace_back("ownState", one(true));
+        return row;
+    });
+}
+
+ValueMap item_instrument_row(const DeviceCatalog& devices, const ItemInstrumentRequest& request, const ItemInstrumentPlan& plan) {
+    ValueList left_out;
+    for (const auto& item : plan.instrument.left_out) left_out.push_back({table(field("what", item.what), field("why", item.why))});
+    const auto& root = plan.instrument.root;
+    return table(field("region", id(request.region.value)), field("type", plan.instrument.state.type), field("name", plan.name),
+                 field("offset", id(plan.offset)), field("frames", id(plan.frames)),
+                 field("root", root ? one(*root) : Value{}),
+                 field("parameters", changed_parameters(plan.instrument.state, devices.defaults(plan.instrument.state.type))),
+                 field("leftOut", std::move(left_out)));
 }
 
 // Joins the pages of a device read into one table.
@@ -351,12 +420,22 @@ QueryRows connections(const Project& project, TrackId id_of_track) {
     return rows_of(std::move(rows), [](const ValueMap& row) { return row; });
 }
 
+std::string find_text(const ValueMap& fields, std::string_view name) {
+    const auto* value = find_value(fields, name);
+    if (const auto* text = std::get_if<std::string>(&value->data)) return *text;
+    reject_field(name, "text", shown(*value));
+}
+
 } // namespace
+
+Value item_instrument_value(const Project& project, const DeviceCatalog& devices, const ItemInstrumentRequest& request) {
+    return {item_instrument_row(devices, request, plan_item_instrument(project, devices, request))};
+}
 
 std::span<const ProjectQuery> project_queries() { return queries; }
 
 QueryRows project_rows(std::string_view kind, const Project& project, const DeviceCatalog& devices, std::uint64_t parent,
-                       std::optional<std::uint64_t> channel) {
+                       std::optional<std::uint64_t> channel, std::string_view filter) {
     if (kind == "tracks")
         return rows_of(project.tracks, [](const Track& track) { return table(field("id", id(track.id.value)), field("name", track.name)); });
     if (kind == "clips" || kind == "ordinary_clips") {
@@ -410,7 +489,9 @@ QueryRows project_rows(std::string_view kind, const Project& project, const Devi
             restore_id(*member(row, "id"));
             return std::get<ValueMap>(std::move(row.data));
         });
+    if (kind == "instruments") return instruments(project, devices);
     if (kind == "routing") return routing(project, devices);
+    if (kind == "inserts") return insert_places(project, devices, channel, filter);
     if (kind == "patterns")
         return rows_of(project.patterns, [](const Pattern& pattern) {
             return table(field("id", id(pattern.id.value)), field("name", pattern.name), field("length", at(pattern.length)), field("laneCount", pattern.lanes.size()));
@@ -459,6 +540,13 @@ Value read_project(std::string_view kind, const Project& project, const DeviceCa
             const Tick tick{input.integer<std::int64_t>()};
             return {timing_position(project, tick, has("sample_rate_hz") ? input.integer<unsigned>() : 48'000)};
         }
+        if (kind == "instrument_from_item") {
+            ItemInstrumentRequest request{{input.integer<std::uint64_t>()}, input.word()};
+            request.offset = input.integer_or<std::uint64_t>(0);
+            request.frames = input.integer_or<std::uint64_t>(0);
+            request.slices = input.flag_or(false);
+            return item_instrument_value(project, devices, request);
+        }
         if (kind == "device_type") {
             const auto type = input.word();
             const auto filter = has("filter") ? input.word() : std::string{};
@@ -491,7 +579,8 @@ Value read_project(std::string_view kind, const Project& project, const DeviceCa
         }
         const auto parent = owned ? input.integer<std::uint64_t>() : 0;
         const auto channel = has("channel") ? std::optional(input.integer<std::uint64_t>()) : std::nullopt;
-        const auto rows = project_rows(kind, project, devices, parent, channel);
+        const auto filter = has("filter") ? find_text(fields, "filter") : std::string{};
+        const auto rows = project_rows(kind, project, devices, parent, channel, filter);
         ValueList list;
         list.reserve(rows.count);
         for (std::size_t i = 0; i < rows.count; ++i) list.push_back(rows.row(i));

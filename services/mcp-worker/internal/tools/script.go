@@ -173,7 +173,7 @@ func luaCall(op obj) string {
 	parts := []string{}
 	for _, raw := range list(op["fields"]) {
 		f := dict(raw)
-		if f["optional"] == true {
+		if f["optional"] == true || f["required"] == false {
 			continue
 		}
 		name := get(f, "name")

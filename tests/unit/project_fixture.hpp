@@ -150,6 +150,7 @@ inline const std::map<std::string, std::string> samples{
     {"tracks.add-child", "{track} \"New\""},
     {"tracks.set-parent", "{recording} {other}"},
     {"tracks.set-audio", "{recording} {asset} 0"},
+    {"tracks.add-from-item", "{region} \"kj.sampler\" 0 0 0"},
     {"tracks.move", "{recording} {other} 0"},
     {"tracks.set-gain", "{track} -600"},
     {"tracks.set-pan", "{track} 100"},
@@ -231,6 +232,11 @@ inline const std::map<std::string, std::string> samples{
     {"audio-regions.add-take", "{region} {asset} 0 1"},
     {"audio-regions.select-take", "{region} 1"},
     {"audio-regions.remove-take", "{region} 1 0"},
+    {"audio-regions.place", "{recording} {asset} 3840 0 1000 100 1000000 100 10 10 -600 1"},
+    {"audio-regions.align", "{region} {recording} 3840"},
+    {"audio-regions.duplicate", "{region} {recording} 3840"},
+    {"audio-regions.add-repeats", "{region} 1 960 0 0"},
+    {"audio-regions.set-snap", "{region} 100"},
     {"audio-regions.glue", "{region},{next}"},
     {"groups.add", "\"New\""},
     {"groups.remove", "{group}"},
@@ -297,7 +303,8 @@ inline ValueMap typed_fields(std::string_view declaration, const std::vector<std
     std::size_t next = 0;
     for (std::string field; input >> field; ++next) {
         const auto colon = field.find(':');
-        const auto type = field.substr(colon + 1);
+        auto type = field.substr(colon + 1);
+        if (type.ends_with('?')) type.pop_back(); // Optional. The samples give every field.
         auto text = record.at(next);
         if (text.front() == '"') text = text.substr(1, text.size() - 2);
         Value value;

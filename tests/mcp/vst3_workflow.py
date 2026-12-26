@@ -82,15 +82,26 @@ async def recovery(args):
             assert stuck["slotId"] == current["slotId"] and stuck["channelId"] == current["channelId"]
             timings = {}
             for method, fields in [
-                ("render_audio", dict(profile="production-stereo")),
                 ("commit_transaction", dict(operations=[op("inserts.remove", channel=current["channelId"],
                                                           slot=current["slotId"])])),
                 ("undo", {}),
             ]:
                 start = anyio.current_time()
-                await tool(method, base=base, error="conflict", **fields)
+                refused = (await tool(method, base=base, error="conflict", **fields))["error"]
+                window, = refused["details"]["editors"]  # #245: every refusal names the window that is in the way.
+                assert (window["channelId"], window["slotId"]) == (current["channelId"], current["slotId"]), refused
+                assert window["name"] in refused["message"] and window["channelName"] in refused["message"], refused
                 timings[method] = round(1000 * (anyio.current_time() - start), 2)
                 assert timings[method] < 1000, timings
+            # #245: a render reads the committed project, so a window that does not answer cannot hold it back.
+            start = anyio.current_time()
+            free = await tool("render_audio", base=base, profile="production-stereo")
+            timings["render_audio"] = round(1000 * (anyio.current_time() - start), 2)
+            assert timings["render_audio"] < 1000 and free["pendingEditors"][0]["state"] == "not responding", (timings, free)
+            with anyio.fail_after(15):
+                while (await tool("audio_job", kind="render", action="status", job_id=free["jobId"]))["state"] in ("queued", "running"):
+                    await anyio.sleep(0.02)
+            await tool("audio_job", kind="render", action="release", job_id=free["jobId"])
             print("Hung editor API round trips (ms)", timings, flush=True)
             await desktop_step(directory, "editor-discard", app)
             reopened = (await invoke(client, "session_status"))["editors"]
@@ -363,8 +374,14 @@ async def run(args):
             undone = await tool("undo", base=changed["revision"])
             assert (await tool("query", kind="devices", base=undone["revision"]))["items"] == after["items"]
             await step("pending-editor")
-            await tool("render_audio", base=undone["revision"], profile="production-stereo", error="conflict")
-            await tool("commit_transaction", base=undone["revision"], operations=operations, error="conflict")
+            # #245: a render reads the committed project and reports the window. An edit of the same instrument is refused.
+            unapplied = await tool("render_audio", base=undone["revision"], profile="production-stereo")
+            window, = unapplied["pendingEditors"]
+            assert window["channelId"] == track and window["slotId"] == "0" and window["name"] and window["channelName"], unapplied
+            heard = await measure(unapplied)
+            assert abs(heard[0]["measurements"]["peakLinear"] - 0.2) < 0.001, heard
+            refused = (await tool("commit_transaction", base=undone["revision"], operations=operations, error="conflict"))["error"]
+            assert refused["details"]["editors"] == [window] and window["name"] in refused["message"], refused
             unrelated = await tool("commit_transaction", base=undone["revision"], operations=[
                 op("tracks.set-pan", track=native_track, pan=250)])
             pending = await tool("transport_status")

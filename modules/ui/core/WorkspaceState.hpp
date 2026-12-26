@@ -38,6 +38,20 @@ struct EditorRecord {
     }
 };
 
+inline const std::vector<Insert>* find_chain(const Project& project, std::uint64_t channel) {
+    if (channel == 0) return &project.master_inserts;
+    for (const auto& group : project.groups) if (group.id.value == channel) return &group.inserts;
+    for (const auto& track : project.tracks) if (track.id.value == channel) return &track.inserts;
+    return nullptr;
+}
+
+// #245: the project does not hold these changes of open plug-in windows yet.
+struct EditorConflict : Error {
+    EditorConflict(const std::string& message, std::vector<EditorRecord> records)
+        : Error(ErrorCode::conflict, message), editors(std::move(records)) {}
+    std::vector<EditorRecord> editors;
+};
+
 struct ClipView {
     const Track* track{};
     const MidiClip* clip{};
@@ -385,7 +399,46 @@ public:
     std::function<void(std::span<const Command>)> check_edit = [](auto) {};
     std::function<std::vector<EditorRecord>()> editors = [] { return std::vector<EditorRecord>{}; };
     std::function<bool()> editor_pending = [] { return false; };
-    std::function<void()> require_synchronized = [] {};
+    // The open plug-in windows whose changes the project does not hold. Asks each plug-in that still answers, because
+    // some change without telling the host. Never waits for one that stopped answering.
+    std::function<std::vector<EditorRecord>()> pending_editors = [] { return std::vector<EditorRecord>{}; };
+    // Commits the changes of every open plug-in window. False when one could not be read.
+    std::function<bool()> apply_editors = [] { return true; };
+
+    struct EditorPlace { std::string device, channel; std::size_t position{}; }; // The position counts from 1, 0 for an instrument.
+    EditorPlace editor_place(const EditorRecord& editor) const {
+        const auto& project = *view.project;
+        EditorPlace place{"The plug-in", editor.channel ? "" : "Master"};
+        const auto named = [&](const auto& entries) {
+            for (const auto& entry : entries) if (entry.id.value == editor.channel) place.channel = entry.name;
+        };
+        named(project.tracks);
+        named(project.groups);
+        const auto* provider = editor.slot ? devices.processor_effect(editor.type) : devices.find(editor.type);
+        if (provider) place.device = provider->name;
+        if (const auto* chain = editor.slot ? find_chain(project, editor.channel) : nullptr)
+            for (std::size_t i = 0; i < chain->size(); ++i) if ((*chain)[i].id.value == editor.slot) place.position = i + 1;
+        return place;
+    }
+    // Such as "Glue", slot 2 of "Drums".
+    std::string describe_editor(const EditorRecord& editor) const {
+        const auto place = editor_place(editor);
+        return "\"" + place.device + "\", " + (editor.slot ? "slot " + std::to_string(place.position) : std::string("the instrument")) +
+               " of \"" + place.channel + "\"";
+    }
+    [[noreturn]] void refuse_editors(std::vector<EditorRecord> editors) const {
+        std::string message;
+        for (const auto& editor : editors) {
+            const bool silent = editor.phase == EditorPhase::unresponsive;
+            message += (message.empty() ? "" : ". ") + describe_editor(editor) +
+                       (silent ? " does not respond and may hold changes. Close its window, then try again"
+                               : " has changes that are not applied. Apply them or close its window, then try again");
+        }
+        throw EditorConflict(message, std::move(editors));
+    }
+    void require_synchronized() const {
+        if (auto editors = pending_editors(); !editors.empty()) refuse_editors(std::move(editors));
+    }
 
 private:
     std::unique_ptr<Session> session;

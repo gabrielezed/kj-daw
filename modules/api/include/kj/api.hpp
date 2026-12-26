@@ -115,8 +115,11 @@ void write_item_levels(std::ostream&, const Project&, const AudioRegion&);
 // Every audio item of the project with its track and levels, for headless clients.
 void write_project_item_levels(std::ostream&, const Project&);
 void write_asset_page(std::ostream&, const Snapshot&, AudioAssetId after, std::size_t limit);
+bool contains_text(std::string_view text, std::string_view part); // Ignores ASCII case.
 // Writes the live-transaction receipt shape (revision, changed and created IDs) for CLI apply and preview --report.
 void write_edit_receipt(std::ostream&, Revision base, const EditResult&, bool preview = false, const BatchNames* = nullptr);
+// ADR-098: the same edit in few words: the created objects by kind, and only the number of notes.
+void write_short_receipt(std::ostream&, Revision base, const EditResult&, bool preview = false, const BatchNames* = nullptr);
 
 // ADR-079: presets of the user's library, all or those of one device type.
 // `otherBuild` marks a preset that another build of the loaded device saved.

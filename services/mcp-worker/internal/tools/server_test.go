@@ -177,6 +177,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "section", "type": "string", "optional": true},
 					obj{"name": "barsPerSection", "type": "integer", "optional": false, "default": 0},
 					obj{"name": "analyzers", "type": "csv", "optional": false, "default": []any{"loudness", "bands"}},
+					obj{"name": "mixOnly", "type": "flag", "optional": true},
 					obj{"name": "tracks", "type": "ids", "optional": true},
 				}},
 				obj{"name": "analysis.asset", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
@@ -1092,6 +1093,7 @@ func TestTrackTable(t *testing.T) {
 		{nil, `7 48000 full 0 loudness,bands`},
 		{obj{"tick_range": obj{"start": 960, "end": 1920}, "bars_per_section": 4}, `7 48000 ticks 960 1920 4 loudness,bands`},
 		{obj{"section": "Drop A", "analyzers": []any{"loudness"}, "tracks": []any{3, 5}}, `7 48000 section "Drop A" 0 loudness 3,5`},
+		{obj{"mix_only": true}, `7 48000 full 0 loudness,bands mixOnly`},
 	} {
 		args := obj{"session": session, "base": "7"}
 		maps.Copy(args, tc.more)

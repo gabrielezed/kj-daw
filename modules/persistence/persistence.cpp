@@ -222,6 +222,8 @@ Project read_records(std::istream& stream, unsigned format) {
                 track->regions.back().stretch = record.integer<std::uint32_t>();
                 track->regions.back().pitch = record.integer<int>();
             }
+            // Format 29 appends the snap point, after stretch and pitch. Regions without one omit it.
+            if (format >= 29 && record.more()) track->regions.back().snap = record.integer<std::uint64_t>();
         } else if (format >= 8 && kind == "route" && track && !routed) {
             routed = true;
             track->output = {record.integer<std::uint64_t>()};
@@ -477,7 +479,8 @@ void write_project(std::ostream& stream, const Project& project) {
                      << region.gain << ' ' << region.muted << ' ' << region.reversed << ' ' << region.colour << ' ' << region.group << ' ' << region.take_gain << ' ' << region.take << ' '
                      << region.takes.size();
                 for (const auto& take : region.takes) line << ' ' << take.asset.value << ' ' << take.offset << ' ' << take.gain;
-                if (region.stretch != unit_stretch || region.pitch) line << ' ' << region.stretch << ' ' << region.pitch;
+                if (region.stretch != unit_stretch || region.pitch || region.snap) line << ' ' << region.stretch << ' ' << region.pitch;
+                if (region.snap) line << ' ' << region.snap;
                 line << '\n';
             });
         if (track.output.value)

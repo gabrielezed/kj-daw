@@ -58,6 +58,11 @@ public:
             swatch.onClick = [this, i] { apply_colour(colours[i]); };
             addAndMakeVisible(swatch);
         }
+        snap.setInputRestrictions(8, "0123456789.");
+        snap.onReturnKey = snap.onFocusLost = [this] { apply_snap(); };
+        snap.setTitle("Snap point in milliseconds after the start");
+        snap.setTooltip("The accent of this item, which lands on the grid when you move or copy it. 0 uses the start. You can also drag its mark on the waveform");
+        addAndMakeVisible(snap);
         for (auto* field : {&fade_in, &fade_out}) {
             field->setInputRestrictions(8, "0123456789.");
             field->onReturnKey = [this] { apply_fades(); };
@@ -95,8 +100,12 @@ public:
             if (!listener.heard()) tempo.propose(answer.tempo.candidates, answer.tempo.pulse);
         };
         for (auto* component : std::initializer_list<juce::Component*>{&tempo, &advice}) addAndMakeVisible(component);
-        wave.on_move = wave.on_commit = [this](const ParameterDescriptor& mark, double place) {
-            if (!source) return;
+        wave.on_commit = [this](const ParameterDescriptor& mark, double place) {
+            if (&mark == &snap_mark) snap_at(place);
+            else if (wave.on_move) wave.on_move(mark, place);
+        };
+        wave.on_move = [this](const ParameterDescriptor& mark, double place) {
+            if (!source || &mark == &snap_mark) return;
             const auto frame = place * static_cast<double>(source->metadata().frames);
             &mark == &first_mark ? tempo.move_first(frame) : tempo.move_last(frame);
         };
@@ -118,7 +127,7 @@ public:
         if (closed) return;
         closed = true;
         stopTimer();
-        for (auto* field : {&fade_in, &fade_out}) field->onFocusLost = nullptr;
+        for (auto* field : {&fade_in, &fade_out, &snap}) field->onFocusLost = nullptr;
         listener.stop();
         advice.close();
         if (sound.level) sound.level(nullptr);
@@ -129,13 +138,15 @@ public:
 
     void paint(juce::Graphics& g) override {
         g.fillAll(theme.colors.panel);
-        text(g, title, {12, 8, getWidth() - 24, 20}, theme.colors.ink, 14, true);
+        text(g, title, {12, 8, getWidth() - 396, 20}, theme.colors.ink, 14, true);
         text(g, "Colour", {12, 238, 60, 22}, theme.colors.muted, 12);
         text(g, "Fade in", {326, 238, 50, 22}, theme.colors.muted, 12);
         text(g, "ms", {438, 238, 24, 22}, theme.colors.muted, 12);
         text(g, "Fade out", {470, 238, 56, 22}, theme.colors.muted, 12);
         text(g, "ms", {588, 238, 24, 22}, theme.colors.muted, 12);
-        text(g, detail, {624, 238, getWidth() - 636, 22}, theme.colors.muted, 11, false, juce::Justification::centredRight);
+        text(g, "Snap point", {624, 238, 68, 22}, theme.colors.muted, 12);
+        text(g, "ms", {756, 238, 24, 22}, theme.colors.muted, 12);
+        text(g, detail, {getWidth() - 372, 8, 360, 20}, theme.colors.muted, 11, false, juce::Justification::centredRight);
     }
     void paintOverChildren(juce::Graphics& g) override {
         const auto caption = [&](const juce::Component& control, const juce::String& name) {
@@ -174,6 +185,7 @@ public:
             swatches[i].setBounds(72 + static_cast<int>(i) * 26, 238, 22, 22);
         fade_in.setBounds(376, 238, 58, 22);
         fade_out.setBounds(526, 238, 58, 22);
+        snap.setBounds(694, 238, 58, 22);
     }
 
     // The controls follow the stored item, for example after undo.
@@ -190,6 +202,7 @@ public:
         reverse.setToggleState(item->reversed, juce::dontSendNotification);
         fade_in.setText(juce::String(milliseconds(item->fade_in), 1), false);
         fade_out.setText(juce::String(milliseconds(item->fade_out), 1), false);
+        snap.setText(juce::String(milliseconds(played_frames(item->snap, item->stretch)), 1), false);
         for (std::size_t i = 0; i < colours.size(); ++i)
             swatches[i].setToggleState(colours[i] == item->colour, juce::dontSendNotification);
         source = asset ? asset->content : nullptr;
@@ -228,7 +241,7 @@ public:
     juce::Slider& length() { return static_cast<juce::Slider&>(*length_knob.component); }
     LedToggle mute{theme}, reverse{theme}, tape{theme};
     juce::TextButton fit{"FIT TO BARS"};
-    juce::TextEditor fade_in, fade_out;
+    juce::TextEditor fade_in, fade_out, snap;
 
 private:
     static constexpr ParameterDescriptor gain_descriptor{"gain", "Item gain", "dB", ParameterKind::continuous, -60, max_gain / 100.0, 0.1, 0.0,
@@ -240,6 +253,7 @@ private:
         {}, {}, true, ParameterScale::logarithmic};
     static constexpr ParameterDescriptor first_mark{"first-beat", "First beat", "", ParameterKind::continuous, 0, 1, 0, 0};
     static constexpr ParameterDescriptor last_mark{"last-beat", "Beats marked", "", ParameterKind::continuous, 0, 1, 0, 0};
+    static constexpr ParameterDescriptor snap_mark{"snap-point", "Snap point", "", ParameterKind::continuous, 0, 1, 0, 0};
     ControlPanels panels{theme};
     DeviceControl gain_knob, pitch_knob, length_knob;
     unsigned rate{48000};
@@ -271,7 +285,31 @@ private:
         } else {
             wave.show_beats(0, 0, 4);
         }
+        if (const auto* item = find_region(*state.view.project, region)) {
+            const auto frame = item->reversed ? item->offset + item->frames - item->snap : item->offset + item->snap;
+            marks.push_back({&snap_mark, static_cast<double>(frame) / total});
+        }
         wave.show(source, std::move(marks));
+    }
+    // A place on the recording as the snap point. Before the item it means the start, and after it the last frame.
+    void snap_at(double place) {
+        const auto* item = find_region(*state.view.project, region);
+        if (!item || !source) return;
+        const auto frame = std::llround(place * static_cast<double>(source->metadata().frames));
+        const auto inside = item->reversed ? static_cast<std::int64_t>(item->offset + item->frames) - frame : frame - static_cast<std::int64_t>(item->offset);
+        set_snap(static_cast<std::uint64_t>(std::clamp<std::int64_t>(inside, 0, static_cast<std::int64_t>(item->frames) - 1)));
+    }
+    void apply_snap() {
+        const auto* item = find_region(*state.view.project, region);
+        // The field rounds to a tenth of a millisecond. Leaving it alone keeps the exact frame.
+        if (!item || snap.getText() == juce::String(milliseconds(played_frames(item->snap, item->stretch)), 1)) return;
+        set_snap(std::min(source_frames(frames(snap), item->stretch), item->frames - 1));
+    }
+    void set_snap(std::uint64_t frames_before) {
+        const auto* item = find_region(*state.view.project, region);
+        if (!item) return;
+        if (item->snap == frames_before) return load();
+        commit(SetRegionSnap{region, frames_before});
     }
     void show_clashes() {
         std::vector<std::pair<double, double>> places;

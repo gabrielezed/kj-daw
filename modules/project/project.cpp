@@ -171,6 +171,28 @@ Tick region_end(const Project& project, const AudioRegion& region) {
     return tick;
 }
 
+Tick region_anchor(const Project& project, const AudioRegion& region) {
+    const auto* asset = find_asset(project, region.asset);
+    if (!region.snap || !asset || asset->metadata.rate == 0) return region.start;
+    const TempoIndex clock(project.tempos, asset->metadata.rate);
+    const auto frame = clock.frame(region.start).value + played_frames(region.snap, region.stretch);
+    const auto tick = clock.tick({frame});
+    if (tick.value >= max_tick) return tick;
+    return clock.frame({tick.value + 1}).value - frame < frame - clock.frame(tick).value ? Tick{tick.value + 1} : tick;
+}
+
+Tick start_for_anchor(const Project& project, const AudioRegion& region, Tick at) {
+    const auto* asset = find_asset(project, region.asset);
+    if (!region.snap || !asset || asset->metadata.rate == 0) return at;
+    const TempoIndex clock(project.tempos, asset->metadata.rate);
+    const auto target = clock.frame(at).value, before = played_frames(region.snap, region.stretch);
+    if (before > target) throw Error(ErrorCode::invalid, "With its snap point there, the audio item would begin before the project");
+    const auto frame = target - before;
+    const auto tick = clock.tick({frame});
+    // A tie goes to the later tick, because region_anchor gives it to the earlier one. The two then agree.
+    return clock.frame({tick.value + 1}).value - frame <= frame - clock.frame(tick).value ? Tick{tick.value + 1} : tick;
+}
+
 std::uint32_t tape_stretch(int cents) {
     return static_cast<std::uint32_t>(std::lround(unit_stretch * std::pow(2.0, -cents / 1200.0)));
 }
@@ -477,6 +499,7 @@ void validate(const Project& project) {
                     region.frames <= asset->metadata.frames - region.offset, "Audio region exceeds its asset");
             require(region.stretch >= min_stretch && region.stretch <= max_stretch && region.pitch >= -max_region_pitch &&
                     region.pitch <= max_region_pitch, "Invalid audio region stretch or pitch");
+            require(region.snap < region.frames, "The snap point is outside the audio region");
             const auto played = played_frames(region);
             if (played > max_audio_asset_samples / asset->metadata.channels)
                 throw Error(ErrorCode::limit, "Stretched audio exceeds the asset size limit");

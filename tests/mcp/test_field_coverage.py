@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 28
+RECORDS = """KJ-PROJECT 29
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40 92308 5 4
@@ -23,7 +23,7 @@ parameter level f:-3.5
 audio-binding sample 1
 role microphone
 lane 9
-region 5 1 0 2 30 10 20 -300 1 0 3368601 7 1450 1 2 1 0 0 1 1 -125 1500000 -300
+region 5 1 0 2 30 10 20 -300 1 0 3368601 7 1450 1 2 1 0 0 1 1 -125 1500000 -300 7
 route 8
 send 15 8 -600 1 0
 insert 6 "kj.drive" 600 1 0
@@ -69,7 +69,7 @@ def reads():
              "sends": [{"id": "15", "destination": "8", "gain": -600, "pre": True, "enabled": False}],
              "regions": [{"id": "5", "asset": "1", "start": 0, "offsetFrames": "2", "frames": "30", "fadeIn": 10,
                           "fadeOut": 20, "gain": -300, "muted": True, "reversed": False, "colour": 3368601,
-                          "group": 7, "takeGain": 1450, "take": 1, "stretch": 1500000, "pitch": -300,
+                          "group": 7, "takeGain": 1450, "take": 1, "stretch": 1500000, "pitch": -300, "snapFrames": "7", "snap": 1,
                           "takes": [{"asset": "1", "offsetFrames": "0", "gain": 0},
                                     {"asset": "1", "offsetFrames": "1", "gain": -125}]}],
              "inserts": [{"id": "6", "type": "kj.drive", "value": 600, "bypass": True, "kind": "kernel"}]},

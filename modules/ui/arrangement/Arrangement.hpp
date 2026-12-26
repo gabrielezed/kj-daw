@@ -4,6 +4,9 @@
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
 #include "ItemProperties.hpp"
+#include "RepeatPanel.hpp"
+
+#include <kj/item_instrument.hpp>
 #include <kj/playback.hpp>
 #include <map>
 #include <numbers>
@@ -607,7 +610,8 @@ public:
                         next.items.push_back({region.id, index, region.start, region.offset, region.frames,
                                               asset ? asset->metadata.frames : region.offset + region.frames,
                                               asset ? asset->metadata.rate : 48000u, region.fade_in, region.fade_out,
-                                              region.reversed, region.stretch});
+                                              region.reversed, region.stretch,
+                                              region.snap ? std::optional(region_anchor(*state.view.project, region)) : std::nullopt});
                     }
             if (!next.items.empty()) region_drag = std::move(next);
             return;
@@ -691,7 +695,7 @@ public:
             const auto dx = static_cast<std::int64_t>(std::llround((e.x - d.x) / timeline.pixels_per_tick()));
             const auto& lead = d.items.front();
             const auto origin = d.mode == RegionMode::right ? region_end_tick(lead.start, lead.played(), lead.rate).value
-                                                             : lead.start.value;
+                                                             : d.mode == RegionMode::move && lead.anchor ? lead.anchor->value : lead.start.value;
             d.delta = (snap > 0 || snap_bars) && !e.mods.isAltDown() ? snapped(origin + dx) - origin : dx;
             const auto size = static_cast<int>(state.view.project->tracks.size());
             d.lanes = d.mode == RegionMode::move ? lane_at(e.y) - d.lane : 0;
@@ -789,9 +793,11 @@ public:
                 std::vector<Command> commands;
                 for (const auto& item : d.items) {
                     const auto edit = region_edit(item, d.mode, d.delta);
-                    if (d.mode == RegionMode::move)
-                        commands.emplace_back(MoveAudioRegion{item.id, state.view.project->tracks.at(
-                            static_cast<std::size_t>(item.lane + d.lanes)).id, edit.start});
+                    if (d.mode == RegionMode::move) {
+                        const auto track = state.view.project->tracks.at(static_cast<std::size_t>(item.lane + d.lanes)).id;
+                        if (item.anchor) commands.emplace_back(AlignAudioRegion{item.id, track, {item.anchor->value + d.delta}});
+                        else commands.emplace_back(MoveAudioRegion{item.id, track, edit.start});
+                    }
                     else commands.emplace_back(TrimAudioRegion{item.id, edit.start, edit.offset, edit.frames});
                 }
                 state.commit(commands, d.base);
@@ -1095,6 +1101,23 @@ private:
         for (const auto x : {x_at(fade_in), x_at(frames - fade_out)})
             g.fillRect(juce::Rectangle<float>{x - 3, box.getY() + 1, 6, 6});
     }
+    // ADR-096: the point of the item that lands on the grid.
+    void paint_snap_point(juce::Graphics& g, const Palette& p, const AudioRegion& region, Tick start, std::uint64_t offset,
+                          std::uint64_t frames, unsigned rate, juce::Rectangle<float> box, float opacity) const {
+        if (!region.snap) return;
+        // An edge drag moves the start, and the accent stays where it sounds.
+        const auto cut = region.reversed ? static_cast<std::int64_t>(region.offset + region.frames) - static_cast<std::int64_t>(offset + frames)
+                                         : static_cast<std::int64_t>(offset) - static_cast<std::int64_t>(region.offset);
+        const auto left = static_cast<std::int64_t>(region.snap) - cut;
+        if (left < 0 || left >= static_cast<std::int64_t>(frames)) return;
+        const auto& c = clock(rate);
+        const auto x = timeline.x(c.tick({c.frame(start).value + played_frames(static_cast<std::uint64_t>(left), region.stretch)}).value);
+        g.setColour(p.focus.withAlpha(opacity));
+        g.fillRect(juce::Rectangle<float>{x - 0.75f, box.getY(), 1.5f, box.getHeight()});
+        juce::Path flag;
+        flag.addTriangle(x, box.getBottom() - 8, x + 7, box.getBottom(), x - 7, box.getBottom());
+        g.fillPath(flag);
+    }
     enum class RegionMode { move, left, right, fade_in, fade_out };
     struct RegionItem {
         AudioRegionId id;
@@ -1105,6 +1128,7 @@ private:
         std::uint64_t fade_in{}, fade_out{};
         bool reversed{};
         std::uint32_t stretch{unit_stretch};
+        std::optional<Tick> anchor{}; // Where the snap point sounds, when the item has one (ADR-096).
         std::uint64_t played() const { return played_frames(frames, stretch); }
         // Source frames that an edge drag can reveal before the timeline start and after the timeline end.
         std::uint64_t room_before() const { return reversed ? asset_frames - offset - frames : offset; }
@@ -1228,6 +1252,14 @@ private:
         if (static_cast<float>(x) - left < 7) return RegionMode::left;
         if (right - static_cast<float>(x) < 7) return RegionMode::right;
         return RegionMode::move;
+    }
+    // The source frames that play before a tick inside the item.
+    std::optional<std::uint64_t> played_offset(const AudioRegion& item, Tick tick) const {
+        const auto* asset = find_asset(*state.view.project, item.asset);
+        if (!asset || tick < item.start) return {};
+        const auto& c = clock(asset->metadata.rate);
+        const auto frames = source_frames(c.frame(tick).value - c.frame(item.start).value, item.stretch);
+        return frames < item.frames ? std::optional(frames) : std::nullopt;
     }
     static double wheel_zoom(const juce::MouseWheelDetails& wheel) {
         // One notch is about 0.2 on Windows: a 1.5x step. Bound smooth-scroll bursts.
@@ -1477,6 +1509,7 @@ private:
         g.setColour((active ? p.accent : tint).withAlpha(active ? opacity : opacity * 0.75f));
         g.drawRect(box, active ? 2.0f : 0.8f);
         paint_fades(g, p, region, start, played, meta.rate, box, opacity);
+        paint_snap_point(g, p, region, start, offset, frames, meta.rate, box, opacity);
         if (!asset->content) return;
         const auto top = y + (header ? 17.0f : 2.0f);
         const auto height = h - (header ? 19.0f : 4.0f);
@@ -1641,6 +1674,66 @@ public:
         item_panel = panel.get();
         auto& box = juce::CallOutBox::launchAsynchronously(std::move(panel), {anchor.x, anchor.y, 1, 1}, this);
         box.setTitle("Item Properties");
+    }
+    // Where a copy after the item goes: at its end, or with its snap point on the grid (ADR-096).
+    Tick copy_place(const AudioRegion& item) const {
+        const auto end = region_end(*state.view.project, item).value;
+        if (!item.snap) return {end};
+        return {snapped(end + region_anchor(*state.view.project, item).value - item.start.value)};
+    }
+    void repeat_item(AudioRegionId region, juce::Point<int> anchor) {
+        const auto* item = find_region(*state.view.project, region);
+        if (!item) return;
+        const auto bar = state.meter().position(item->start).meter.bar_ticks();
+        auto panel = std::make_unique<RepeatPanel>(theme, bar, snap_bars ? bar : snap);
+        const auto guard = juce::Component::SafePointer<Arrangement>(this);
+        panel->apply = [guard, region](const RepeatPanel::Repeat& repeat) {
+            if (!guard) return true;
+            try {
+                guard->state.commit({RepeatAudioRegion{region, repeat.count, repeat.step, repeat.pitch, repeat.gain}});
+                return true;
+            } catch (const std::exception& e) {
+                if (guard->report) guard->report(error_text(e));
+                return false;
+            }
+        };
+        juce::CallOutBox::launchAsynchronously(std::move(panel), {anchor.x, anchor.y, 1, 1}, this).setTitle("Repeat Item");
+    }
+    // The part of the item inside the time selection, in source frames (ADR-097).
+    std::optional<FrameRange> selected_part(const AudioRegion& item) const {
+        const auto* asset = find_asset(*state.view.project, item.asset);
+        if (!asset || !time_selection) return {};
+        const auto& c = clock(asset->metadata.rate);
+        const auto origin = c.frame(item.start).value;
+        const auto inside = [&](Tick tick) {
+            const auto at = c.frame(tick).value;
+            return at <= origin ? std::uint64_t{} : std::min(source_frames(at - origin, item.stretch), item.frames);
+        };
+        const auto first = inside(time_selection->first), last = inside(time_selection->second);
+        if (first >= last || last - first == item.frames) return {};
+        if (item.reversed) return FrameRange{item.offset + item.frames - last, item.offset + item.frames - first};
+        return FrameRange{item.offset + first, item.offset + last};
+    }
+    std::vector<const InstrumentProvider*> item_instruments() const {
+        auto result = state.devices.instruments();
+        std::erase_if(result, [](const InstrumentProvider* provider) { return !provider->from_audio; });
+        return result;
+    }
+    // A new track whose instrument plays the item or the selected part of it. Says what the instrument could not take over.
+    void instrument_from_item(const AudioRegion& item, std::size_t choice, bool slices) {
+        const auto makers = item_instruments();
+        if (choice >= makers.size()) return;
+        const auto part = selected_part(item);
+        const ItemInstrumentRequest request{item.id, std::string(makers[choice]->id), part ? part->start : 0, part ? part->end - part->start : 0, slices};
+        const auto plan = plan_item_instrument(*state.view.project, state.devices, request);
+        const auto ids = state.commit({AddInstrumentFromItem{request.region, request.type, request.offset, request.frames, request.slices}});
+        state.selection.choose(TrackId{ids.front()}, {}, false);
+        state.publish();
+        auto message = juce::String(std::string(makers[choice]->name)) + " made. ";
+        message += plan.instrument.root ? "It sounds as the item on key " + note_name(*plan.instrument.root) + "."
+                                        : juce::String("No stable pitch, so no key is the original one.");
+        for (const auto& left : plan.instrument.left_out) message += " " + juce::String::fromUTF8(left.why.c_str()) + ".";
+        if (report) report(message);
     }
     ItemSound item_sound; // Set by the workspace. Outlives the panel.
     juce::Component::SafePointer<ItemProperties> item_panel;
@@ -1812,6 +1905,23 @@ private:
         m.addItem(1, "Split at Playhead    S", static_cast<bool>(split));
         m.addItem(9, "Heal Splits on Track");
         m.addItem(2, "Duplicate Region");
+        m.addItem(19, "Repeat...");
+        juce::PopupMenu accent;
+        accent.addItem(20, "Set at Playhead", played_offset(*item, playhead).has_value());
+        accent.addItem(21, "Clear", item->snap != 0);
+        m.addSubMenu("Snap Point", accent);
+        // Any instrument that can play part of a recording. The menu knows only what it declares (ADR-097).
+        const auto part = selected_part(*item);
+        const auto makers = item_instruments();
+        juce::PopupMenu instruments;
+        for (std::size_t i = 0; i < makers.size(); ++i) {
+            const juce::String name(std::string(makers[i]->name));
+            instruments.addItem(300 + 2 * static_cast<int>(i), name);
+            if (makers[i]->from_audio->slices) instruments.addItem(301 + 2 * static_cast<int>(i), name + ", One Key per Hit");
+        }
+        const auto* recording = find_asset(*state.view.project, item->asset);
+        m.addSubMenu(part ? "New Instrument from Selection" : "New Instrument from Item", instruments,
+                     !makers.empty() && recording && recording->content);
         m.addItem(7, "Mute Item", true, item->muted);
         m.addItem(8, "Reverse Item", true, item->reversed);
         juce::PopupMenu takes;
@@ -1853,20 +1963,9 @@ private:
                 if (!found) return;
                 if (result == 1 && guard->split) guard->split();
                 else if (result == 2) {
-                    const auto* asset = find_asset(*w.view.project, found->asset);
-                    if (!asset) return;
-                    const auto end = guard->region_end_tick(found->start, played_frames(*found), asset->metadata.rate);
-                    // The copy keeps the item's fades and properties.
-                    const auto copy = *found;
-                    const auto ids = w.commit({AddAudioRegion{owner->id, copy.asset, end, copy.offset, copy.frames}});
-                    const AudioRegionId made{ids.front()};
-                    w.commit({SetRegionTimePitch{made, copy.stretch, copy.pitch}, SetRegionFades{made, copy.fade_in, copy.fade_out},
-                              SetRegionProperties{made, copy.gain, copy.muted, copy.reversed, copy.colour},
-                              SetTakeGain{made, copy.take_gain}});
-                    for (const auto& take : copy.takes)
-                        w.amend(std::array<Command, 2>{AddTake{made, take.asset, take.offset, true}, SetTakeGain{made, take.gain}});
-                    if (!copy.takes.empty()) w.amend(std::array<Command, 1>{SelectTake{made, 0}});
-                    w.selection.choose_region(owner->id, made, false);
+                    // One operation copies the fades, the takes and every other property.
+                    const auto ids = w.commit({DuplicateAudioRegion{region, owner->id, guard->copy_place(*found)}});
+                    w.selection.choose_region(owner->id, AudioRegionId{ids.front()}, false);
                     w.publish();
                 } else if (result == 3) w.commit({RemoveAudioRegion{region}});
                 else if (result == 4) guard->crossfade(*owner, *found);
@@ -1875,6 +1974,10 @@ private:
                 else if (result == 7) w.commit({SetRegionProperties{region, found->gain, !found->muted, found->reversed, found->colour}});
                 else if (result == 8) w.commit({SetRegionProperties{region, found->gain, found->muted, !found->reversed, found->colour}});
                 else if (result == 18 && guard->render_audio) guard->render_audio(owner->id, true);
+                else if (result == 19) guard->repeat_item(region, anchor);
+                else if (result == 20) {
+                    if (const auto snap = guard->played_offset(*found, guard->playhead)) w.commit({SetRegionSnap{region, *snap}});
+                } else if (result == 21) w.commit({SetRegionSnap{region, 0}});
                 else if (result == 9) guard->heal_splits(*owner);
                 else if (result == 10 || result == 11) guard->group_selection(result == 10);
                 else if (result == 12 || result == 13) guard->normalize_selection(result == 13);
@@ -1882,6 +1985,7 @@ private:
                 else if (result == 15) w.commit({RemoveTake{region, found->take, false}});
                 else if (result == 16) w.commit({RemoveTake{region, 0, true}});
                 else if (result == 17) guard->implode_takes();
+                else if (result >= 300) guard->instrument_from_item(*found, static_cast<std::size_t>(result - 300) / 2, result % 2 != 0);
                 else if (result >= 200 && result < 200 + static_cast<int>(max_audio_takes))
                     w.commit({SelectTake{region, static_cast<std::uint32_t>(result - 200)}});
                 else if (result >= 100 && result < 100 + static_cast<int>(ItemProperties::colours.size()))

@@ -1191,6 +1191,10 @@ private:
                     left.erase("offset");
                 }
             }
+            // The edits below move a snap point with its sound, so it is put in place last.
+            const bool snap_changed = use({"snap"});
+            if (const auto* cur = find_region(*scratch_.snapshot().project, *id); cur && cur->snap)
+                step(key, "audio-regions.set-snap", {number("region", *id), number("snap", "0")});
             const bool track_changed = use({"track"});
             const bool trim_changed = use({"offset", "frames"});
             const bool start_changed = use({"start"});
@@ -1227,6 +1231,9 @@ private:
                       flag("reversed", value("reversed")), number("colour", value("colour"))});
             if (use({"group"}))
                 step(key, "audio-regions.set-group", {number("region", *id), number("group", value("group"))});
+            if (const auto* cur = find_region(*scratch_.snapshot().project, *id);
+                cur && (snap_changed || value("snap") != "0") && std::to_string(cur->snap) != value("snap"))
+                step(key, "audio-regions.set-snap", {number("region", *id), number("snap", value("snap"))});
         } else if (kind == "pattern") {
             if (use({"name"})) step(key, "patterns.rename", {number("pattern", *id), text("name", value("name"))});
             if (use({"length"})) step(key, "patterns.resize", {number("pattern", *id), number("length", value("length"))});

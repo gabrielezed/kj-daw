@@ -52,6 +52,26 @@ struct SetRegionTimePitch { AudioRegionId region; std::uint32_t stretch; int pit
 // Both at once, as on tape: a lower pitch lasts longer.
 struct SetRegionSpeed { AudioRegionId region; int pitch; };
 struct SetRegionGroup { AudioRegionId region; std::uint32_t group; };
+// The source frames that play before the item's accent, 0 for none (ADR-096).
+struct SetRegionSnap { AudioRegionId region; std::uint64_t snap; };
+// An item with everything about it in one step. `at` is where its snap point lands, or its start without one.
+struct PlaceAudioRegion {
+    TrackId track; AudioAssetId asset; Tick at; std::uint64_t offset, frames;
+    std::uint64_t snap{};
+    std::uint32_t stretch{unit_stretch};
+    int pitch{};
+    std::uint64_t fade_in{}, fade_out{};
+    int gain{};
+    bool reversed{};
+};
+// Moves an item, or a copy with every property except the item group, so that its snap point lands on `at`.
+struct AlignAudioRegion { AudioRegionId region; TrackId track; Tick at; };
+struct DuplicateAudioRegion { AudioRegionId region; TrackId track; Tick at; };
+// `count` copies after the item, `step` apart. Each adds `pitch` and `gain` to the one before it.
+struct RepeatAudioRegion { AudioRegionId region; std::uint32_t count; Tick step; int pitch{}, gain{}; };
+// ADR-097: a track right after the item's, with an instrument that plays the item, or part of it, from the same recording.
+// Offset and frames are source frames; no frames means the whole item.
+struct AddInstrumentFromItem { AudioRegionId region; std::string type; std::uint64_t offset{}, frames{}; bool slices{}; };
 struct SetTakeGain { AudioRegionId region; int gain; };
 // Adds an alternate take after the existing ones; it becomes active when `select` is set.
 struct AddTake { AudioRegionId region; AudioAssetId asset; std::uint64_t offset; bool select; };
@@ -241,6 +261,8 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, AddAutomationPoints,
                              ReplaceAutomationRange, RemoveAutomationRange, RepeatAutomationRange, SetSourceControl, ReplaceSourceControlRange, SetRegionFades, SetRegionProperties, SetRegionTimePitch, SetRegionSpeed,
                              SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions,
+                             SetRegionSnap, PlaceAudioRegion, AlignAudioRegion, DuplicateAudioRegion, RepeatAudioRegion,
+                             AddInstrumentFromItem,
                              InvokeDeviceOperation, InvokeInsertOperation, ApplyDevicePreset, ApplyInsertPreset,
                              AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker,
                              SetTrackRole, AddRelation, SetRelationState, SetRelationNote, MeasureRelation, RemoveRelation>;

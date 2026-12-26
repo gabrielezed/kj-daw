@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
@@ -226,7 +227,7 @@ func (c *catalog) discoveryOptions() obj {
 		"offset":    obj{"type": "integer", "minimum": 0, "description": "with device: first parameter, from nextOffset"},
 		"limit":     obj{"type": "integer", "minimum": 1, "maximum": devicePage, "description": "with device: parameters per page"},
 		"detail": obj{"type": "string", "enum": detailLevels, "default": "summary",
-			"description": "full adds descriptions, conditions and constraints to a device, and complete device catalogs to a listing, which can be very large with plug-ins loaded"},
+			"description": "short sends a list of choices that several parameters share once, in choiceLists, and each names it in choicesFrom. full adds descriptions, conditions and constraints to a device, and complete device catalogs to a listing, which can be very large with plug-ins loaded"},
 	}
 	for name := range c.profiles {
 		if name != "" {
@@ -240,7 +241,7 @@ func (c *catalog) discoveryOptions() obj {
 // another profile. Everything longer is read one operation or device at a time, or asked for with detail full.
 func (c *catalog) discover(ctx context.Context, a obj) (obj, live.Error) {
 	const tool = "kj_discover_operations"
-	if detail := a["detail"]; detail != nil && detail != "summary" && detail != "full" {
+	if detail := a["detail"]; detail != nil && !slices.Contains(detailLevels, fmt.Sprint(detail)) {
 		return nil, argError("arguments", nil, tool, "detail", formatReceived(detail),
 			"one of: "+strings.Join(detailLevels, ", "), `invalid value for field "detail"`)
 	}

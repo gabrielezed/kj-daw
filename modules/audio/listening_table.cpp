@@ -84,6 +84,7 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
     for (const auto id : request.tracks)
         if (std::ranges::find(project.tracks, id, &Track::id) == project.tracks.end())
             throw Error(ErrorCode::missing, "Unknown track");
+    if (request.mix_only && !request.tracks.empty()) throw Error(ErrorCode::invalid, "Measure the mix alone or chosen tracks, not both");
     const auto render = prepare_production_render(project, config, devices, false, stop);
     const auto channels = render.plan.tracks.size();
     const auto frames = render.end - render.start;
@@ -114,11 +115,11 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
     for (const auto& track : project.tracks) {
         const auto channel = static_cast<std::size_t>(std::ranges::find(render.plan.tracks, track.id) - render.plan.tracks.begin());
         const bool chosen = std::ranges::find(request.tracks, track.id) != request.tracks.end();
-        if (request.tracks.empty() ? channel == channels : !chosen) continue;
+        if (request.mix_only || (request.tracks.empty() ? channel == channels : !chosen)) continue;
         add("track", track.id.value, track.name, channel, channel < channels ? render.mix.routes[channel].chain_latency : 0,
             channel < channels);
     }
-    if (request.tracks.empty())
+    if (request.tracks.empty() && !request.mix_only)
         for (std::size_t i = 0; i < render.mix.groups.size(); ++i) {
             const auto& group = render.mix.groups[i];
             add("group", group.id.value, project.groups[i].name, channels + i, group.input_latency + group.chain_latency);
@@ -170,15 +171,9 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
         }
     }};
     std::uint64_t emitted = render.start + render.mix.latency;
-    std::array<float, playback_block> left{}, right{};
-    process_production_render(render, playback_block, stop, [&](std::span<const std::int16_t> block) {
-        const auto count = block.size() / 2;
-        for (std::size_t i = 0; i < count; ++i) {
-            left[i] = static_cast<float>(block[2 * i]) / 32767.0f;
-            right[i] = static_cast<float>(block[2 * i + 1]) / 32767.0f;
-        }
-        measure(signals.front(), emitted, std::span(left).first(count), std::span(right).first(count));
-        emitted += count;
+    process_production_mix(render, playback_block, stop, [&](std::span<const float> left, std::span<const float> right) {
+        measure(signals.front(), emitted, left, right);
+        emitted += left.size();
         if (signals.front().pcm.size() >= batch) analyze();
     }, observer);
     analyze();
@@ -195,7 +190,11 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
         if (level && total) values[2] = *level - *total;
         for (const auto& heard : measures) {
             const auto column = std::ranges::find(table.columns, heard.name, &ListeningTable::Column::name);
-            if (column != table.columns.end()) values[static_cast<std::size_t>(column - table.columns.begin())] = heard.value;
+            if (column == table.columns.end()) continue;
+            auto value = heard.value;
+            // The analyzers hear 16 bits. A peak above full scale only survives in the meter, as in an export.
+            if (value && values[0] && heard.name == "loudness.truePeakDbtp") value = std::max(*value, *values[0]);
+            values[static_cast<std::size_t>(column - table.columns.begin())] = value;
         }
         return values;
     };

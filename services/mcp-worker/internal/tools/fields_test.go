@@ -332,3 +332,31 @@ func TestUnknownFieldNamesItsCounterpart(t *testing.T) {
 		t.Fatalf("unhelpful message: %s", message)
 	}
 }
+
+// ADR-096: optional fields come last. A record leaves out the ones after the last value and fills a gap before it.
+func TestOptionalOperationFields(t *testing.T) {
+	optional := func(name string, value int) obj {
+		return obj{"name": name, "type": "integer", "required": false, "default": number(value)}
+	}
+	fields := []any{obj{"name": "track", "type": "trackId", "required": true}, optional("snap", 0), optional("stretch", 1000000), optional("pitch", 0)}
+	for _, tc := range []struct {
+		values obj
+		want   string
+	}{
+		{obj{"track": "1"}, "1"},
+		{obj{"track": "1", "snap": number(5)}, "1 5"},
+		{obj{"track": "1", "pitch": number(-3)}, "1 0 1000000 -3"},
+		{obj{"track": "1", "snap": nil, "stretch": number(7)}, "1 0 7"},
+	} {
+		got, e := ordered("audio-regions.place", nil, fields, tc.values)
+		if e != nil || strings.Join(got, " ") != tc.want {
+			t.Fatalf("%v gave %v %v", tc.values, got, e)
+		}
+	}
+	if _, e := ordered("audio-regions.place", nil, fields, obj{"snap": number(5)}); e == nil {
+		t.Fatal("accepted a record without its required field")
+	}
+	if _, e := ordered("audio-regions.place", nil, fields, obj{"track": "1", "tilt": number(5)}); e == nil || dict(e["details"])["field"] != "tilt" {
+		t.Fatalf("accepted an unknown field: %v", e)
+	}
+}

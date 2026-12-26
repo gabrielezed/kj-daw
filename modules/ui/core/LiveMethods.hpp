@@ -63,8 +63,8 @@ inline var tick_value(Tick value) { return static_cast<juce::int64>(value.value)
 enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list, relations_list, connections_list,
-    production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
-    timing_position, device_describe, device_query, device_values, device_match, presets_list, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
+    production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, instruments_list, inserts_list, automation_list,
+    timing_position, device_describe, device_query, device_values, device_match, item_instrument, presets_list, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
     project_save, project_save_as, export_wav, export_tracks, files_status, files_cancel,
     preset_save, preset_rename, preset_remove, preset_export, preset_import,
@@ -134,6 +134,9 @@ inline constexpr struct MethodInfo {
     {"pattern-placements.list", "project.read", "revision offset limit", "pattern_placements"},
     {"clips.list-ordinary", "project.read", "revision trackId offset limit", "ordinary_clips"},
     {"plugins.list", "project.read", "revision offset limit", "plugins"},
+    // ADR-098: short lists for clients that pay for every character they read.
+    {"instruments.list", "project.read", "revision offset limit", "instruments"},
+    {"inserts.list", "project.read", "revision offset limit [channelId] [\"filter\"]", "inserts"},
     {"automation.list", "project.read", "revision offset limit [channelId]", "automation"},
     {"timing.position", "project.read", "revision tick sampleRateHz", "timing"},
     // ADR-060: one loaded device type, with a page of its parameters.
@@ -145,6 +148,8 @@ inline constexpr struct MethodInfo {
     // process, so the first reply can be {"state":"pending"}: ask again.
     {"devices.values", "project.read", "revision channelId slotId offset limit [\"filter\"]", "device_values"},
     {"devices.value-for-text", "project.read", "revision channelId slotId \"parameter\" \"text\"", "device_value_for_text"},
+    // ADR-097: what tracks.add-from-item would make of an audio item. Also requires audio.analyze.
+    {"devices.from-item", "project.read", "revision regionId \"type\" [startFrame endFrame] [slices]", "instrument_from_item"},
     // ADR-079: the user's preset library. devices.apply-preset and inserts.apply-preset use its IDs in a transaction.
     {"presets.list", "project.read", "revision offset limit [\"type\"]", "presets"},
     {"ui.selection.get", "project.read", "", "selection"},
@@ -152,9 +157,10 @@ inline constexpr struct MethodInfo {
     {"project.changes", "project.read", "since offset limit", "changes"},
     // ADR-059: the operations that reach a described project, and one edit that applies them.
     {"project.plan", "project.write", "baseRevision + KJ-PLAN document"},
-    {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
-    {"transaction.commit", "project.write", "baseRevision [\"step\"] + KJ-EDIT batch"},
-    {"project.apply", "project.write", "baseRevision [\"step\"] + KJ-PLAN document"},
+    // ADR-098: `short` answers with the created objects by kind and the number of notes.
+    {"transaction.preview", "project.write", "baseRevision [short] + KJ-EDIT batch"},
+    {"transaction.commit", "project.write", "baseRevision [\"step\"] [short] + KJ-EDIT batch"},
+    {"project.apply", "project.write", "baseRevision [\"step\"] [short] + KJ-PLAN document"},
     {"history.undo", "project.write", "baseRevision"},
     {"history.redo", "project.write", "baseRevision"},
     {"history.discover", "project.read", ""},
@@ -205,7 +211,7 @@ inline constexpr struct MethodInfo {
     {"render.cancel", "audio.render", "jobId"},
     {"render.release", "audio.render", "jobId"},
     {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames|section [startFrame endFrame | \"section\"] [analyzers all|ID,... [bars] [events] [compare renderId|stems trackId,...]]"},
-    {"analysis.tracks", "audio.analyze", "baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] barsPerSection all|ID,... [trackId,...]"},
+    {"analysis.tracks", "audio.analyze", "baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] barsPerSection all|ID,... [mixOnly | trackId,...] [+ KJ-EDIT batch for candidate]"},
     {"analysis.asset", "audio.analyze", "baseRevision assetId full|frames [startFrame endFrame] [summary [phraseOffset]]"},
     {"analysis.fit", "audio.analyze", "baseRevision regionId milliBpm|0 [trackId,...]"},
     {"analysis.list", "audio.analyze", ""},
@@ -310,6 +316,7 @@ inline juce::Array<var> method_fields(Method method) {
         if (parent) return {revision, field(parent, "id"), offset, limit};
         // #98: an optional trailing channel (track, group or 0 for the master) narrows the automation page.
         if (method == automation_list) return {revision, offset, limit, field("channelId", "id", true)};
+        if (method == inserts_list) return {revision, offset, limit, field("channelId", "id", true), field("filter", "string", true)};
         return {revision, offset, limit};
     }
     switch (method) {
@@ -322,6 +329,14 @@ inline juce::Array<var> method_fields(Method method) {
         field("operation", "string"), field("arguments", "string")};
     case device_values: return {revision, field("channelId", "id"), field("slotId", "id"), offset, limit, field("filter", "string", true)};
     case device_match: return {revision, field("channelId", "id"), field("slotId", "id"), field("parameter", "string"), field("text", "string")};
+    case item_instrument: {
+        const auto frame = [](const char* name) {
+            auto result = field(name, "integer", true);
+            result.getDynamicObject()->setProperty("maximum", static_cast<juce::int64>(max_audio_asset_samples));
+            return result;
+        };
+        return {revision, field("regionId", "id"), field("type", "string"), frame("startFrame"), frame("endFrame"), field("slices", "flag", true)};
+    }
     case presets_list: return {revision, offset, limit, field("type", "string", true)};
     case preset_save: return {base, field("channelId", "id"), field("slotId", "id"), field("name", "string")};
     case preset_rename: return {field("preset", "digest"), field("name", "string")};
@@ -333,10 +348,10 @@ inline juce::Array<var> method_fields(Method method) {
     }
     case preset_import: return {field("type", "string"), field("path", "string"), field("name", "string")};
     case plan_document: return {base, field("description", "document")};
-    case apply_document: return {base, field("step", "string", true), field("description", "document")};
-    case preview: return {base, named_batch()};
+    case apply_document: return {base, field("step", "string", true), field("short", "flag", true), field("description", "document")};
+    case preview: return {base, field("short", "flag", true), named_batch()};
     // #77: consecutive commits that repeat one step name form one named undo step.
-    case commit: return {base, field("step", "string", true), named_batch()};
+    case commit: return {base, field("step", "string", true), field("short", "flag", true), named_batch()};
     case undo: case redo: return {base};
     case history_invoke: {
         juce::Array<var> actions, variants;
@@ -426,7 +441,7 @@ inline juce::Array<var> method_fields(Method method) {
         analyzers.getDynamicObject()->setProperty("default", juce::Array<var>{"loudness", "bands"});
         return {base, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
             field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
-            field("barsPerSection", "integer"), analyzers, field("tracks", "ids", true)};
+            field("barsPerSection", "integer"), analyzers, field("mixOnly", "flag", true), field("tracks", "ids", true), named_batch(true)};
     }
     case analysis_asset: {
         // Frames of the asset itself, which can be longer than a render.

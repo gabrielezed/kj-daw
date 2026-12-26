@@ -624,6 +624,57 @@ std::vector<DeviceParameter> count_attacks(const DeviceOperationContext& context
             {"slices", static_cast<std::int32_t>(std::min<std::size_t>(found + 1, most_slices))},
             {"limited", found + 1 > most_slices}};
 }
+
+// ADR-097: plays part of an audio item as the arrangement does, as far as the parameters reach.
+AudioInstrument from_audio(DeviceState state, const AudioSelection& selection) {
+    AudioInstrument result{std::move(state)};
+    const auto& source = selection.audio;
+    const auto total = static_cast<double>(source.samples.size() / source.channels);
+    const auto set = [&](std::string_view id, ParameterValue value) {
+        std::ranges::find(result.state.parameters, id, &DeviceParameter::id)->value = value;
+    };
+    const auto leave = [&](const char* what, std::string why) { result.left_out.push_back({what, std::move(why)}); };
+    set("start", static_cast<double>(selection.offset) * 100 / total);
+    set("end", static_cast<double>(selection.offset + selection.frames) * 100 / total);
+    set("reverse", selection.reversed);
+    set("tune", selection.cents / 100);
+    set("fine", selection.cents % 100);
+    const auto level = selection.silent ? -60.0 : std::clamp(selection.decibels, -60.0, 12.0);
+    set("level", level);
+    if (selection.silent || level != selection.decibels) leave("gain", "Output Level reaches from -60 to +12 dB");
+
+    // A key plays faster when it plays higher. Any other length needs time stretching.
+    const auto tape = std::exp2(-selection.cents / 1200.0);
+    if (std::abs(selection.length / tape - 1) > 1e-5)
+        leave("stretch", "The Sampler changes length only together with pitch, so the sound lasts " +
+                             std::to_string(std::lround(100 * tape / selection.length)) + "% of its length in the item");
+    const auto fade = [&](std::string_view id, std::uint64_t played) {
+        const auto ms = static_cast<double>(played) / selection.length * 1000 / source.rate;
+        set(id, static_cast<std::int32_t>(std::lround(std::min(ms, 1000.0))));
+        return ms > 1000;
+    };
+    const bool longer = fade("fade-in", selection.fade_in) | fade("fade-out", selection.fade_out);
+    if (selection.fade_in || selection.fade_out)
+        leave("fade shape", longer ? "Sampler fades are straight lines of at most one second" : "Sampler fades are straight lines, the item's are curves");
+
+    if (const auto pitch = dsp::detect_pitch(source, selection.offset, selection.offset + selection.frames)) {
+        const auto note = std::lround(69 + 12 * std::log2(pitch->frequency / 440.0) + selection.cents / 100.0);
+        if (note >= 0 && note <= 127) result.root = static_cast<int>(note);
+    }
+    if (selection.slices) {
+        // Each key plays one slice from Root Note on, so the pitch of the sound does not choose the root.
+        result.root.reset();
+        const std::array audio{source};
+        const std::array<DeviceParameter, 2> arguments{DeviceParameter{"sensitivity", 50.0}, DeviceParameter{"threshold", 0.001}};
+        result.state = detect_slices({result.state, audio, arguments});
+    } else if (result.root) {
+        set("root", static_cast<std::int32_t>(*result.root));
+    } else {
+        leave("root note", "The selection has no stable pitch, so Root Note stays at its default");
+    }
+    return result;
+}
+
 constexpr ParameterDescriptor marker{"index", "Boundary", "", ParameterKind::integer, 1, 63, 1, std::int32_t{1}};
 constexpr ParameterDescriptor position{"position", "Region Position", "%", ParameterKind::continuous, 0, 100, .0000001, 50.};
 constexpr std::array marker_args{marker};
@@ -697,7 +748,9 @@ const InstrumentProvider& sampler() {
     static const InstrumentProvider provider{"kj.sampler", "Sampler", schema, parameters, nullptr, validate_bounds,
                                              migrate, audio, prepare, device_max_tail_seconds, {}, {}, {}, {}, {}, {},
                                              {}, operations, false, 2, nullptr, false, true,
-                                             SourceDivisions{"sample", "Slices", most_slices - 1, read_divisions, write_divisions}};
+                                             SourceDivisions{"sample", "Slices", most_slices - 1, read_divisions, write_divisions},
+                                             nullptr, false, false, {}, {}, {}, nullptr, {}, {}, {}, false,
+                                             AudioInstrumentSupport{"sample", true, from_audio}};
     return provider;
 }
 

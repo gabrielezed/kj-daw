@@ -553,6 +553,33 @@ struct SourceDivisions {
 };
 inline constexpr std::size_t device_max_operations = 32;
 
+// ADR-097: part of a recording as an audio item plays it, for an instrument that can play it from keys.
+struct AudioSelection {
+    ResolvedAudioAsset audio; // The whole recording.
+    std::uint64_t offset{}, frames{}; // The source frames to play, exactly.
+    bool reversed{};
+    int cents{};              // Pitch change of the item.
+    double decibels{};        // Gain of the item. `silent` replaces it.
+    bool silent{};
+    double length{1};         // Played length over source length.
+    std::uint64_t fade_in{}, fade_out{}; // Played frames, at the rate of the recording.
+    bool slices{};            // Gives each hit of the selection its own key.
+};
+struct AudioInstrument {
+    DeviceState state;        // The host binds the recording.
+    // The key that plays the selection as it sounds in the arrangement, or nothing without a stable pitch.
+    std::optional<int> root{};
+    // What the item does and the instrument cannot do, in a word and a sentence.
+    struct LeftOut { std::string what, why; };
+    std::vector<LeftOut> left_out{};
+};
+struct AudioInstrumentSupport {
+    std::string_view binding;
+    bool slices{};
+    // Pure and bounded, like a device operation. `initial` is the default state.
+    AudioInstrument (*make)(DeviceState initial, const AudioSelection&);
+};
+
 struct InstrumentProvider {
     std::string_view id, name;
     unsigned schema;
@@ -611,6 +638,8 @@ struct InstrumentProvider {
     std::optional<DevicePresetFiles> preset_files{};
     // ADR-089: an effect that notes can play. ProcessorContext::history and the events of the block carry those of one track.
     bool note_input{};
+    // ADR-097: an instrument that can start from part of an audio item.
+    std::optional<AudioInstrumentSupport> from_audio{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,

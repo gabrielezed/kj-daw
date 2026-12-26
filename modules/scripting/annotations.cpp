@@ -36,6 +36,7 @@ std::string remarks(const ValueMap& field) {
     if (const auto minimum = text_of(find_value(field, "minimum")), maximum = text_of(find_value(field, "maximum")); !minimum.empty() && !maximum.empty())
         add(minimum + " to " + maximum);
     add(text_of(find_value(field, "encoding")));
+    add(text_of(find_value(field, "meaning")));
     std::ranges::replace(text, '\n', ' ');
     return text;
 }
@@ -145,7 +146,9 @@ function kj.progress(fraction, text) end
             for (const auto& item : list) {
                 const auto& field = std::get<ValueMap>(item.data);
                 const auto name = text_of(find_value(field, "name"));
-                out << "---@field " << (name == "end" ? "[\"end\"]" : name) << ' '
+                const auto* required = find_value(field, "required");
+                const bool optional = required && required->data == decltype(required->data){false};
+                out << "---@field " << (name == "end" ? "[\"end\"]" : name) << (optional ? "? " : " ")
                     << lua_type(name, text_of(find_value(field, "type")), text_of(find_value(field, "minimum")), text_of(find_value(field, "maximum")))
                     << remarks(field) << '\n';
             }

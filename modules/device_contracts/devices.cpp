@@ -298,6 +298,10 @@ void check_operations(const InstrumentProvider& provider) {
             }
         }
     }
+    if (const auto& support = provider.from_audio; support &&
+        (!support->make ||
+         std::ranges::find(provider.audio_bindings, support->binding, &AudioBindingDescriptor::id) == provider.audio_bindings.end()))
+        throw Error(ErrorCode::invalid, "Invalid audio selection support");
     if (const auto& divisions = provider.divisions; divisions &&
         (!divisions->read || !divisions->write || !divisions->maximum || !valid_name(divisions->label) ||
          std::ranges::find(provider.audio_bindings, divisions->binding, &AudioBindingDescriptor::id) == provider.audio_bindings.end()))

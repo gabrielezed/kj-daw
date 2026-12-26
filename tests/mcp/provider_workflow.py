@@ -46,7 +46,7 @@ async def run(args):
             legacy = await tool("discover_operations", production=True, detail="full")
             schema = await tool("discover_operations", devices=True, detail="full")
             assert len(legacy["operations"]) == 44
-            assert len(schema["operations"]) == 46
+            assert len(schema["operations"]) == 47
             assert len(schema["instrumentTypes"]) == 7 and len(legacy["instrumentTypes"]) == 2
             size = len(json.dumps(schema, separators=(",", ":"), ensure_ascii=False).encode())
             print(f"Multiple registrations compact JSON {size} bytes", flush=True)
