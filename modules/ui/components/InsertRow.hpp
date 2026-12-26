@@ -116,7 +116,7 @@ public:
             for (int i = 0; i < 6; ++i)
                 g.fillEllipse(8.0f + 4.0f * static_cast<float>(i % 2), static_cast<float>(getHeight()) * 0.5f - 5.5f + 4.0f * static_cast<float>(i / 2), 2.2f, 2.2f);
         }
-        text(g, getButtonText(), getLocalBounds().withTrimmedLeft(22).withTrimmedRight(6), ink, 13);
+        ui::text(g, getButtonText(), getLocalBounds().withTrimmedLeft(22).withTrimmedRight(6), ink, 13);
     }
 
 private:
