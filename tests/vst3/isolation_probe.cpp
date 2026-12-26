@@ -422,11 +422,13 @@ void project_probe(const std::array<ScanEntry, 2>& entries, const juce::File& di
 } // namespace
 
 void verify_editor_windows(std::ostream&, const std::array<kj::vst3::ScanEntry, 2>&);
+int run_outsider(const juce::String& name);
 
 int verify_isolation(const juce::StringArray& args) {
     std::ofstream out;
     try {
         if (args[0] == "--isolation-probe-child") return vst3::processor_child(args);
+        if (args[0] == "--isolation-outsider") return args.size() == 2 ? run_outsider(args[1]) : 1;
         if (args.size() != 4 && (args.size() != 5 || (args[4] != "--faults" && args[4] != "--editors"))) return 1;
         out.open(std::filesystem::path(args[3].toWideCharPointer()));
         if (args.size() == 4) out << std::fixed << std::setprecision(2)

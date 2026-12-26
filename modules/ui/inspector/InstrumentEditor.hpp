@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../components/CloseButton.hpp"
 #include "../components/TimeGrid.hpp"
 #include "../components/PresetButton.hpp"
 #include "../components/RestartSwitch.hpp"
@@ -27,6 +28,8 @@ public:
             const auto record = fault;
             if (record && record->restartable && restart) restart(*record);
         };
+        addAndMakeVisible(close_button);
+        close_button.onClick = [this] { if (dismissed) dismissed(); };
         addAndMakeVisible(type);
         addAndMakeVisible(scroll);
         addAndMakeVisible(reset);
@@ -212,7 +215,9 @@ public:
 
     void resized() override {
         auto bounds = getLocalBounds().reduced(12);
-        restart_button.setBounds(bounds.removeFromTop(30).removeFromRight(108).withHeight(25));
+        auto top = bounds.removeFromTop(30);
+        close_button.setBounds(top.removeFromRight(CloseButton::size).withHeight(CloseButton::size).translated(4, -4));
+        restart_button.setBounds(top.withTrimmedRight(6).removeFromRight(108).withHeight(25).translated(0, -4));
         auto heading = bounds.removeFromTop(28);
         for (auto offer = offers.rbegin(); offer != offers.rend(); ++offer) {
             (*offer)->control->setBounds(heading.removeFromRight(offer_width));
@@ -243,11 +248,12 @@ public:
 
     void paint(juce::Graphics& g) override {
         g.fillAll(theme.colors.panel);
-        text(g, fault ? juce::String(fault->reason) : title, {12, 0, getWidth() - (fault ? 138 : 24), 38},
+        text(g, fault ? juce::String(fault->reason) : title, {12, 0, getWidth() - 12 - (fault ? 156 : 42), 38},
              fault ? theme.colors.danger : theme.colors.ink, 14, true);
     }
 
     std::function<bool(const InstrumentProvider*)> has_original;
+    std::function<void()> dismissed; // The X. Escape and a click outside belong to the box around the panel.
     std::function<void(TrackId)> open_original;
     std::function<void(TrackId)> audition;
     std::function<void(TrackId, unsigned velocity)> play;
@@ -344,6 +350,7 @@ private:
     juce::String title;
     juce::ComboBox type;
     juce::TextButton reset{"Reset Defaults"}, preview{"Audition"};
+    CloseButton close_button{theme};
     PresetButton presets{state, theme};
     ControlPanels rows{theme};
     juce::Viewport scroll;

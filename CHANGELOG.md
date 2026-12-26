@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- #239: drag an effect to another place in its chain, and click it once to open it. The FX chain and the native effects are now panels inside KJ that you can move, with an X, instead of Windows windows. You can use the mixer, the arrangement and the transport while they are open. Right-click an effect to bypass or remove it without opening it. **Up**, **Down** and **Edit** are gone; Alt+Up and Alt+Down move the selected effect. Tooltips now show in the main window.
+- #240: the panel of a track instrument has an X.
+- #238: the original editor of a VST3 plug-in returns above KJ after Alt+Tab, and **Editor open** always brings it to the front.
 - #242: the mixer shows a strip for every group, with its own fader, meter and effects, beside the tracks. Before, only one group was visible at a time. A group that an agent adds appears at once. Click the output or a send of a strip to go to the strip of that group.
 - #188: agents can send several requests at once. `kj-mcp` runs them one after the other instead of answering `busy`, and `kj_disconnect` goes before the ones that wait ([ADR-095](docs/decisions/0095-calls-take-turns.md)).
 - #227: errors that say what to do. A limit names itself, the value and the maximum. An import of several files lists every file that cannot be used, and says for example "6 channels, at most 2". A full job queue and a second export say what is running and when to try again. An unknown field is answered with the name that the operation uses.

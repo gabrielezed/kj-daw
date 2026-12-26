@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../core/WorkspaceState.hpp"
+#include "../components/InsertRow.hpp"
 #include "SendRow.hpp"
 
 namespace kj::ui {
@@ -15,10 +16,11 @@ class SignalPath final : public juce::Component {
     std::size_t send_count{};
     juce::Component send_list;
     juce::Viewport send_scroll;
-    std::array<juce::TextButton, max_chain> rows;
+    InsertDrag reorder;
+    std::array<InsertRow, max_chain> rows;
     int count{}, active{-1};
     juce::Label heading, chain_title, send_title;
-    juce::TextButton add{"+ Group"}, remove{"Delete"}, up{"Up"}, down{"Down"}, bypass{"Bypass"}, drop{"Remove"};
+    juce::TextButton add{"+ Group"}, remove{"Delete"}, bypass{"Bypass"}, drop{"Remove"};
     juce::Slider parameter;
     juce::Label out_label, control;
     struct Gesture {
@@ -44,9 +46,15 @@ class SignalPath final : public juce::Component {
         if (i <= 0) return {};
         return state.view.project->groups.at(static_cast<std::size_t>(i - 1)).id;
     }
+    const std::vector<Insert>* shown_chain() const {
+        const auto& p = *state.view.project;
+        for (const auto& g : p.groups) if (selected == g.id) return &g.inserts;
+        for (const auto& t : p.tracks) if (track == t.id) return &t.inserts;
+        return nullptr;
+    }
     void move(int delta) {
         const auto position = active + delta;
-        if (position >= 0 && position < count)
+        if (active >= 0 && position >= 0 && position < count)
             submit(MoveInsert{owner, slot, static_cast<unsigned>(position)});
     }
 public:
@@ -54,8 +62,8 @@ public:
     std::function<void()> changed;
     std::function<void(const Command*)> preview;
     SignalPath(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
-        for (auto* child : std::array<juce::Component*, 17>{&channel, &output, &add_send, &heading, &chain_title, &effects,
-             &add, &remove, &up, &down, &bypass, &drop, &parameter, &out_label, &send_title, &send_scroll, &control})
+        for (auto* child : std::array<juce::Component*, 15>{&channel, &output, &add_send, &heading, &chain_title, &effects,
+             &add, &remove, &bypass, &drop, &parameter, &out_label, &send_title, &send_scroll, &control})
             addAndMakeVisible(child);
         channel.setTitle("Signal path");
         output.setTitle("Output destination");
@@ -71,8 +79,18 @@ public:
         chain_title.setText("INSERTS", quiet);
         heading.setFont(font(14, true));
         chain_title.setFont(font(13, true));
+        setWantsKeyboardFocus(true);
+        reorder.chain = [this] { return InsertDrag::describe(owner, state.generation, shown_chain()); };
+        reorder.bounds = [this](std::size_t row) { return rows[row].getBounds(); };
+        reorder.changed = [this] { repaint(); };
+        reorder.drop = [this](SlotId moved, unsigned position) {
+            slot = moved;
+            submit(MoveInsert{owner, moved, position});
+        };
         for (std::size_t i = 0; i < rows.size(); ++i) {
             addAndMakeVisible(rows[i]);
+            rows[i].attach(reorder, i);
+            rows[i].setTooltip("Drag to reorder (Alt+Up, Alt+Down)");
             rows[i].onClick = [this, i] { select(static_cast<int>(i)); };
         }
         effects.setTitle("Add insert");
@@ -109,14 +127,19 @@ public:
             submit(AddInsert{owner, std::string(p->id), p->initial});
         };
 
-        up.onClick = [this] { move(-1); };
-        down.onClick = [this] { move(1); };
         drop.onClick = [this] { submit(RemoveInsert{owner, slot}); };
         bypass.onClick = [this] { submit(BypassInsert{owner, slot, !bypass.getToggleState()}); };
         parameter.onValueChange = [this] { if (!drag) submit(SetInsert{owner, slot, static_cast<int>(parameter.getValue())}); };
     }
+    void paintOverChildren(juce::Graphics& g) override { reorder.paint(g, theme.colors); }
     bool keyPressed(const juce::KeyPress& key) override {
-        if (key != juce::KeyPress::escapeKey || !drag) return false;
+        if (key.getModifiers().isAltDown() && !key.getModifiers().isCtrlDown() && active >= 0) {
+            if (key.isKeyCode(juce::KeyPress::upKey)) { move(-1); return true; }
+            if (key.isKeyCode(juce::KeyPress::downKey)) { move(1); return true; }
+        }
+        if (key != juce::KeyPress::escapeKey) return false;
+        if (reorder.cancel()) return true;
+        if (!drag) return false;
         cancelled = true;
         if (preview) preview(nullptr);
         refresh();
@@ -126,12 +149,8 @@ public:
     void inspect(GroupId group) { selected = group; refresh(); changed(); }
     GroupId group() const { return selected; }
     void select(int index) {
-        const auto& p = *state.view.project;
-        for (const auto& g : p.groups)
-            if (selected == g.id) { show(g.inserts, index); return; }
-        for (const auto& t : p.tracks)
-            if (track == t.id) { show(t.inserts, index); return; }
-        show({}, -1);
+        if (const auto* inserts = shown_chain()) show(*inserts, index);
+        else show({}, -1);
     }
     void show(const std::vector<Insert>& chain, int index) {
         if (index < 0 && !chain.empty()) index = 0;
@@ -143,8 +162,6 @@ public:
             rows[i].setEnabled(static_cast<int>(i) < count);
             rows[i].setToggleState(static_cast<int>(i) == active, quiet);
         }
-        up.setEnabled(index > 0);
-        down.setEnabled(index + 1 < count);
         drop.setEnabled(current != nullptr);
         bypass.setEnabled(current != nullptr);
         bypass.setToggleState(current && current->bypass, quiet);
@@ -168,9 +185,10 @@ public:
         const bool bus = g != p.groups.end();
         if (!bus) selected = {};
         owner = bus ? selected.value : t == p.tracks.end() ? 0 : track.value;
+        reorder.check();
         count = 0;
         for (std::size_t i = 0; i < rows.size(); ++i)
-            rows[i].setButtonText(juce::String(static_cast<int>(i + 1)) + "     -");
+            rows[i].setButtonText(juce::String(static_cast<int>(i + 1)) + "  -");
         for (auto* box : {&channel, &output, &add_send}) box->clear(quiet);
         const auto label = t == p.tracks.end() ? juce::String("Select track") : "Track / " + juce::String(t->name);
         channel.addItem(label.length() > 24 ? label.substring(0, 22) + ".." : label, 1);
@@ -217,10 +235,10 @@ public:
             if (i < send_count) send_rows[i]->refresh(*t, t->sends[i]);
         }
         resized();
-        const auto* chain = bus ? &g->inserts : owner ? &t->inserts : nullptr;
-        effects.setEnabled(chain && chain->size() < max_chain && effects.getNumItems());
+        const auto* inserts = shown_chain();
+        effects.setEnabled(inserts && inserts->size() < max_chain && effects.getNumItems());
         int index = -1;
-        if (chain) for (const auto& item : *chain) {
+        if (inserts) for (const auto& item : *inserts) {
             const auto* effect = state.devices.effect(item.type);
             const auto id = count + 1;
             if (item.id == slot) index = id - 1;
@@ -258,8 +276,8 @@ public:
         effects.setBounds(r);
         for (auto& button : rows) button.setBounds(row());
         r = row();
-        for (auto* button : {&up, &down, &bypass, &drop})
-            button->setBounds(r.removeFromLeft(area.getWidth()/4).reduced(1, 0));
+        for (auto* button : {&bypass, &drop})
+            button->setBounds(r.removeFromLeft(area.getWidth()/2).reduced(1, 0));
         control.setBounds(row());
         parameter.setBounds(row());
     }

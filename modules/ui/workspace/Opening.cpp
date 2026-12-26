@@ -205,7 +205,7 @@ void Workspace::rescan_project_plugins() {
 void Workspace::plugins_changed() {
     plugins_scanned = true;
     load_project_plugins(false);
-    if (fx_window) fx_chain.refresh();
+    if (chain_panel.isVisible()) fx_chain.refresh();
     instrument_editor.refresh();
 }
 
@@ -294,7 +294,7 @@ void Workspace::plugins_loaded(PluginBatch& batch) {
     }
     report_plugins();
     if (state.opening && !reading_document) end_opening();
-    if (fx_window) fx_chain.refresh();
+    if (chain_panel.isVisible()) fx_chain.refresh();
     instrument_editor.refresh();
 }
 

@@ -341,6 +341,20 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         catch (const std::exception& e) { report(error_text(e)); }
         refresh();
     };
+    for (auto* panel : {&chain_panel, &effect_panel}) {
+        addChildComponent(*panel);
+        panel->room = [this] { return panel_room(); };
+    }
+    chain_panel.show(fx_chain);
+    chain_panel.dismissed = [this] {
+        close_chain();
+        if (effect_panel.isVisible()) effect_panel.toFront(true);
+    };
+    effect_panel.dismissed = [this] {
+        close_fx_editor();
+        if (chain_panel.isVisible()) fx_chain.grabKeyboardFocus();
+    };
+    instrument_editor.dismissed = [this] { close_instrument(); };
     fx_chain.open_editor = [this](std::uint64_t channel, SlotId slot) { show_fx_editor(channel, slot); };
     fx_chain.has_editor = [this](std::string_view type) {
         const auto* provider = state.devices.processor_effect(type);
@@ -476,7 +490,6 @@ Workspace::~Workspace() {
     render_view.reset();
     audio_render_view.reset();
     close_fx_editor();
-    fx_window.reset();
     close_device_editor();
     stopTimer();
     close_properties();
@@ -525,6 +538,8 @@ void Workspace::paint(juce::Graphics& g) {
 void Workspace::resized() {
     auto bounds = getLocalBounds();
     if (opening_panel) opening_panel->setBounds(bounds);
+    chain_panel.fit();
+    effect_panel.fit();
     auto top = bounds.removeFromTop(menu_size);
     mixing.setBounds(top.removeFromRight(88).reduced(1));
     production_button.setBounds(top.removeFromRight(110).reduced(1));
@@ -634,8 +649,7 @@ void Workspace::resized() {
         divider.setBounds(bounds.removeFromLeft(5));
     }
     if (show_rack && bounds.getWidth() > 0) {
-        const auto room = getLocalBounds().withTrimmedTop(menu_size + header_size)
-            .withTrimmedBottom(transport_size + footer_size + (export_busy ? export_row_size : 0)).reduced(8);
+        const auto room = panel_room();
         auto box = rack_window.getBounds();
         if (!rack_positioned && room.getWidth() > 0) {
             box = room.withSizeKeepingCentre(std::min(990, room.getWidth()), std::min(rack_height, room.getHeight()));
@@ -693,7 +707,6 @@ void Workspace::change_theme() {
     assets.apply_theme();
     status.setColour(juce::Label::textColourId, warning ? theme.colors.danger : theme.colors.ink);
     sendLookAndFeelChange();
-    if (fx_editor_window) fx_editor_window->sendLookAndFeelChange();
     if (relations_window) {
         relations_window->setBackgroundColour(theme.colors.panel);
         relations_window->sendLookAndFeelChange();
@@ -902,8 +915,12 @@ void Workspace::timerCallback() {
 #endif
     transport.update(state.view.project);
     transport.collect();
-    if (fx_window) fx_chain.refresh_timing();
-    if (properties_popup && !properties_popup->isVisible()) properties_popup.reset();
+    if (chain_panel.isVisible()) fx_chain.refresh_timing();
+    if (properties_popup && !properties_popup->isVisible()) {
+        // Escape or a click outside closed it.
+        if (instrument_editor.getParentComponent() == properties_popup.get()) close_instrument();
+        else properties_popup.reset();
+    }
     arrange_scroll.sync(arrangement.getWidth() - header_width, layout_end);
     if (show_piano) roll_scroll.sync(roll.getWidth() - keyboard_width, clip_end);
     const auto now = transport.position();
@@ -2275,7 +2292,7 @@ void Workspace::show_properties(juce::Point<int> anchor) {
 }
 
 namespace {
-// FX chains and plug-in editors float over the main window without their own taskbar or Alt+Tab entry.
+// Render, Settings and similar windows float over the main window without their own taskbar or Alt+Tab entry.
 class DeviceWindow final : public FloatingWindow {
 public:
     DeviceWindow(juce::String title, std::function<void()> close, bool resizable = true)
@@ -2332,47 +2349,55 @@ void Workspace::refresh_devices(std::string_view new_type) {
 }
 
 const Insert* Workspace::find_insert(std::uint64_t channel, SlotId slot) const {
-    const auto& project = *state.view.project;
-    const auto search = [&](const std::vector<Insert>& chain) -> const Insert* {
-        const auto found = std::ranges::find(chain, slot, &Insert::id);
-        return found == chain.end() ? nullptr : &*found;
-    };
-    if (channel == 0) return search(project.master_inserts);
-    for (const auto& group : project.groups) if (group.id.value == channel) return search(group.inserts);
-    for (const auto& track : project.tracks) if (track.id.value == channel) return search(track.inserts);
-    return nullptr;
+    const auto* chain = find_chain(*state.view.project, channel);
+    if (!chain) return nullptr;
+    const auto found = std::ranges::find(*chain, slot, &Insert::id);
+    return found == chain->end() ? nullptr : &*found;
+}
+
+// Panels stay between the menu and the transport, so both can always be reached.
+juce::Rectangle<int> Workspace::panel_room() const {
+    return getLocalBounds().withTrimmedTop(menu_size + header_size)
+        .withTrimmedBottom(transport_size + footer_size + (export_busy ? export_row_size : 0)).reduced(8);
 }
 
 void Workspace::show_fx(std::uint64_t channel) {
-    if (!fx_window) {
-        juce::Component::SafePointer<Workspace> guard(this);
-        fx_window = std::make_unique<DeviceWindow>("FX chain", [guard] {
-            if (!guard) return;
-            guard->fx_window.reset();
-        });
-        fx_window->setContentNonOwned(&fx_chain, false);
-        fx_window->setResizeLimits(420, 420, 1200, 1200);
-        fx_window->setSize(520, 470);
-        fx_window->centreAroundComponent(this, 520, 470);
-    }
     if (fx_generation != state.generation) close_fx_editor();
     fx_generation = state.generation;
     fx_chain.show(channel);
-    fx_window->setVisible(true);
-    fx_window->toFront(true);
-    fx_chain.grabKeyboardFocus();
+    chain_panel.set_title(fx_chain.title());
+    if (!std::exchange(chain_placed, true)) chain_panel.place(panel_room().getTopRight());
+    chain_panel.fit();
+    chain_panel.setVisible(true);
+    chain_panel.toFront(false);
+    if (isShowing()) fx_chain.grabKeyboardFocus();
+}
+
+void Workspace::close_chain() {
+    fx_chain.cancel_drag();
+    chain_panel.setVisible(false);
+}
+
+void Workspace::title_effect_panel() {
+    const auto* slot = find_insert(fx_owner, fx_slot);
+    const auto* provider = slot ? state.devices.processor_effect(slot->type) : nullptr;
+    if (provider) effect_panel.set_title(juce::String(std::string(provider->name)) + "  /  " + channel_label(*state.view.project, fx_owner));
 }
 
 void Workspace::refresh_fx() {
     // A replaced project reuses entity IDs, so its windows never carry over.
     if (fx_generation != state.generation) {
         close_fx_editor();
-        fx_window.reset();
+        close_chain();
         return;
     }
-    if (fx_window && !fx_chain.refresh()) fx_window.reset();
+    if (chain_panel.isVisible()) {
+        if (fx_chain.refresh()) chain_panel.set_title(fx_chain.title());
+        else close_chain();
+    }
     if (!fx_session.phase || applying_fx) return;
     show_fx_sources();
+    title_effect_panel();
     const auto* slot = find_insert(fx_owner, fx_slot);
     if (!slot || slot->state.type != fx_base.type || slot->state.schema != fx_base.schema ||
         !state.devices.processor_effect(slot->type)) {
@@ -2550,17 +2575,20 @@ EditorSession Workspace::descriptor_editor(
     };
     session.dirty = [] { return false; }; // Every control commits at once.
     session.phase = [] { return EditorPhase::open; };
-    session.front = [this] { if (fx_editor_window) fx_editor_window->toFront(true); };
-    session.end = [this] { fx_editor_window.reset(); };
-    auto window = std::make_unique<DeviceWindow>(juce::String(std::string(provider.name)), [guard, window_id] {
-        if (guard && guard->fx_editor_id == window_id) guard->close_fx_editor();
-    }, false);
-    window->setLookAndFeel(&theme); // A window of its own does not inherit it from the workspace.
-    window->setContentOwned(editor.release(), true);
-    window->centreAroundComponent(this, window->getWidth(), window->getHeight());
-    fx_editor_window = std::move(window);
-    fx_editor_window->setVisible(true);
-    fx_editor_window->toFront(true);
+    session.front = [this] { effect_panel.toFront(true); };
+    session.end = [this] {
+        effect_panel.setVisible(false);
+        effect_panel.clear();
+    };
+    effect_panel.show(std::move(editor));
+    if (!std::exchange(effect_placed, true)) {
+        // Beside the chain when there is room for both.
+        const auto room = panel_room();
+        const auto left = chain_panel.isVisible() ? chain_panel.getX() - effect_panel.getWidth() - 8 : room.getCentreX() - effect_panel.getWidth() / 2;
+        effect_panel.place({std::max(room.getX(), left), room.getY()});
+    }
+    effect_panel.setVisible(true);
+    effect_panel.toFront(true);
     return session;
 }
 
@@ -2601,6 +2629,7 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
         fx_base = slot->state;
         fx_session = std::move(content);
         show_fx_sources();
+        title_effect_panel();
         transport.effect_tap().clear();
         transport.effect_tap().slot.store(slot_id.value);
     } catch (const std::exception& error) { report(error_text(error)); }
@@ -2752,6 +2781,13 @@ void Workspace::close_properties() {
     if (!properties_popup) return;
     properties_popup->exitModalState(0);
     properties_popup.reset();
+}
+
+void Workspace::close_instrument() {
+    instrument_editor.abandon_drag();
+    close_properties();
+    transport.cancel_audition(); // A note played from the panel ends with it.
+    audition_track.reset();
 }
 
 void Workspace::show_instrument(TrackId track) {

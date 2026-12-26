@@ -28,4 +28,4 @@ Double-click the track column to name a track. Shift-double-click a parent for a
 
 Double-click the displayed BPM to edit the active tempo point. Drop supported audio files as one batch. See [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import).
 
-[UX-002](../specifications/15-user-interface.md) adds Producer and Sound Engineer presets, Ctrl+M docking, cursor zoom and owned FX windows. Presets affect workspace preferences. Insert edits affect project history.
+[UX-002](../specifications/15-user-interface.md) adds Producer and Sound Engineer presets, Ctrl+M docking, cursor zoom and FX panels. Presets affect workspace preferences. Insert edits affect project history.

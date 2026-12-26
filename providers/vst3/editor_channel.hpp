@@ -76,6 +76,19 @@ struct Mapping {
     Mailbox* data;
 };
 
+// Whether a top-level window is above another one. The bound guards against an order that changes meanwhile.
+inline bool is_above(HWND window, HWND other) {
+    auto h = GetWindow(other, GW_HWNDPREV);
+    for (int i = 0; h && i < 4096; ++i, h = GetWindow(h, GW_HWNDPREV))
+        if (h == window) return true;
+    return false;
+}
+inline bool has_foreground(DWORD process) {
+    DWORD owner{};
+    const auto window = GetForegroundWindow();
+    return window && GetWindowThreadProcessId(window, &owner) && owner == process;
+}
+
 struct Connection {
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     Handle mapping{CreateFileMappingW(INVALID_HANDLE_VALUE, &security, PAGE_READWRITE, 0, sizeof(Mailbox), nullptr)};
@@ -107,8 +120,16 @@ struct Connection {
     }
     void submit(Action action) {
         check(window != nullptr, "Plug-in editor is still opening");
+        if (action == Action::front) give_front();
         view.data->command = link.begin(action);
         check(SetEvent(peer.send0.value) != 0, "Could not signal the plug-in editor");
+    }
+    // Once another application had the input, Windows refuses it to the editor process, even after
+    // AllowSetForegroundWindow. KJ has the foreground at this moment and passes it on itself (#238). The first
+    // request finds the window still hidden, and the editor shows it.
+    void give_front() const {
+        if (IsWindowVisible(window) && !IsHungAppWindow(window) && has_foreground(GetCurrentProcessId()))
+            SetForegroundWindow(window);
     }
 };
 

@@ -81,7 +81,7 @@ public:
             return;
         }
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
-        if (!args.isEmpty() && (args[0] == "--verify-isolation" || args[0] == "--isolation-probe-child")) {
+        if (!args.isEmpty() && (args[0] == "--verify-isolation" || args[0] == "--isolation-probe-child" || args[0] == "--isolation-outsider")) {
             setApplicationReturnValue(verify_isolation(args));
             quit();
             return;

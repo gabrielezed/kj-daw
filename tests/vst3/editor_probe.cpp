@@ -30,6 +30,42 @@ void until(ReadyCheck predicate, const char* failure, DWORD timeout = 12000) {
         Sleep(1);
     }
 }
+// Another application: a process whose window covers the desktop, and which hands the foreground back like Alt+Tab does.
+struct Outsider {
+    Handle process, thread, leave, enter;
+    HWND window{};
+    Outsider() {
+        const auto name = "Local\\KJ-Outsider-" + juce::Uuid().toString();
+        leave.value = CreateEventW(nullptr, FALSE, FALSE, (name + "-leave").toWideCharPointer());
+        enter.value = CreateEventW(nullptr, FALSE, FALSE, (name + "-enter").toWideCharPointer());
+        check(leave.value && enter.value, "outsider events");
+        const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName();
+        std::wstring line(("\"" + exe + "\" --isolation-outsider " + name).toWideCharPointer());
+        STARTUPINFOW startup{sizeof(STARTUPINFOW)};
+        PROCESS_INFORMATION info{};
+        check(CreateProcessW(exe.toWideCharPointer(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &info) != 0,
+              "outsider process");
+        process.value = info.hProcess;
+        thread.value = info.hThread;
+        until([&] { return (window = FindWindowW(nullptr, name.toWideCharPointer())) != nullptr; }, "outsider window");
+    }
+    ~Outsider() {
+        TerminateProcess(process.value, 0);
+        WaitForSingleObject(process.value, 2000);
+    }
+    void cover() {
+        AllowSetForegroundWindow(GetProcessId(process.value));
+        SetEvent(enter.value);
+        until([&] { return GetForegroundWindow() == window; }, "outsider did not get the foreground", 3000);
+        Sleep(50);
+    }
+    void give(HWND target) {
+        SetPropW(window, L"KJ-target", target);
+        SetEvent(leave.value);
+        until([&] { return GetForegroundWindow() == target; }, "KJ did not get the foreground back", 3000);
+    }
+};
+
 void cycle(std::ostream& out, const ScanEntry& entry, const DeviceState& state, HWND main,
            const wchar_t* phase, HANDLE trigger) {
     const auto before = Reservation::count();
@@ -128,6 +164,36 @@ void cycle(std::ostream& out, const ScanEntry& entry, const DeviceState& state, 
             exchange(p::Action::service);
             check(IsWindowVisible(hwnd), "editor stayed hidden");
             exchange(p::Action::front);
+            {
+                // #238: Alt+Tab away and back, to the main window and to a KJ dialog, then the editor LED.
+                Outsider other;
+                const auto raised = [&](DWORD limit) {
+                    const auto deadline = GetTickCount64() + limit;
+                    while (!p::is_above(hwnd, main) && GetTickCount64() < deadline) exchange(p::Action::service);
+                    return p::is_above(hwnd, main);
+                };
+                const auto away = [&] {
+                    other.cover();
+                    for (int i = 0; i < 5; ++i) exchange(p::Action::service);
+                    check(p::is_above(other.window, hwnd) && p::is_above(other.window, main), "editor covers another application");
+                };
+                away();
+                other.give(main);
+                check(raised(2000), "editor stayed behind KJ");
+                check(GetForegroundWindow() == main && p::is_above(main, other.window), "editor took the focus from KJ");
+                Desktop dialog;
+                const auto owned = static_cast<HWND>(dialog.getWindowHandle());
+                SetWindowLongPtrW(owned, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(main));
+                away();
+                other.give(owned);
+                check(raised(2000), "editor stayed behind KJ and its dialog");
+                check(p::is_above(owned, hwnd) && GetForegroundWindow() == owned, "editor covers a KJ dialog");
+                away();
+                other.give(main);
+                exchange(p::Action::front);
+                until([&] { return p::is_above(hwnd, main) && GetForegroundWindow() == hwnd; }, "Editor open left the editor behind", 1000);
+                check(!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) && !GetWindow(hwnd, GW_OWNER), "raised editor changed its styles");
+            }
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
             until([&] { exchange(p::Action::service); return capture->reply.closing != 0; }, "close", 1500);
         } else {
@@ -149,7 +215,10 @@ void cycle(std::ostream& out, const ScanEntry& entry, const DeviceState& state, 
                 child->submit(p::Action::service);
                 check(child->peer.wait(0, 100) == WAIT_TIMEOUT, "idle child still replied");
             }
+            SetForegroundWindow(main);
             const auto sent = GetTickCount64();
+            out << " hung_front=" << p::has_foreground(GetCurrentProcessId()) << std::flush;
+            if (child->window) child->give_front();
             check(PostMessageW(main, WM_APP + 93, 0, 0) != 0, "desktop post");
             MSG message{};
             check(PeekMessageW(&message, main, WM_APP + 93, WM_APP + 93, PM_REMOVE) != 0,
@@ -169,6 +238,34 @@ void cycle(std::ostream& out, const ScanEntry& entry, const DeviceState& state, 
     out << " PASS elapsed_ms=" << GetTickCount64() - initial << std::endl;
 }
 } // namespace
+
+// The process behind Outsider.
+int run_outsider(const juce::String& name) {
+    const Handle leave(OpenEventW(SYNCHRONIZE, FALSE, (name + "-leave").toWideCharPointer()));
+    const Handle enter(OpenEventW(SYNCHRONIZE, FALSE, (name + "-enter").toWideCharPointer()));
+    const auto window = CreateWindowExW(0, L"STATIC", name.toWideCharPointer(), WS_POPUP | WS_VISIBLE, 0, 0,
+        GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!leave.value || !enter.value || !window) return 1;
+    const HANDLE events[]{leave.value, enter.value};
+    for (;;) {
+        const auto signal = MsgWaitForMultipleObjects(2, events, FALSE, 60000, QS_ALLINPUT);
+        if (signal == WAIT_OBJECT_0) SetForegroundWindow(static_cast<HWND>(GetPropW(window, L"KJ-target")));
+        else if (signal == WAIT_OBJECT_0 + 1) {
+            SetForegroundWindow(window);
+            // The musician works here: the last input belongs to this process.
+            std::array<INPUT, 2> key{};
+            for (auto& event : key) { event.type = INPUT_KEYBOARD; event.ki.wVk = VK_F15; }
+            key[1].ki.dwFlags = KEYEVENTF_KEYUP;
+            SendInput(2, key.data(), sizeof(INPUT));
+        }
+        else if (signal != WAIT_OBJECT_0 + 2) return 0;
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
 
 void verify_editor_windows(std::ostream& out, const std::array<kj::vst3::ScanEntry, 2>& entries) {
     Desktop desktop;
