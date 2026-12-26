@@ -273,7 +273,6 @@ public:
 private:
     static constexpr int editor_width = 780;
     std::optional<HostingRecord> fault;
-    CloseButton close_button{theme};
     RestartSwitch restart_button;
     EditorSwitch editor_status;
     bool original_available{};
@@ -351,6 +350,7 @@ private:
     juce::String title;
     juce::ComboBox type;
     juce::TextButton reset{"Reset Defaults"}, preview{"Audition"};
+    CloseButton close_button{theme};
     PresetButton presets{state, theme};
     ControlPanels rows{theme};
     juce::Viewport scroll;
