@@ -195,6 +195,8 @@ private:
     // Carries out a save or export that needs no confirmation.
     void advance_file();
     void drop_requests_for(const std::string& owner);
+    // Refuses a render or export while one runs. The client that started that one learns its ID and progress.
+    [[noreturn]] void refuse_export(const std::string& owner) const;
     void drop_requests();
     // A refused base also says what changed after it, so the client can keep what is still true (ADR-073).
     juce::var refusal(const Request& request, const Error& error) const;

@@ -49,7 +49,7 @@ A `permission` error names the missing scope in its message and carries `details
 
 An error from one command of a batch starts its message with `command N (operation)` and carries `details` with `command` (zero-based index) and `operation`. When a field could not be read, `details` also has `field`, `expected` (its discovery type or encoding) and `received` (the value, cut to 80 bytes, absent when the field is missing). Rules checked on the finished batch, such as device constraints, have no command and no `details`.
 
-The body of `assets.import-files` starts with `KJ-IMPORT 1` and lists one `"path" "name"` record per file. Its errors carry `details` with `file` (zero-based position) and `path`.
+The body of `assets.import-files` starts with `KJ-IMPORT 1` and lists one `"path" "name"` record per file. Its errors carry `details` with `file` (zero-based position) and `path` of the first refused file, and `files` with `file`, `path`, `code` and `message` of each. KJ first checks that every file exists and is audio. It decodes them after the confirmation, so a file with, for example, six channels is refused then.
 
 The pipe requires the Windows process user's SID and rejects remote transport at creation. The single first instance remains open while enabled. Public methods disclose no project data. The ticket is returned only to the requesting connection and is kept out of logs, command-line arguments and discovery. Keep it in client memory. The PID and label help identify the request to the musician. Software with the same account privileges can still interfere with or impersonate other local software.
 
@@ -127,7 +127,7 @@ Preview never advances revision or history. Successful no-ops report `changed: f
 {"protocol":1,"id":"43","ok":false,"error":{"code":"conflict","message":"Working revision changed"}}
 ```
 
-Request IDs, revisions and entity IDs in JSON are decimal strings. The response ID is null if it could not be decoded. Accept responses by ID and code. Error messages are for display. While the desktop opens a project and its plug-ins, every request gets `busy`. Canonical codes include `format`, `version`, `invalid`, `missing`, `limit`, `conflict` and `history`. Gateway codes add `method`, `session`, `pending`, `unauthorized`, `permission`, `busy`, `duplicate_request`, `timeout` and `internal`. I/O failure or an incomplete frame may close the connection without a response.
+Request IDs, revisions and entity IDs in JSON are decimal strings. The response ID is null if it could not be decoded. Accept responses by ID and code. Error messages are for display. While the desktop opens a project and its plug-ins, every request gets `busy`. When trying again helps, `details.retryAfterSeconds` says when. A full job queue adds `limit` (`activeJobs` or `entries`), `actual`, `maximum` and `waiting`. An export or render to audio refused because of another one adds the `requestId` or `jobId`, `completedFrames` and `totalFrames` of that one when the same grant started it. Canonical codes include `format`, `version`, `invalid`, `missing`, `limit`, `conflict` and `history`. Gateway codes add `method`, `session`, `pending`, `unauthorized`, `permission`, `busy`, `duplicate_request`, `timeout` and `internal`. I/O failure or an incomplete frame may close the connection without a response.
 
 The additive [audio extension](render-analysis.md#live-methods) is advertised by `audioVersion: 1` in hello. It defines separate render/analysis permissions and asynchronous submission sequencing within the existing framing and mailbox.
 

@@ -308,3 +308,27 @@ func TestMethodWithAnUnknownBodyIsNotOffered(t *testing.T) {
 		t.Fatalf("a tool that cannot work is offered, or a plain one is missing: %v", defs)
 	}
 }
+
+// #227: an unknown field is answered with the name that the operation uses.
+func TestUnknownFieldNamesItsCounterpart(t *testing.T) {
+	for _, c := range []struct {
+		key  string
+		want string
+	}{{"output", "destination"}, {"track_id", "trackId"}, {"track", "trackId"}, {"volume", "gain"}, {"colour", ""}, {"tick", ""}} {
+		if got := counterpart(c.key, []string{"trackId", "destination", "gain", "startTick", "endTick"}); got != c.want {
+			t.Errorf("counterpart of %q is %q, expected %q", c.key, got, c.want)
+		}
+	}
+	if got := counterpart("track", []string{"trackId", "track-id"}); got != "" {
+		t.Errorf("an ambiguous field was named %q", got)
+	}
+	fields := []any{obj{"name": "trackId", "type": "id"}, obj{"name": "destination", "type": "id"}}
+	_, e := ordered("routing.output", nil, fields, obj{"trackId": "3", "output": "9"})
+	if message := get(obj(e), "message"); e.Code() != "arguments" || dict(e["details"])["field"] != "destination" || !strings.Contains(message, `send it as "destination"`) {
+		t.Fatalf("unhelpful message: %#v", e)
+	}
+	_, e = ordered("routing.output", nil, fields, obj{"trackId": "3", "destination": "9", "output": "9"})
+	if message := get(obj(e), "message"); !strings.Contains(message, `unknown field "output", here it is called "destination"`) {
+		t.Fatalf("unhelpful message: %s", message)
+	}
+}

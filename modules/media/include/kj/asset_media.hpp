@@ -59,6 +59,9 @@ struct AudioFileProbe {
 };
 
 // Holds an opened, symlink-free regular audio file from pre-confirmation inspection through decode.
+// Refuses a recording that a project cannot hold, naming the one value that is wrong.
+void require_audio_layout(unsigned channels, double rate, ErrorCode code);
+
 class StagedAudioImport {
 public:
     static StagedAudioImport inspect(const std::filesystem::path& file,

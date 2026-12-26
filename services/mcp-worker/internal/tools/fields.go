@@ -157,9 +157,9 @@ func descriptionSchema() obj {
 		"tracks": list(entry(obj{
 			"parent": reference("track"), "output": reference("group or parent track"),
 			"pan": typ("integer"), "mute": typ("boolean"), "solo": typ("boolean"),
-			"role": obj{"type": "string", "enum": []any{"none", "instrument", "take", "microphone", "direct", "room"}},
+			"role":     obj{"type": "string", "enum": []any{"none", "instrument", "take", "microphone", "direct", "room"}},
 			"inverted": obj{"type": "boolean", "description": "invert the polarity before the inserts"},
-			"send": obj{"type": []any{"object", "null"}, "description": "{\"to\": group, \"gain\": centi-dB}: the only send of the track, null for none. Use sends for several"},
+			"send":     obj{"type": []any{"object", "null"}, "description": "{\"to\": group, \"gain\": centi-dB}: the only send of the track, null for none. Use sends for several"},
 			"sends": list(object(obj{
 				"to": obj{"type": "string", "description": "group by ID, name or $name"}, "gain": typ("integer"), "remove": typ("boolean"),
 				"pre":     obj{"type": "boolean", "description": "take the signal before the fader, pan and their automation"},
@@ -577,6 +577,62 @@ func describeSchema(raw any) string {
 	return "valid value"
 }
 
+// Words that different operations use for one thing. A read and a write may disagree, as output and destination do.
+var synonyms = [][]string{
+	{"output", "destination", "target"},
+	{"gain", "level", "volume"},
+	{"name", "title", "label"},
+	{"length", "duration"},
+	{"parameter", "param", "control"},
+	{"pitch", "key", "note"},
+	{"polarity", "inverted", "phase"},
+}
+
+// plain drops what only separates or qualifies the words of a name: trackId, track_id and track are one field.
+func plain(name string) string {
+	name = strings.ToLower(strings.NewReplacer("_", "", "-", "", ".", "").Replace(name))
+	if stem := strings.TrimSuffix(name, "id"); stem != "" {
+		return stem
+	}
+	return name
+}
+
+// counterpart returns the known field that an unknown one most likely means, or nothing when none or several do.
+func counterpart(key string, names []string) string {
+	alike := func(a, b string) bool {
+		for _, group := range synonyms {
+			if slices.Contains(group, a) && slices.Contains(group, b) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, same := range []func(a, b string) bool{func(a, b string) bool { return a == b }, alike} {
+		found := ""
+		for _, name := range names {
+			if !same(plain(key), plain(name)) {
+				continue
+			}
+			if found != "" {
+				return ""
+			}
+			found = name
+		}
+		if found != "" {
+			return found
+		}
+	}
+	return ""
+}
+
+func unknownField(key string, names []string) string {
+	reason := fmt.Sprintf("unknown field %q", key)
+	if name := counterpart(key, names); name != "" {
+		reason += fmt.Sprintf(", here it is called %q", name)
+	}
+	return reason
+}
+
 func ordered(operation string, command *int, fields []any, values obj) ([]string, live.Error) {
 	known := make(map[string]bool, len(fields))
 	names := make([]string, 0, len(fields))
@@ -595,8 +651,14 @@ func ordered(operation string, command *int, fields []any, values obj) ([]string
 			if exists {
 				received = "null"
 			}
-			return nil, argError("arguments", command, operation, name, received, describeField(f),
-				fmt.Sprintf("missing required field %q", name))
+			reason := fmt.Sprintf("missing required field %q", name)
+			for _, key := range slices.Sorted(maps.Keys(values)) {
+				if !known[key] && counterpart(key, names) == name {
+					reason += fmt.Sprintf(", and %q is not a field of this operation: send it as %q", key, name)
+					break
+				}
+			}
+			return nil, argError("arguments", command, operation, name, received, describeField(f), reason)
 		}
 		value := encode(get(f, "type"), raw)
 		if value == "" {
@@ -619,7 +681,7 @@ func ordered(operation string, command *int, fields []any, values obj) ([]string
 				expected = "only fields: " + strings.Join(names, ", ")
 			}
 			return nil, argError("arguments", command, operation, key, formatReceived(values[key]), expected,
-				fmt.Sprintf("unknown field %q", key))
+				unknownField(key, names))
 		}
 	}
 	return parts, nil

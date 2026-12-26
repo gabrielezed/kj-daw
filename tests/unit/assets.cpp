@@ -527,6 +527,25 @@ TEST_CASE("Nested tracks and stereo timeline media use one history and round tri
     CHECK(session.snapshot().project == project);
 }
 
+TEST_CASE("A refused recording names the one value that is wrong", "[unit][assets]") {
+    const auto reason = [](unsigned channels, double rate) -> std::string {
+        try {
+            require_audio_layout(channels, rate, ErrorCode::format);
+        } catch (const Error& error) {
+            CHECK(error.code == ErrorCode::format);
+            return error.what();
+        }
+        return {};
+    };
+    CHECK(reason(2, 48'000).empty());
+    CHECK(reason(1, 8'000).empty());
+    CHECK(reason(6, 48'000) == "6 channels, at most 2");
+    CHECK(reason(0, 48'000) == "0 channels, at most 2");
+    CHECK(reason(2, 6'000) == "Sample rate 6000 Hz, expected a whole number from 8000 to 192000");
+    CHECK(reason(2, 384'000).starts_with("Sample rate 384000 Hz"));
+    CHECK(reason(2, 44'100.5).starts_with("Sample rate 44100.5"));
+}
+
 TEST_CASE("StagedAudioImport validates path, format, size and pins the handle against TOCTOU", "[unit][assets]") {
     TestDirectory dir;
     const auto wav = dir.path / "input.wav";

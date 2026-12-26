@@ -290,6 +290,8 @@ func (c *catalog) repeat(ctx context.Context, session, name, fields string) (obj
 		select {
 		case <-ctx.Done():
 			return nil, live.Fail("timeout")
+		case <-leaving(ctx):
+			return nil, live.Fail("session")
 		case <-ticker.C:
 			out, e := c.client.Call(ctx, session, name, fields, nil, "")
 			if e != nil || get(out, "state") != "pending" {
@@ -417,15 +419,20 @@ func (c *catalog) confirmedTool(m obj, purpose string, flow confirmation) *defin
 		session := get(a, "session")
 		ticker := time.NewTicker(confirmationPollInterval)
 		defer ticker.Stop()
+		withdraw := func(code string) (obj, live.Error) {
+			if c.methods[flow.cancel] != nil {
+				cancelCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				_, _ = c.client.Call(cancelCtx, session, flow.cancel, requestID, nil, "")
+			}
+			return nil, live.Fail(code)
+		}
 		for {
 			select {
 			case <-ctx.Done():
-				if c.methods[flow.cancel] != nil {
-					cancelCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-					_, _ = c.client.Call(cancelCtx, session, flow.cancel, requestID, nil, "")
-					cancel()
-				}
-				return nil, live.Fail("timeout")
+				return withdraw("timeout")
+			case <-leaving(ctx):
+				return withdraw("session")
 			case <-ticker.C:
 				status, err := c.client.Call(ctx, session, flow.status, requestID, nil, "")
 				if err != nil {

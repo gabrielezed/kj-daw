@@ -151,6 +151,8 @@ func (c *catalog) awaitScript(ctx context.Context, session string, out obj) (obj
 		select {
 		case <-ctx.Done():
 			return nil, live.Fail("timeout")
+		case <-leaving(ctx):
+			return out, nil
 		case <-ticker.C:
 			next, e := c.client.Call(ctx, session, "script.status", get(out, "runId"), nil, "")
 			switch e.Code() {

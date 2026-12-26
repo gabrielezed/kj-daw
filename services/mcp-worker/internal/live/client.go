@@ -24,6 +24,26 @@ func (e Error) Code() string { s, _ := e["code"].(string); return s }
 
 func Fail(code string) Error { return Error{"code": code, "message": "KJ worker: " + code} }
 
+// tooLarge names the limit, its value and what was sent. The caller adds where in the request it was.
+func tooLarge(what, limit string, actual, maximum int) Error {
+	return Error{"code": "limit", "message": fmt.Sprintf("%s is too long: %d bytes, at most %d. Nothing was sent", what, actual, maximum),
+		"details": Object{"limit": limit, "actual": strconv.Itoa(actual), "maximum": strconv.Itoa(maximum)}}
+}
+
+func spent() Error {
+	return Error{"code": "limit", "message": "This kj-mcp has used every request ID. Restart it",
+		"details": Object{"limit": "requestIds", "actual": strconv.FormatUint(^uint64(0), 10), "maximum": strconv.FormatUint(^uint64(0), 10)}}
+}
+
+// occupied says why a request did not go through now, and when to ask again. No wait helps a second connection.
+func occupied(message string, wait int) Error {
+	e := Error{"code": "busy", "message": message}
+	if wait > 0 {
+		e["details"] = Object{"retryAfterSeconds": wait}
+	}
+	return e
+}
+
 // Product is the KJ version this worker ships with. A test compares it with the build.
 const Product = "0.1.0-alpha.6"
 
@@ -144,7 +164,7 @@ func argFail(operation, field, received, expected, reason string) Error {
 
 func (c *Client) Connect(ctx context.Context, endpoint string, scopes any) (Object, Error) {
 	if c.ticket != "" {
-		return nil, Fail("busy")
+		return nil, occupied("This kj-mcp already holds a connection or a request for one. Read kj_session_status, or use kj_disconnect before connecting again", 0)
 	}
 	if pipe.PID(endpoint) == 0 {
 		return nil, argFail("kj_connect", "endpoint", fmt.Sprintf("%q", endpoint), "local KJ endpoint name (e.g. kj-live-v1-<pid>)", `invalid value for field "endpoint"`)
@@ -281,6 +301,9 @@ func (c *Client) Call(ctx context.Context, session, method, fields string, recor
 // maxRecords bounds every request but a script.
 const maxRecords = 70 * 1024
 
+// maxLine bounds each line of a request but the description of a project.
+const maxLine = 1024
+
 func scriptBody(source, args string) string {
 	return fmt.Sprintf("KJ-SCRIPT 1\n%d %d\n%s%s", len(source), len(args), source, args)
 }
@@ -294,20 +317,20 @@ func (c *Client) Script(ctx context.Context, session, fields, source, args strin
 		return nil, Fail("uncertain")
 	}
 	if c.id == ^uint64(0) {
-		return nil, Fail("limit")
+		return nil, spent()
 	}
 	c.id++
 	id := strconv.FormatUint(c.id, 10)
 	body := fmt.Sprintf("KJ-LIVE 1 %s script.run %s %s %s\n%s", id, session, c.ticket, fields, scriptBody(source, args))
 	if len(body) > pipe.MaxRequest {
-		return nil, Fail("limit")
+		return nil, tooLarge("The script with its arguments", "requestBytes", len(body), pipe.MaxRequest)
 	}
 	return c.send(ctx, &pending{id: id, body: []byte(body)}, "write")
 }
 
 func (c *Client) call(ctx context.Context, method, session, ticket, fields string, records []string, sequence string) (Object, Error) {
 	if c.id == ^uint64(0) {
-		return nil, Fail("limit")
+		return nil, spent()
 	}
 	c.id++
 	id := strconv.FormatUint(c.id, 10)
@@ -322,13 +345,30 @@ func (c *Client) call(ctx context.Context, method, session, ticket, fields strin
 	for i, line := range lines {
 		// A project description is one JSON line after its signature, bounded by the request alone.
 		document := i == 2 && lines[1] == "KJ-PLAN 1"
-		if len(line) > 1024 && !document || strings.ContainsAny(line, "\r\n\x00") {
-			return nil, Fail("limit")
+		var e Error
+		what, item := "the request line", "command"
+		if i >= 2 {
+			if lines[1] == "KJ-IMPORT 1" {
+				item = "file"
+			}
+			what = fmt.Sprintf("%s %d: the record", item, i-2)
 		}
+		if strings.ContainsAny(line, "\r\n\x00") {
+			e = Error{"code": "limit", "message": what + " holds a line break or a null character, which no field may contain. Nothing was sent",
+				"details": Object{"limit": "recordCharacters"}}
+		} else if len(line) > maxLine && !document {
+			e = tooLarge(what, "recordBytes", len(line), maxLine)
+		} else {
+			continue
+		}
+		if i >= 2 {
+			e["details"].(Object)[item] = json.Number(strconv.Itoa(i - 2))
+		}
+		return nil, e
 	}
 	body := []byte(strings.Join(lines, "\n") + "\n")
 	if len(body) > maxRecords {
-		return nil, Fail("limit")
+		return nil, tooLarge("The request", "requestBytes", len(body), maxRecords)
 	}
 	return c.send(ctx, &pending{id: id, body: body}, sequence)
 }
@@ -357,7 +397,7 @@ func (c *Client) send(ctx context.Context, p *pending, sequence string) (Object,
 	if err != nil {
 		switch {
 		case errors.Is(err, pipe.ErrBusy):
-			e = Fail("busy")
+			e = occupied("Another client is using the connection to KJ. Nothing was sent. Try again in a moment", 1)
 		case errors.Is(err, pipe.ErrFrame):
 			e = Fail("response")
 		case errors.Is(err, context.DeadlineExceeded):

@@ -210,6 +210,12 @@ TEST_CASE("Audio worker enforces aggregate reservations and cancels queued or ru
         jobs.submit_render("owner", "small", pinned, short_range);
         jobs.submit_render("owner", "fourth", pinned, short_range);
         CHECK_THROWS_AS(jobs.submit_render("owner", "busy", pinned, short_range), AudioBusy);
+        try {
+            jobs.submit_render("owner", "busy", pinned, short_range);
+        } catch (const AudioBusy& full) {
+            CHECK(full.active == AudioJobs::active_limit);
+            CHECK(full.kept >= full.active);
+        }
         CHECK(jobs.cancel("owner", "second", AudioJobKind::render).state == AudioJobState::cancelled);
         const auto deadline = AudioJobs::Clock::now() + 3s;
         while (jobs.status("owner", "big", AudioJobKind::render).state == AudioJobState::queued &&
