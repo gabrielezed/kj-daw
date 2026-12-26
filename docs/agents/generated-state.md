@@ -18,10 +18,10 @@ Older profiles stay for older clients. New clients use the widest.
 | Command | Operations | Queries |
 | --- | --- | --- |
 | `discover` | 37 | 1 |
-| `discover-production` | 45 | 1 |
-| `discover-devices` | 47 | 1 |
-| `discover-assets` | 52 | 3 |
-| `discover-patterns` | 67 | 7 |
+| `discover-production` | 44 | 1 |
+| `discover-devices` | 46 | 1 |
+| `discover-assets` | 51 | 3 |
+| `discover-patterns` | 66 | 7 |
 | `discover-routing` | 141 | 11 |
 
 ## Operations in `discover-routing`
