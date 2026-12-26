@@ -1153,7 +1153,8 @@ bool Workspace::verify_production(const juce::File& folder) {
             row->mouseUp(mouse(*row, name));
             require(in_view(2), "The send did not lead to its group");
             require(image(mixer, run.getChildFile("mixer-groups-sixteen.png"), 1), "Sixteen groups capture failed");
-            while (*state.view.project != *before) dispatch(undo);
+            for (int i = 0; i < 40 && state.view.project->groups.size() > before->groups.size(); ++i) dispatch(undo);
+            require(state.view.project->groups == before->groups && state.view.project->tracks == before->tracks, "Undo did not restore the routing");
             require(strips().size() == 1 && levels(), "Undo left strips of groups that are gone");
         }
         const auto bus_file = run.getChildFile("bus.kj");
