@@ -1,0 +1,125 @@
+#include <kj/live_midi.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <thread>
+#include <vector>
+
+namespace {
+using namespace kj;
+
+MidiInputEvent message(std::initializer_list<std::uint8_t> bytes) {
+    return parse_midi_input({bytes.begin(), bytes.size()}, 0).value();
+}
+
+TEST_CASE("MIDI input rejects malformed and system traffic before enqueue", "[unit][live-midi]") {
+    CHECK_FALSE(parse_midi_input({}, 0));
+    for (unsigned status = 0xf0; status <= 0xff; ++status) {
+        const std::uint8_t bytes[]{static_cast<std::uint8_t>(status), 0, 0};
+        CHECK_FALSE(parse_midi_input(bytes, 0));
+        CHECK_FALSE(parse_midi_input({bytes, 1}, 0));
+    }
+    const std::uint8_t truncated[]{0x90, 60};
+    const std::uint8_t invalid[]{0x80, 60, 128};
+    CHECK_FALSE(parse_midi_input(truncated, 0));
+    CHECK_FALSE(parse_midi_input(invalid, 0));
+    CHECK(message({0xef, 127, 127}).message.velocity == 16383);
+    CHECK(message({0xdf, 83}).channel == 16);
+    CHECK_FALSE(message({0x90, 60, 0}).message.on);
+}
+
+TEST_CASE("Independent producers retain chords and release by source and channel", "[unit][live-midi]") {
+    MidiInputQueue<> a, b;
+    std::thread first([&] {
+        a.push(message({0x90, 60, 99}));
+        a.push(message({0x91, 64, 87}));
+        a.push(message({0xb0, 64, 127}));
+        a.push(message({0x80, 60, 0}));
+        a.push(message({0x91, 64, 0}));
+    });
+    std::thread second([&] { b.push(message({0x90, 60, 70})); });
+    first.join();
+    second.join();
+    LiveKeys left, right;
+    std::uint64_t tokens{};
+    std::vector<ProcessorEvent> heard;
+    const auto emit = [&](ProcessorEvent event) { heard.push_back(event); };
+    const auto play = [&](auto& queue, LiveKeys& keys) {
+        queue.drain(10000, 48000, 128, [&] { keys.release(0, emit); },
+                    [&](MidiInputEvent input) { return keys.apply(input, tokens, emit); });
+    };
+    play(a, left);
+    play(b, right);
+    REQUIRE(heard.size() == 4);
+    CHECK(heard[0].velocity == 99);
+    CHECK(heard[2].occurrence == heard[1].occurrence);
+    CHECK_FALSE(heard[2].on);
+    b.reset();
+    play(b, right);
+    REQUIRE(heard.size() == 9);
+    CHECK(heard[4].occurrence == heard[3].occurrence);
+    CHECK_FALSE(heard[4].on);
+    CHECK(heard[7].velocity == 8192);
+    a.push(message({0xb0, 64, 0}));
+    play(a, left);
+    REQUIRE(heard.size() == 10);
+    CHECK(heard.back().occurrence == heard.front().occurrence);
+    CHECK_FALSE(heard.back().on);
+}
+
+TEST_CASE("Overflow discards stale attacks and releases sounding notes", "[unit][live-midi]") {
+    MidiInputQueue<2> queue;
+    LiveKeys keys;
+    unsigned starts{}, ends{};
+    std::uint64_t tokens{};
+    const auto emit = [&](ProcessorEvent event) {
+        if (event.kind == ProcessorEventKind::note) ++(event.on ? starts : ends);
+    };
+    const auto drain = [&](bool space) {
+        queue.drain(10000, 48000, 128, [&] { keys.release(0, emit); },
+                    [&](MidiInputEvent input) { return space && keys.apply(input, tokens, emit); });
+    };
+    for (const bool overflow : {true, false}) {
+        REQUIRE(queue.push(message({0x90, 60, 100})));
+        drain(true);
+        REQUIRE(queue.push(message({0x90, 61, 100})));
+        REQUIRE(queue.push(message({0x90, 62, 100})));
+        if (overflow) CHECK_FALSE(queue.push(message({0x80, 60, 0})));
+        drain(overflow);
+        CHECK(starts == ends);
+    }
+    CHECK(ends == 2);
+}
+
+TEST_CASE("MIDI arrival maps to a one-buffer delay within one frame", "[unit][live-midi]") {
+    for (const unsigned rate : {44100u, 48000u})
+        for (const unsigned frames : {128u, 512u})
+            for (unsigned i = 0; i < frames; ++i) {
+                const auto age = ((frames - i) * 1000000u + rate / 2) / rate;
+                REQUIRE(midi_offset(20000 - age, 20000, rate, frames) == i);
+            }
+    CHECK(midi_offset(10001, 10000, 48000, 128) == 128);
+}
+}
+
+TEST_CASE("Channel mode releases respect sustain and physically held keys", "[unit][live-midi]") {
+    for (const std::uint8_t control : std::array<std::uint8_t, 3>{120, 121, 123}) {
+        LiveKeys keys;
+        std::uint64_t tokens{};
+        std::vector<std::uint64_t> ended;
+        const auto send = [&](std::initializer_list<std::uint8_t> bytes) {
+            REQUIRE(keys.apply(message(bytes), tokens, [&](ProcessorEvent event) {
+                if (event.kind == ProcessorEventKind::note && !event.on) ended.push_back(event.occurrence);
+            }));
+        };
+        send({0xb0, 64, 127});
+        send({0x90, 60, 127});
+        send({0x90, 60, 96});
+        send({0x80, 60, 0});
+        CHECK(ended.empty());
+        send({0xb0, control, 0});
+        REQUIRE(ended.size() == (control == 121 ? 1u : 2u));
+        send({0x80, 60, 0});
+        REQUIRE(ended.size() == 2);
+        CHECK(ended[0] == 1);
+        CHECK(ended[1] == 2);
+    }
+}
