@@ -1,7 +1,9 @@
 #pragma once
 
 #include <kj/asset_media.hpp>
+#include <kj/sound_tags.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -29,6 +31,14 @@ struct SoundFacts {
     bool operator==(const SoundFacts&) const = default;
 };
 
+// ADR-116: how far the analysis of a sound got. The tags of one that is done can still be empty.
+struct SoundAnalysis {
+    enum class State { waiting, done, failed };
+    State state{};
+    std::string problem{};
+    std::optional<double> peak_dbfs{}; // Empty for silence too.
+};
+
 // ADR-115: one sound of the library. The ID is the SHA-256 of the file, so copies are one sound and a renamed file keeps it.
 struct LibrarySound {
     std::string id, name;
@@ -39,6 +49,9 @@ struct LibrarySound {
     std::size_t copies{1};
     bool available{};
     bool own{}; // Some copy lies in the folder of KJ.
+    SoundTags tags{}; // Detected, with the corrections of the musician.
+    SoundAnalysis analysis{};
+    std::optional<int> transpose{}; // Semitones to the key of the search that found it.
 };
 
 struct LibraryFolder {
@@ -52,7 +65,9 @@ struct LibraryFolder {
 };
 
 struct LibraryFilter {
-    std::string text{};   // Every word must appear in the name or the folder, in any order.
+    // Every word must appear in the name or the folder, in any order. A word such as `kind:loop`, `root:48`, `key:Am`,
+    // `transpose:2`, `tempo:85-95`, `length:0-2` or `confidence:80` asks for a tag instead.
+    std::string text{};
     std::string source{}; // The name of one folder.
 };
 
@@ -82,15 +97,24 @@ public:
 
     // Reads what changed in the folders. Files that kept their size and date are not read again.
     void scan(std::stop_token = {});
-    // The same on a thread of the library. A scan that runs already starts again afterwards.
+    // The same on a thread of the library, which then analyzes the sounds. A scan that runs already starts again afterwards.
     void start_scan();
     void stop();
-    struct Progress { bool running{}; std::size_t read{}; };
+    struct Progress {
+        bool running{}; // The scan
+        std::size_t read{};
+        bool analyzing{};
+        std::size_t waiting{}; // Sounds left to analyze.
+    };
     Progress progress() const;
+    std::uint64_t changes() const noexcept { return changes_; } // Grows when `list` can answer differently.
 
-    std::vector<LibrarySound> list(const LibraryFilter& = {}) const; // By name.
+    // By name. `unknown` counts the sounds left out only because a tag that the filter needs is not known.
+    std::vector<LibrarySound> list(const LibraryFilter& = {}, std::size_t* unknown = nullptr) const;
     LibrarySound find(std::string_view id) const;
     struct Loaded { std::string name; std::shared_ptr<const AudioAssetContent> content; };
+    // Where a copy of the sound lies now, for the local user only. Empty when no copy is there.
+    std::filesystem::path file(std::string_view id) const;
     // Decodes a sound for a project. Refuses a file that changed since it was indexed.
     Loaded load(std::string_view id) const;
     // Keeps a recording in the folder of KJ. `added` is false when the folder has it already.
@@ -98,6 +122,14 @@ public:
     Added add(const AudioAssetContent&, std::string_view name);
     // Moves the copies in the folder of KJ to its folder `Removed`. Refuses a sound that lies only in an added folder.
     LibrarySound remove(std::string_view id);
+
+    // Finds the tags of the sounds that have none yet, one at a time.
+    void analyze(std::stop_token = {});
+    // Forgets what the analysis found for one sound, so that it comes first in the next one.
+    LibrarySound forget_analysis(std::string_view id);
+    // What the musician says about a sound: `kind`, `root`, `key` or `tempo` with its value, or `none`. An empty value
+    // returns to the detected one. Kept by content, so it survives a new analysis, a new name and a removed folder.
+    LibrarySound set_tag(std::string_view id, std::string_view field, std::string_view value);
 
     const std::filesystem::path& own_folder() const noexcept { return own_; }
 
@@ -117,14 +149,27 @@ private:
         std::string problem{};
     };
     using Files = std::map<std::string, File>; // By full path.
+    struct Analyzed {
+        std::string problem; // Why it could not be analyzed.
+        std::optional<double> peak_dbfs{};
+        SoundTags tags{};
+    };
+    using Corrections = std::map<std::string, std::map<std::string, std::string>, std::less<>>; // By ID, then by field.
 
     std::vector<LibraryFolder> folders_locked() const;
-    std::vector<LibrarySound> list_locked(const LibraryFilter&, std::string_view id) const;
+    std::vector<LibrarySound> list_locked(const LibraryFilter&, std::string_view id, std::size_t* unknown = nullptr) const;
     std::vector<std::filesystem::path> read_folder_list() const;
     void use_folders(const std::vector<std::filesystem::path>& added);
     void edit_folders(const std::function<void(std::vector<std::filesystem::path>&)>&);
     void read_index() const;
     void write_index() const;
+    void read_analysis() const;
+    void write_analysis() const;
+    Corrections read_corrections() const;
+    void refresh_corrections() const;
+    std::optional<std::string> next_to_analyze(std::vector<std::string>& queue);
+    std::optional<Analyzed> analyze_sound(const std::string& id, const std::stop_token&) const;
+    void run_analysis(const std::stop_token&, bool background);
     void run_scan(std::stop_token);
     void scan_root(const std::filesystem::path&, std::uint64_t number, const std::vector<std::filesystem::path>& others, const std::stop_token&);
     void settle(const std::string& root, LibraryFolder::State, std::string problem, std::uint64_t number, bool complete);
@@ -139,8 +184,13 @@ private:
     mutable Files files_; // Reading the index fills it.
     Formats formats_;
     std::uint64_t scan_number_{};
+    mutable std::atomic<std::uint64_t> changes_{};
     Progress progress_;
-    bool again_{};
+    bool again_{}, working_{}; // The thread has to scan again, and it has not finished.
+    std::mutex analysis_lock_; // One analysis at a time.
+    mutable std::map<std::string, Analyzed, std::less<>> analyzed_;
+    mutable Corrections corrections_;
+    std::vector<std::string> first_; // To analyze before the others.
     mutable std::map<std::string, std::weak_ptr<const AudioAssetContent>, std::less<>> loaded_;
     std::jthread worker_;
 };

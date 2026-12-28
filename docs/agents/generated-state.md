@@ -78,7 +78,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless query PROJECT KIND [NAME=VALUE...]`
 - `kj-headless list-assets PROJECT [AFTER_ID LIMIT]`
 - `kj-headless item-levels PROJECT`
-- `kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]]`
+- `kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]] [--cuts [OFFSET LIMIT]]`
 - `kj-headless fit PROJECT REGION_ID [--base TRACK[,TRACK...]] [--bpm BPM]`
 - `kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS`
 - `kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS`
@@ -92,6 +92,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless library-list [TEXT [FOLDER_NAME]]`
 - `kj-headless library-add PROJECT ASSET_ID [NAME]`
 - `kj-headless library-remove SOUND_ID`
+- `kj-headless library-analyze [SOUND_ID] | library-set-tag SOUND_ID kind|root|key|tempo [VALUE|none]`
 - `kj-headless import-audio PROJECT WAV NAME [--report]`
 - `kj-headless restore-audio PROJECT ASSET_ID WAV`
 - `kj-headless import-midi PROJECT MIDI OUTPUT [--report]`
@@ -112,8 +113,8 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 
 ## MCP tools
 
-45 tools for the full desktop method table via `services/mcp-worker`. Approval and discovery determine the available subset: `kj_analyze_asset`, `kj_analyze_audio`, `kj_analyze_fit`, `kj_analyze_tracks`, `kj_assets_import`, `kj_assets_import_files`, `kj_audio_discover`, `kj_audio_job`, `kj_commit_transaction`, `kj_connect`, `kj_device_status`, `kj_disconnect`, `kj_discover_operations`, `kj_export_tracks`, `kj_export_wav`, `kj_files_cancel`, `kj_files_status`, `kj_history`, `kj_library_add_asset`, `kj_library_list`, `kj_library_rescan`, `kj_list_sessions`, `kj_midi_inputs`, `kj_presets_export`, `kj_presets_import`, `kj_presets_remove`, `kj_presets_rename`, `kj_presets_save`, `kj_preview_transaction`, `kj_project_apply`, `kj_project_plan`, `kj_project_save`, `kj_project_save_as`, `kj_query`, `kj_redo`, `kj_render_audio`, `kj_render_to_audio`, `kj_resolve_write`, `kj_run_script`, `kj_runtime_discover`, `kj_session_status`, `kj_transport_control`, `kj_transport_latency`, `kj_transport_status`, `kj_undo`.
+47 tools for the full desktop method table via `services/mcp-worker`. Approval and discovery determine the available subset: `kj_analyze_asset`, `kj_analyze_audio`, `kj_analyze_fit`, `kj_analyze_tracks`, `kj_assets_import`, `kj_assets_import_files`, `kj_audio_discover`, `kj_audio_job`, `kj_commit_transaction`, `kj_connect`, `kj_device_status`, `kj_disconnect`, `kj_discover_operations`, `kj_export_tracks`, `kj_export_wav`, `kj_files_cancel`, `kj_files_status`, `kj_history`, `kj_library_add_asset`, `kj_library_analyze`, `kj_library_list`, `kj_library_rescan`, `kj_library_set_tag`, `kj_list_sessions`, `kj_midi_inputs`, `kj_presets_export`, `kj_presets_import`, `kj_presets_remove`, `kj_presets_rename`, `kj_presets_save`, `kj_preview_transaction`, `kj_project_apply`, `kj_project_plan`, `kj_project_save`, `kj_project_save_as`, `kj_query`, `kj_redo`, `kj_render_audio`, `kj_render_to_audio`, `kj_resolve_write`, `kj_run_script`, `kj_runtime_discover`, `kj_session_status`, `kj_transport_control`, `kj_transport_latency`, `kj_transport_status`, `kj_undo`.
 
 ## Desktop actions
 
-The desktop constructs 130 command types; 126 map to registered operations. The [desktop action manifest](../engineering/desktop-actions.md) lists them per source file. Local commands, each a [justified exception](../specifications/05-universal-api.md#full-api-coverage-invariant): `AdmitAudioAsset`, `ReattachAudioAsset`, `CheckpointDeviceState`, `CheckpointInsertState`.
+The desktop constructs 131 command types; 127 map to registered operations. The [desktop action manifest](../engineering/desktop-actions.md) lists them per source file. Local commands, each a [justified exception](../specifications/05-universal-api.md#full-api-coverage-invariant): `AdmitAudioAsset`, `ReattachAudioAsset`, `CheckpointDeviceState`, `CheckpointInsertState`.

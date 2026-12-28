@@ -64,11 +64,11 @@ enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list, relations_list, connections_list,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, instruments_list, inserts_list, automation_list,
-    timing_position, device_describe, device_query, device_values, device_match, item_instrument, presets_list, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
+    timing_position, device_describe, device_query, device_values, device_match, item_instrument, notes_outside_key, presets_list, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
     project_save, project_save_as, export_wav, export_tracks, files_status, files_cancel,
     preset_save, preset_rename, preset_remove, preset_export, preset_import,
-    library_list, library_rescan, library_add,
+    library_list, library_rescan, library_add, library_set_tag, library_analyze,
     script_run, script_status, script_commit, script_cancel, script_release,
     runtime_discover, transport_status, device_status, midi_inputs,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
@@ -151,6 +151,8 @@ inline constexpr struct MethodInfo {
     {"devices.value-for-text", "project.read", "revision channelId slotId \"parameter\" \"text\"", "device_value_for_text"},
     // ADR-098: what tracks.add-from-item would make of an audio item. Also requires audio.analyze.
     {"devices.from-item", "project.read", "revision regionId \"type\" [startFrame endFrame] [slices]", "instrument_from_item"},
+    // #224: notes of a track whose heard pitch lies outside a key and scale. Requires audio.analyze when reading bound audio.
+    {"tracks.notes-outside-key", "project.read", "revision trackId \"key\" scale offset limit", "notes_outside_key"},
     // ADR-079: the user's preset library. devices.apply-preset and inserts.apply-preset use its IDs in a transaction.
     {"presets.list", "project.read", "revision offset limit [\"type\"]", "presets"},
     {"ui.selection.get", "project.read", "", "selection"},
@@ -191,6 +193,9 @@ inline constexpr struct MethodInfo {
     {"library.list", "library.read", "offset limit \"text\" [\"folder\"]"},
     {"library.rescan", "library.read", ""},
     {"library.add-asset", "library.add", "baseRevision assetId [\"name\"]"},
+    // ADR-116: a corrected tag holds until it returns to the detected one, without a value.
+    {"library.set-tag", "library.add", "soundId kind|root|key|tempo [\"value\"]"},
+    {"library.analyze", "library.read", "soundId"},
     // SCRIPT-001 (ADR-084): one Lua program, run on a private candidate. Preview and commit also need project.write.
     {"script.run", "project.read", "baseRevision check|read|preview|commit seed|- [\"step\"] + KJ-SCRIPT source and arguments"},
     {"script.status", "authorized", "runId"},
@@ -219,7 +224,7 @@ inline constexpr struct MethodInfo {
     {"render.release", "audio.render", "jobId"},
     {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames|section [startFrame endFrame | \"section\"] [analyzers all|ID,... [bars] [events] [compare renderId|stems trackId,...]]"},
     {"analysis.tracks", "audio.analyze", "baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] barsPerSection all|ID,... [mixOnly | trackId,...] [+ KJ-EDIT batch for candidate]"},
-    {"analysis.asset", "audio.analyze", "baseRevision assetId full|frames [startFrame endFrame] [summary [phraseOffset]]"},
+    {"analysis.asset", "audio.analyze", "baseRevision assetId full|frames [startFrame endFrame] [summary [phraseOffset]] [cuts [cutOffset]]"},
     {"analysis.fit", "audio.analyze", "baseRevision regionId milliBpm|0 [trackId,...]"},
     {"analysis.list", "audio.analyze", ""},
     {"analysis.status", "audio.analyze", "jobId"},
@@ -344,6 +349,9 @@ inline juce::Array<var> method_fields(Method method) {
         };
         return {revision, field("regionId", "id"), field("type", "string"), frame("startFrame"), frame("endFrame"), field("slices", "flag", true)};
     }
+    case notes_outside_key:
+        return {revision, field("trackId", "id"), field("key", "string"),
+                choices("scale", {"major", "minor", "harmonic-minor"}), offset, limit};
     case presets_list: return {revision, offset, limit, field("type", "string", true)};
     case preset_save: return {base, field("channelId", "id"), field("slotId", "id"), field("name", "string")};
     case preset_rename: return {field("preset", "digest"), field("name", "string")};
@@ -362,6 +370,8 @@ inline juce::Array<var> method_fields(Method method) {
         return {offset, limit, text, folder};
     }
     case library_add: return {base, field("assetId", "id"), field("name", "string", true)};
+    case library_set_tag: return {field("soundId", "digest"), choices("tag", {"kind", "root", "key", "tempo"}), field("value", "string", true)};
+    case library_analyze: return {field("soundId", "digest")};
     case plan_document: return {base, field("description", "document")};
     case apply_document: return {base, field("step", "string", true), field("short", "flag", true), field("description", "document")};
     case preview: return {base, field("short", "flag", true), named_batch()};
@@ -471,7 +481,8 @@ inline juce::Array<var> method_fields(Method method) {
             return result;
         };
         return {base, field("assetId", "id"), choices("range", {"full", "frames"}), frame("startFrame"), frame("endFrame"),
-            field("summary", "flag", true), field("phraseOffset", "integer", true)};
+            field("summary", "flag", true), field("phraseOffset", "integer", true),
+            field("cuts", "flag", true), field("cutOffset", "integer", true)};
     }
     case analysis_fit: {
         auto tempo = field("milliBpm", "integer");

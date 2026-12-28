@@ -9,7 +9,7 @@ Preserve projects, listening archives and builds.
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and track table ([ADR-056](../decisions/0056-track-table.md)): VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md): owner listening, recorded voices.
 - **AUTO-002, MIDI-004** [ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md) listening, MIDI files in live and MCP.
-- **MIDI-IO-001** (#170): A in main. [Check hardware](../verification/windows-midi-input.md), then B, recording into clips. **UX-009** #254: owner check.
+- **MIDI-IO-001** B PR #270, astra/midi-recording. C after merge. **UX-009** owner check.
 - **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)).
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)): listening, tempo-following lengths.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
@@ -17,7 +17,7 @@ Preserve projects, listening archives and builds.
 - **API-004-EXPORT, TIME-003** (#78, #82, #255): check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), [FLAC/OGG](../decisions/0111-audio-export-formats.md); then MP3.
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): agent use.
 - **CHOP-002, AGENT-003** (#222, #223, #228, #243-#245): owner check with commercial editors.
-- **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): tags, tab.
+- **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): class, presets.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 - **ENGINE-002** [CPU load](../decisions/0103-cpu-load-of-devices.md) (#156): owner check.
 
@@ -27,9 +27,10 @@ Preserve projects, listening archives and builds.
 
 ## Next candidates
 
+- **HISTORY-006, VARIANT-002** [variants](../specifications/19-variants-and-history.md), [plan](https://github.com/gabrielezed/kj-daw/issues/286): [switch measured](../verification/song-switch.md).
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56) (VERIFY): agent task passed ([record](../verification/windows-mcp.md)). Next: native consent, owner listening.
 - **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
-- **Bug issues** #124, #140, #155, #180, #183 to #187, #216, #218, #238 to #240, [#219](../decisions/0094-a-folder-for-each-new-project.md), #227, #242: fixed; owner checks: alerts, tails, slices, plug-ins (#150), Alt+Tab.
+- **Fixed bugs** from #124 to #242, [#219](../decisions/0094-a-folder-for-each-new-project.md). Owner checks: alerts, tails, slices, plug-ins (#150), Alt+Tab.
 - **#111** [readable values](../decisions/0078-readable-device-values.md), [presets](../decisions/0079-device-presets.md), [files](../decisions/0080-preset-files.md): vendors.
 - **ROUTE-003** [several sends](../decisions/0076-several-sends-per-track.md) (#153): owner check, automation.
 - **RENDER-001** [Render to Audio](../decisions/0075-render-to-audio.md) (#152) with VST3, **UX-008** Settings (#171, #128): owner checks.

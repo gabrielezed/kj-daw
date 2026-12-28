@@ -497,7 +497,7 @@ struct MixRamp {
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,
                               std::stop_token = {}, bool offline = false, ProcessorDomain* = nullptr,
                               std::span<const ProcessorBinding> = {}, std::optional<Tick> until = std::nullopt,
-                              std::optional<Tick> at_least = std::nullopt);
+                              std::optional<Tick> at_least = std::nullopt, TrackId monitored = {});
 // Plays the inputs of every track that has one, without end. For the projects that monitoring_project() makes.
 PlaybackPlan prepare_live_inputs(const Project&, unsigned sample_rate, const DeviceCatalog&, std::stop_token = {},
                                  ProcessorDomain* = nullptr, std::span<const ProcessorBinding> = {});
@@ -516,7 +516,8 @@ struct LoopTempo {
 // the project. A place on a tempo ramp takes the tempo at the start of its placement.
 LoopTempo pattern_loop_tempo(const Project&, PatternId, Tick playhead, std::optional<unsigned> chosen = {});
 PlaybackPlan prepare_pattern_playback(const Project&, PatternId, const LoopTempo&, unsigned sample_rate, const DeviceCatalog&,
-                                      std::stop_token = {}, ProcessorDomain* = nullptr, std::span<const ProcessorBinding> = {});
+                                      std::stop_token = {}, ProcessorDomain* = nullptr, std::span<const ProcessorBinding> = {},
+                                      TrackId monitored = {});
 PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned rate, unsigned pitch, unsigned velocity,
                               const Project* = nullptr);
 // The recording as it is, or a part of it, on request with a click on each beat of a tempo (ADR-063).

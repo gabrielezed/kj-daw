@@ -11,6 +11,7 @@
 #include <kj/audio_jobs.hpp>
 #include <kj/analysis.hpp>
 #include <kj/asset_media.hpp>
+#include <kj/media_services.hpp>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -2100,6 +2101,40 @@ private:
 };
 } // namespace
 
+// The Agents section with clients that a verification run cannot connect.
+void verify_agent_settings(const juce::File& run) {
+    Theme theme;
+    theme.apply(true);
+    bool access = true, at_start = false, alerts = true;
+    std::vector<AgentSettings::Client> clients;
+    std::vector<std::unique_ptr<SettingsSection>> pages;
+    pages.push_back(std::make_unique<AgentSettings>(theme, AgentSettings::Link{
+        [&] { return access; }, [&] { return at_start; }, [&] { return alerts; },
+        [] { return juce::String("No alert sent yet"); }, [&] { return clients; },
+        [&](bool value) { access = value; }, [&](bool value) { at_start = value; }, [&](bool value) { alerts = value; },
+        [&] { clients.clear(); }, [&] { at_start = false; alerts = true; }}));
+    SettingsPanel panel(theme, std::move(pages));
+    panel.setLookAndFeel(&theme);
+    panel.show("Agents");
+    auto* revoke = control<juce::Button>(panel, "Revoke All");
+    auto* start = control<juce::Button>(panel, "Local access when KJ starts");
+    require(revoke && !revoke->isEnabled() && start && !start->getToggleState(), "Agents starts with wrong values");
+    const auto height = panel.current().getHeight();
+    clients = {{"Claude Code - Allow All", "Read musical material, Edit musical material and use shared undo, Control playback"},
+               {"Codex", "Read musical material"}};
+    start->setToggleState(true, juce::sendNotificationSync);
+    panel.sync();
+    require(at_start && revoke->isEnabled() && panel.current().getHeight() > height, "The connected clients are not listed");
+    require(image(panel, run.getChildFile("settings-agents.png"), 2.0f), "Cannot capture Agents");
+    theme.apply(false);
+    panel.apply_theme();
+    require(image(panel, run.getChildFile("settings-agents-light.png"), 2.0f), "Cannot capture the light Agents");
+    revoke->onClick();
+    panel.sync();
+    require(clients.empty() && !revoke->isEnabled() && panel.current().getHeight() == height && access, "Revoking did not clear the list");
+    panel.setLookAndFeel(nullptr);
+}
+
 // #171: the Settings window, the menus and the toolbar show one value, which survives a restart.
 void Workspace::verify_settings(const juce::File& run) {
     const auto file = run.getChildFile("window.settings");
@@ -2167,7 +2202,12 @@ void Workspace::verify_settings(const juce::File& run) {
 
         auto* search = control<juce::TextEditor>(panel, "Search settings");
         auto* rows = control<juce::ListBox>(panel, "Settings sections");
-        require(search && rows && rows->getListBoxModel()->getNumRows() == 5, "The sections or the search are missing");
+#ifdef _WIN32
+        constexpr int section_count = 6; // Agents reach KJ only on Windows.
+#else
+        constexpr int section_count = 5;
+#endif
+        require(search && rows && rows->getListBoxModel()->getNumRows() == section_count, "The sections or the search are missing");
         const auto type = [&](const char* words) {
             search->setText(words, false);
             search->onTextChange();
@@ -2182,7 +2222,7 @@ void Workspace::verify_settings(const juce::File& run) {
         require(panel.current().getName() == "Editing" && !host->transport.attempted_open(), "Search did not open its section");
         require(image(panel, run.getChildFile("settings-search.png"), 2.0f), "Cannot capture the search");
         require(type("nothing like this") == 0, "Search found a missing setting");
-        require(type("") == 5, "Clearing the search lost the sections");
+        require(type("") == section_count, "Clearing the search lost the sections");
         // The least window still reaches every control.
         panel.setSize(SettingsPanel::least_width, SettingsPanel::least_height);
         auto* view = panel.current().findParentComponentOfClass<juce::Viewport>();
@@ -2193,13 +2233,34 @@ void Workspace::verify_settings(const juce::File& run) {
         panel.show("Editing");
         for (const auto* name : {"1/4", "Instrument mode", "Previews follow automation"}) click(*host, name);
         require(image(panel, run.getChildFile("settings-editing.png"), 2.0f), "Cannot capture Editing");
-        panel.show("Saving");
+        panel.show("Projects");
+        require(lit(*host, "NEW PROJECT") && !lit(*host, "LAST PROJECT") && !host->opens_last(), "KJ does not start with a new project");
+        click(*host, "LAST PROJECT");
+        require(host->opens_last() && lit(*host, "LAST PROJECT") && !lit(*host, "NEW PROJECT"), "The project at the start was not chosen");
         require(lit(*host, "2 MIN") && host->autosave_minutes == 2, "Autosave does not start at two minutes");
         click(*host, "5 MIN");
         require(host->projects_folder().getFileName() == "KJ Projects", "New projects have no folder of their own");
         host->set_projects_folder(run.getChildFile("Songs"));
         panel.sync();
-        require(image(panel, run.getChildFile("settings-saving.png"), 2.0f), "Cannot capture Saving");
+        require(image(panel, run.getChildFile("settings-projects.png"), 2.0f), "Cannot capture Projects");
+#ifdef _WIN32
+        panel.show("Agents");
+        require(!host->live.enabled() && !lit(*host, "Local access") && !lit(*host, "Local access when KJ starts") &&
+                    lit(*host, "System notifications"), "Agents shows wrong values");
+        host->start_live();
+        require(!host->live.enabled(), "Local access started without the musician's choice");
+        for (const auto* name : {"Local access when KJ starts", "System notifications", "Local access"}) click(*host, name);
+        require(host->live.enabled() && !host->notifications.is_enabled(), "Agents was not applied");
+        host->dispatch(system_notifications);
+        host->dispatch(live_disable);
+        panel.sync();
+        require(lit(*host, "System notifications") && !lit(*host, "Local access"), "The window missed a change in the Session menu");
+        host->dispatch(live_enable);
+        click(*host, "Restore Defaults");
+        require(host->live.enabled() && !lit(*host, "Local access when KJ starts") && host->opens_last(),
+                "Restoring Agents ended the access of now or changed another section");
+        for (const auto* name : {"Local access when KJ starts", "System notifications"}) click(*host, name);
+#endif
         require(host->state.view.project == project && !host->state.dirty() && !host->state.history_available(false),
                 "A setting changed the project");
     }
@@ -2208,20 +2269,32 @@ void Workspace::verify_settings(const juce::File& run) {
         const auto host = start(prefs);
         require(!host->dark && host->dock_mixer && host->layout_choice.getSelectedId() == 2 && host->snap.getSelectedId() == 3 &&
                     !host->roll.typing_keyboard && host->transport.auditions_follow_automation() && host->autosave_minutes == 5 &&
-                    host->projects_folder() == run.getChildFile("Songs"),
+                    host->projects_folder() == run.getChildFile("Songs") && host->opens_last(),
                 "A restart lost the settings");
+#ifdef _WIN32
+        require(!host->live.enabled() && !host->notifications.is_enabled(), "A restart lost the notifications setting");
+        host->start_live();
+        require(host->live.enabled() && host->live.connections().empty(), "Local access did not start with KJ");
+        host->stop_live();
+#endif
         for (const auto* key : {"darkTheme", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
         prefs.setValue("snapRestore", 99);
     }
     {
         // The destructor above wrote its own values, so damage the file once more before the start.
         juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
-        for (const auto* key : {"darkTheme", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
+        for (const auto* key : {"darkTheme", "workspaceLayout", "browserWidth", "audioDevice", "openLastProject", "localAccessAtStart"})
+            prefs.setValue(key, "damaged");
         prefs.setValue("snap", 99);
         const auto host = start(prefs);
         require(host->dark && host->layout_choice.getSelectedId() == 0 &&
                     host->browser_width == default_browser_width && host->snap.getSelectedId() == 1, "A damaged value did not fall back");
         require(host->dock_mixer && host->transport.auditions_follow_automation(), "A damaged value changed a sound one");
+        host->start_live();
+        require(!host->opens_last(), "A damaged value opens the last project");
+#ifdef _WIN32
+        require(!host->live.enabled(), "A damaged value gave local access");
+#endif
     }
     require(file.replaceWithText("<PROPERTIES><VALUE name="), "Cannot damage the settings file");
     juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
@@ -2424,6 +2497,63 @@ bool Workspace::verify(const juce::File& folder) {
         setSize(1280, 800);
         require(dark && !rack_window.isVisible() && !patterns.isVisible(), "Unexpected startup workspace");
         {
+            // Drive the real transport without a driver. The stamp is shared by
+            // the typing producer and the callback, independent of runner load.
+            auto studio = std::make_unique<Workspace>(state.devices, nullptr, true);
+            studio->setSize(1280, 800);
+            auto& engine = studio->transport;
+            engine.verify_device(48000, 480);
+            auto& model = studio->state;
+            const TrackId destination{model.commit({AddTrack{"Take"}}).front()};
+            model.selection.track = destination;
+            const auto prior = model.view.revision;
+            engine.count_in = true;
+            engine.verify_stamp = 1000000;
+            studio->dispatch(typing_keys);
+            studio->dispatch(record_midi);
+            for (int attempt = 0; attempt < 4000 && !engine.running(); ++attempt) {
+                studio->timerCallback();
+                juce::Thread::sleep(1);
+            }
+            require(engine.running() && engine.counting(), "MIDI count-in unavailable on an empty track");
+            std::array<float, 480> left{}, right{};
+            const auto advance = [&](int blocks) {
+                for (int i = 0; i < blocks; ++i) {
+                    engine.verify_stamp += 10000;
+                    engine.verify_callback(left, right);
+                }
+            };
+            for (int i = 0; i < 2000 && engine.counting(); ++i) advance(1);
+            require(!engine.counting() && engine.position().value == 0, "Count-in moved the playhead");
+            advance(10);
+            require(studio->roll.typing_key(juce::KeyPress('Z')), "Typing on an empty track failed");
+            advance(50);
+            require(model.view.revision == prior && !engine.midi_pass()->capture.events().empty(), "Held note was lost or committed early");
+            studio->roll.release_key('Z');
+            studio->dispatch(record_midi);
+            advance(1);
+            studio->timerCallback();
+            require(model.view.revision == prior + 1 && model.view.project->sources.size() == 1, "MIDI take did not commit once");
+            const auto& keys = model.view.project->sources.front().notes;
+            const TempoIndex clock(model.view.project->tempos, 48000);
+            require(keys.size() == 1 && std::abs(keys.front().data.duration.value -
+                    (clock.tick({28800}).value - clock.tick({4800}).value)) <= 1, "Typing release missed the held length");
+            model.selection.choose(destination, model.view.project->tracks.front().clips.front().id, false);
+            model.publish();
+            studio->show_piano = true;
+            studio->resized();
+            studio->roll.set_recording(true);
+            studio->roll.step_cursor = 0;
+            studio->roll.snap = 120;
+            for (const int code : {'Z', 'X', 'C', 'V'}) {
+                studio->roll.chord_start -= 100.0;
+                require(studio->roll.press_key(code), "Overlapping step key failed");
+            }
+            require(studio->roll.step_cursor == 360, "Legato steps collapsed into one chord");
+            studio->roll.set_recording(false);
+            engine.verify_device_stop();
+        }
+        {
             juce::PropertiesFile prefs(run.getChildFile("legacy.settings"), juce::PropertiesFile::Options{});
             prefs.setValue("dark", false);
             prefs.setValue("rackVisible", true);
@@ -2443,6 +2573,7 @@ bool Workspace::verify(const juce::File& folder) {
         }
         verify_project_files(run);
         verify_settings(run);
+        verify_agent_settings(run);
         verify_instrument_mode(run);
         verify_audio_settings(run);
         dispatch(pattern_library);
@@ -3319,6 +3450,75 @@ bool Workspace::verify(const juce::File& folder) {
             settings_window.reset();
             set_sample_host({});
         }
+        {
+            // #249: the Library tab over a real library, in folders of this run.
+            const auto place = run.getChildFile("library");
+            const auto kit = place.getChildFile("Kit");
+            require(kit.createDirectory().wasOk(), "Cannot create the folder of the library check");
+            const auto at = [](const juce::File& file) { return std::filesystem::path(file.getFullPathName().toWideCharPointer()); };
+            const auto keep = [&](const char* sound_name, double hz) {
+                std::vector<float> audio(22'050);
+                for (std::size_t i = 0; i < audio.size(); ++i)
+                    audio[i] = static_cast<float>(0.5 * std::sin(juce::MathConstants<double>::twoPi * hz * static_cast<double>(i) / 44'100) * std::exp(-static_cast<double>(i) / 8000));
+                const auto bytes = AssetMedia::create(44'100, 1, audio)->encoded();
+                require(kit.getChildFile(sound_name).replaceWithData(bytes.data(), bytes.size()), "Cannot write a sound");
+                return sha256(bytes);
+            };
+            const auto low = keep("Deep hit.wav", 55), high = keep("Bright pluck.wav", 440);
+            // Adding a sound to the project reads the application's library, so the check uses that one, moved here before
+            // its first use. The user's own library must never be touched.
+            const auto own = place.getChildFile("Own");
+            const auto redirect = [](const char* name, const juce::File& to) {
+#ifdef _WIN32
+                return _wputenv_s(juce::String(name).toWideCharPointer(), to.getFullPathName().toWideCharPointer()) == 0;
+#else
+                return setenv(name, to.getFullPathName().toRawUTF8(), 1) == 0;
+#endif
+            };
+            require(redirect("KJ_SAMPLES", own) && redirect("KJ_LIBRARY", place.getChildFile("Data")), "Cannot move the library");
+            auto& library = application_sample_library();
+            require(library.own_folder() == std::filesystem::weakly_canonical(at(own)), "The library was open before the check moved it");
+            library.add_folder(at(kit));
+            library.scan();
+            library.analyze();
+            library.set_tag(high, "kind", "loop");
+            library.set_tag(high, "key", "Am");
+            library.set_tag(high, "tempo", "92");
+            SampleHost host;
+            host.library = &library;
+            set_sample_host(std::move(host));
+            require(sounds && library_button.isVisible(), "The library has no tab");
+            if (!show_library) dispatch(library_view);
+            require(sounds->isVisible() && !show_assets && !show_patterns, "The Library tab did not open alone");
+            sounds->refresh_now();
+            require(sounds->shown().size() == 2 && sounds->shown()[1].id == low && sounds->shown()[1].tags.root &&
+                    sounds->shown()[1].tags.root->value.note == 33, "The Library tab does not list the sounds with their tags");
+            const bool was_dark = dark;
+            for (const bool shade : {true, false}) {
+                dark = shade;
+                change_theme();
+                require(image(*sounds, run.getChildFile(shade ? "library-dark.png" : "library-light.png"), 2.0f), "Cannot capture the Library tab");
+            }
+            dark = was_dark;
+            change_theme();
+            control<juce::Button>(*sounds, "Loop")->onClick();
+            sounds->refresh_now();
+            require(sounds->shown().size() == 1 && sounds->shown()[0].id == high, "The Loop lamp does not filter");
+            control<juce::Button>(*sounds, "Loop")->onClick();
+            const auto assets_before = state.view.project->assets.size(), tracks_before = state.view.project->tracks.size();
+            const auto sound = library.find(low);
+            const auto before = state.view.revision;
+            add_library_sound(sound, true);
+            require(state.view.revision == before + 1 && state.view.project->assets.size() == assets_before + 1 &&
+                    state.view.project->tracks.size() == tracks_before + 1 && state.view.project->tracks.back().name == "Deep hit" &&
+                    state.view.project->tracks.back().regions.size() == 1, "A library sound did not become a track in one step");
+            dispatch(undo);
+            require(state.view.project->assets.size() == assets_before && state.view.project->tracks.size() == tracks_before, "Undo kept a part of the library sound");
+            dispatch(library_view);
+            require(!sounds->isVisible(), "The Library tab did not close");
+            set_sample_host({});
+            require(!sounds && !library_button.isVisible(), "The tab outlived its library");
+        }
         folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders, checkpoints and variants, settings window with staged audio choices and damaged settings files. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {
@@ -4008,7 +4208,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                 require(live.connections().size() == 2, "Expected the reader and the client with Allow All");
                 live.advance_grant_clock(31min);
                 live.tick();
-                require(live.connections().size() == 1 && live.connections()[0].contains("Allow All"),
+                require(live.connections().size() == 1 && live.connections()[0].client.contains("Allow All"),
                         "Only the client with Allow All should outlive the ordinary time limit");
             });
             checkpoint("exited-client", [&] {
@@ -4020,7 +4220,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             });
             checkpoint("ask-again", [&] {
                 dispatch(live_revoke);
-                require(live.connections().isEmpty(), "Revoke All Access kept Allow All");
+                require(live.connections().empty(), "Revoke All Access kept Allow All");
             });
             checkpoint("pair-again", [&] { approve(false); });
             checkpoint("cancel-export", [&] {

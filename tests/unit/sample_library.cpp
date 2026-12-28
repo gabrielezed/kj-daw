@@ -8,10 +8,14 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <chrono>
+#include <cmath>
+#include <numbers>
 #include <fstream>
 #include <random>
 #include <sstream>
 #include <thread>
+#include <tuple>
+#include <utility>
 
 namespace {
 using namespace kj;
@@ -26,7 +30,10 @@ struct Place {
     ~Place() { std::error_code ignored; fs::remove_all(path, ignored); }
 
     std::string write(const fs::path& relative, float level, std::size_t frames = 800) const {
-        const auto bytes = AssetMedia::create(8000, 1, std::vector<float>(frames, level))->encoded();
+        return write(relative, std::vector<float>(frames, level));
+    }
+    std::string write(const fs::path& relative, const std::vector<float>& audio) const {
+        const auto bytes = AssetMedia::create(8000, 1, audio)->encoded();
         fs::create_directories((path / relative).parent_path());
         std::ofstream(path / relative, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         return sha256(bytes);
@@ -233,4 +240,176 @@ TEST_CASE("A file that changed after the scan is refused until the next one", "[
     for (int i = 0; i < 1000 && library.progress().running; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     CHECK(library.load(second).content->metadata().frames == 900);
     CHECK(failure([&] { static_cast<void>(library.find(first)); }) == ErrorCode::missing);
+}
+
+namespace {
+// Fades a sine of the length of a short note.
+std::vector<float> tone(double hz, double seconds = 1) {
+    std::vector<float> audio(static_cast<std::size_t>(seconds * 8000));
+    for (std::size_t i = 0; i < audio.size(); ++i) {
+        const auto t = static_cast<double>(i) / 8000;
+        audio[i] = static_cast<float>(0.5 * std::sin(2 * std::numbers::pi * hz * t) * std::exp(-2 * t));
+    }
+    return audio;
+}
+} // namespace
+
+TEST_CASE("Closing KJ ends an analysis that runs", "[unit][persistence]") {
+    const Place place;
+    const auto id = place.write("Kit/Long.wav", tone(220, 120));
+    {
+        SampleLibrary library(place.own, place.data);
+        library.add_folder(place.path / "Kit");
+        library.start_scan();
+        // The last sound left the queue, so its analysis has begun.
+        const auto begun = [&] { const auto now = library.progress(); return now.analyzing && !now.waiting; };
+        for (int i = 0; i < 2000 && !begun(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        REQUIRE(begun());
+        library.stop();
+        CHECK_FALSE(library.progress().running);
+        CHECK_FALSE(library.progress().analyzing);
+    }
+    // It starts again the next time.
+    SampleLibrary library(place.own, place.data);
+    library.start_scan();
+    library.stop();
+    CHECK(library.find(id).name == "Long");
+}
+
+TEST_CASE("Tags are detected once, and corrections outlive analyses, names and folders", "[unit][persistence]") {
+    const Place place;
+    const auto bass = place.write("Kit/Bass.wav", tone(110));
+    const auto silent = place.write("Kit/Nothing.wav", 0.0f);
+    {
+        SampleLibrary library(place.own, place.data);
+        library.add_folder(place.path / "Kit");
+        library.scan();
+        CHECK(library.find(bass).analysis.state == SoundAnalysis::State::waiting);
+        CHECK(library.find(bass).tags == SoundTags{});
+        library.analyze();
+        auto sound = library.find(bass);
+        CHECK(sound.analysis.state == SoundAnalysis::State::done);
+        REQUIRE(sound.analysis.peak_dbfs);
+        CHECK(std::abs(*sound.analysis.peak_dbfs + 6) < 0.3);
+        REQUIRE(sound.tags.root);
+        CHECK(sound.tags.root->value.note == 45);
+        CHECK_FALSE(library.find(silent).analysis.peak_dbfs);
+
+        CHECK(failure([&] { library.set_tag(bass, "colour", "red"); }) == ErrorCode::invalid);
+        CHECK(failure([&] { library.set_tag(bass, "kind", "drum"); }) == ErrorCode::invalid);
+        CHECK(failure([&] { library.set_tag(bass, "root", "128"); }) == ErrorCode::invalid);
+        CHECK(failure([&] { library.set_tag(bass, "tempo", "nan"); }) == ErrorCode::invalid);
+        CHECK(failure([&] { library.set_tag(std::string(64, 'a'), "root", "40"); }) == ErrorCode::missing);
+        sound = library.set_tag(bass, "root", "46");
+        CHECK(sound.tags.root == Tag{SoundRoot{46}});
+        CHECK(library.forget_analysis(bass).analysis.state == SoundAnalysis::State::waiting);
+        library.analyze();
+        CHECK(library.find(bass).tags.root == Tag{SoundRoot{46}});
+        library.remove_folder(place.path / "Kit");
+    }
+    fs::rename(place.path / "Kit/Bass.wav", place.path / "Kit/Low.wav");
+    SampleLibrary again(place.own, place.data);
+    again.add_folder(place.path / "Kit");
+    again.scan();
+    CHECK(again.find(bass).name == "Low");
+    CHECK(again.find(bass).tags.root == Tag{SoundRoot{46}});
+    CHECK_FALSE(again.set_tag(bass, "root", "none").tags.root);
+    again.analyze();
+    CHECK_FALSE(again.find(bass).tags.root);
+    const auto detected = again.set_tag(bass, "root", "").tags.root;
+    REQUIRE(detected);
+    CHECK(detected->value.note == 45);
+    CHECK(detected->origin == TagOrigin::detected);
+
+    // A damaged file of corrections is the work of the musician: KJ reports it and never writes over it.
+    again.set_tag(bass, "root", "47");
+    std::ofstream(place.data / "tags", std::ios::app) << "x";
+    CHECK(failure([&] { again.set_tag(bass, "root", "48"); }) == ErrorCode::format);
+    SampleLibrary careful(place.own, place.data);
+    careful.scan();
+    CHECK(careful.find(bass).tags.root->value.note == 45);
+    CHECK(fs::file_size(place.data / "tags") > 0);
+}
+
+TEST_CASE("The analysis is saved, and long recordings say why they have no tags", "[unit][persistence]") {
+    const Place place;
+    const auto pluck = place.write("Kit/Pluck.wav", tone(220));
+    const auto lengthy = place.write("Kit/Concert.wav", 0.01f, 8000 * 601);
+    std::string before;
+    {
+        SampleLibrary library(place.own, place.data);
+        library.add_folder(place.path / "Kit");
+        library.start_scan();
+        const auto busy = [&] { const auto now = library.progress(); return now.running || now.analyzing || library.find(pluck).analysis.state == SoundAnalysis::State::waiting; };
+        for (int i = 0; i < 1000 && library.progress().running; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        for (int i = 0; i < 1000 && busy(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const auto sound = library.find(lengthy);
+        CHECK(sound.analysis.state == SoundAnalysis::State::failed);
+        CHECK_THAT(sound.analysis.problem, ContainsSubstring("10 minutes"));
+        before = page(library);
+        CHECK_THAT(before, ContainsSubstring("\"root\":{\"note\":57,"));
+    }
+    SampleLibrary again(place.own, place.data);
+    again.scan();
+    CHECK(again.find(pluck).analysis.state == SoundAnalysis::State::done);
+    again.analyze();
+    // The same text, but for the files that the scan read.
+    CHECK(page(again).substr(0, before.find("\"folders\"")) == before.substr(0, before.find("\"folders\"")));
+}
+
+TEST_CASE("A search asks for tags and counts what it cannot tell", "[unit][persistence]") {
+    const Place place;
+    const auto loop = place.write("Kit/Rise.wav", 0.1f, 16'000), other = place.write("Kit/Fall.wav", 0.2f, 32'000);
+    place.write("Kit/Mystery.wav", 0.3f, 800);
+    SampleLibrary library(place.own, place.data);
+    library.add_folder(place.path / "Kit");
+    library.scan();
+    for (const auto& [id, key, tempo] : {std::tuple(loop, "Am", "90"), std::tuple(other, "D", "150.5")}) {
+        library.set_tag(id, "kind", "loop");
+        library.set_tag(id, "key", key);
+        library.set_tag(id, "tempo", tempo);
+    }
+    CHECK(library.find(loop).tags.tempo->value == SoundTempo{90'000, 3}); // Two seconds
+    const auto found = [&](const char* text) {
+        std::size_t unknown{};
+        std::string result;
+        for (const auto& sound : library.list({text, {}}, &unknown)) result += sound.name + (sound.transpose ? " " + std::to_string(*sound.transpose) : "") + ", ";
+        return result + std::to_string(unknown);
+    };
+    CHECK(found("kind:loop") == "Fall, Rise, 1");
+    CHECK(found("kind:one-shot") == "1");
+    CHECK(found("kind:one-shot length:1-") == "0"); // The length says no, whatever the kind.
+    CHECK(found("length:1.5-2.5") == "Rise, 0");
+    CHECK(found("key:Am") == "Rise 0, 1");
+    CHECK(found("key:c") == "Rise 0, 1"); // The relative major
+    CHECK(found("key:C transpose:2") == "Fall -2, Rise 0, 1");
+    CHECK(found("key:Bb transpose:4") == "Fall -4, Rise -2, 1");
+    CHECK(found("tempo:90") == "Rise, 1");
+    CHECK(found("tempo:179-182") == "Rise, 1");
+    CHECK(found("tempo:70-") == "Fall, Rise, 1");
+    CHECK(found("RISE confidence:100 tempo:45") == "Rise, 0");
+    for (const auto* wrong : {"colour:red", "kind:drum", "key:H", "transpose:7", "tempo:", "tempo:9-1", "length:2", "root:x", "confidence:101", "tempo:-"})
+        CHECK(failure([&] { static_cast<void>(library.list({wrong, {}})); }) == ErrorCode::invalid);
+}
+
+TEST_CASE("The local user can find the file of a sound, and changes are counted", "[unit][persistence]") {
+    const Place place;
+    const auto hit = place.write("Kit/Hit.wav", 0.5f);
+    SampleLibrary library(place.own, place.data);
+    auto seen = library.changes();
+    const auto changed = [&] { return std::exchange(seen, library.changes()) != seen; };
+    library.add_folder(place.path / "Kit");
+    CHECK(changed());
+    library.scan();
+    CHECK(changed());
+    CHECK(library.file(hit) == place.path / "Kit/Hit.wav");
+    CHECK(library.file(std::string(64, '0')).empty());
+    library.set_tag(hit, "kind", "loop");
+    CHECK(changed());
+    library.analyze();
+    CHECK(changed());
+    static_cast<void>(library.list());
+    CHECK_FALSE(changed());
+    fs::remove(place.path / "Kit/Hit.wav");
+    CHECK(library.file(hit).empty());
 }

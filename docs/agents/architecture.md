@@ -5,7 +5,7 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | Target | Direct dependencies | Owns |
 | --- | --- | --- |
 | foundation | C++ standard library | Units, typed IDs, error codes, bounded record parsing |
-| signal | foundation | Musical analysis of recorded samples and comparison of two sounds, shared by audio jobs and providers |
+| signal | foundation | Musical analysis of recorded samples and comparison of two sounds, shared by audio jobs, the sample library and providers |
 | device_contracts | foundation | Bounded device values, descriptors, catalog, prepared notes and retained processor interfaces |
 | compatibility | device_contracts | Frozen numeric identities and historical format 1–4 mappings |
 | project | device_contracts | Canonical value model, ownership and structural invariants |
@@ -13,7 +13,7 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | api | commands, compatibility | Descriptor-backed discovery, typed and text operation readers, project queries and legacy alias adapters |
 | platform | foundation, Windows security/I/O and Threads for desktop IPC | Native writer ownership, durability operations, staged replacement, local named pipe and helper processes |
 | media | project, platform, Threads | Checked local byte input, optional desktop conversion, PCM and float WAV decoding, digest verification and shared immutable audio backing |
-| persistence | project, media, platform, compatibility | Versioned project state, managed asset publication, historical project decoders and recoverable publication |
+| persistence | project, media, signal, platform, compatibility | Versioned project state, managed asset publication, historical project decoders and recoverable publication |
 | audio | project, signal, platform, Threads | Occurrence scheduling, provider block dispatch, stereo mixer, signal analysis, offline worker and WAV sink |
 | reference_sine, poly_synth, sampler, wave_synth, drum, drive, mix, equalizer, compressor, limiter, multiband, distortion, convolver | device_contracts; sampler also signal | Independent production instrument and effect descriptions, validation and processing |
 | application_devices | device_contracts, reference_sine, poly_synth, sampler, wave_synth, drum, drive, mix, equalizer, compressor, limiter, multiband, distortion, convolver | Explicit static product catalog |

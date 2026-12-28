@@ -2,6 +2,7 @@
 #include "AudioImport.hpp"
 #include "../core/Preferences.hpp"
 
+#include <kj/midi_edit.hpp>
 #include <algorithm>
 
 namespace kj::ui {
@@ -27,6 +28,84 @@ std::string take_name(const Project& project, const std::string& track, std::siz
 }
 
 } // namespace
+
+void Workspace::toggle_midi() {
+    if (transport.midi_pass()) { transport.pause(); return; }
+    if (state.opening || transport.recording() || pending_midi) return;
+    roll.set_recording(false);
+    midi_base = state.view.revision;
+    transport.record_midi(state.view.project, state.selection.track);
+    report(replace_input ? "MIDI - Replace the recorded range. Space stops." : "MIDI - Add notes. Space stops.", false);
+    timerCallback();
+}
+
+void Workspace::finish_midi(bool recover) {
+    if (!recover) {
+        if (pending_midi) return;
+        pending_midi = transport.finished_midi();
+    }
+    if (!pending_midi) return;
+    repaint(status.getBounds());
+    const auto& pass = *pending_midi;
+    try {
+        const auto take = kj::finish_midi(pass.capture, pass.timing, pass.start, pass.length);
+        if (take.notes.empty() && take.controls.empty()) {
+            pending_midi.reset();
+            report("No MIDI recorded. Play after the count on a track with an instrument.");
+            return;
+        }
+        const auto destination = recover ? MidiDestination{state.selection.track, pass.start, {}, false, true}
+                                         : MidiDestination{pass.track, pass.start, pass.pattern, replace_input};
+        const auto edit = midi_edit(*state.view.project, destination, take);
+        if (take.notes.size() == edit.skipped_notes && take.controls.size() && edit.skipped_points &&
+            std::ranges::all_of(edit.commands, [](const auto& command) { return !std::holds_alternative<SetSourceControl>(command); }))
+            throw Error(ErrorCode::limit, "No room for MIDI control points");
+        state.commit(edit.commands, recover ? state.view.revision : midi_base, max_bulk_notes);
+        pending_midi.reset();
+        const auto count = static_cast<int>(take.notes.size() - edit.skipped_notes);
+        auto message = "MIDI recorded - " + juce::String(count) + " notes";
+        if (take.limited) message += " - Capture full, stopped early";
+        if (edit.skipped_notes || edit.skipped_points)
+            message += " - Limit reached, omitted " + juce::String(static_cast<int>(edit.skipped_notes)) + " notes and " +
+                       juce::String(static_cast<int>(edit.skipped_points)) + " control points";
+        report(message, take.limited || edit.skipped_notes || edit.skipped_points);
+    } catch (const std::exception& error) {
+        report("Take kept. Audio > Recover MIDI as New Clip. " + error_text(error));
+    }
+}
+
+// A rolling note strip in the status bar works even before a first clip exists.
+void Workspace::paintOverChildren(juce::Graphics& g) {
+    const auto* pass = transport.midi_pass();
+    if (!pass || !pass->started || transport.counting()) return;
+    auto strip = status.getBounds().reduced(1, 2);
+    strip.removeFromLeft(strip.getWidth() * 2 / 3);
+    g.setColour(theme.colors.well);
+    g.fillRect(strip);
+    const auto end = pass->capture.end.load();
+    const auto window = std::max(1u, transport.output_rate() * 4);
+    const auto x = [&](std::uint64_t frame) {
+        return strip.getRight() - static_cast<int>(std::min<std::uint64_t>(window, end - std::min(frame, end)) *
+                                                   static_cast<unsigned>(strip.getWidth()) / window);
+    };
+    g.setColour(theme.colors.danger);
+    auto events = pass->capture.events();
+    std::map<std::uint64_t, std::uint64_t> releases;
+    for (auto i = events.size(); i > 0; --i) {
+        const auto& key = events[i - 1];
+        if (key.kind != ProcessorEventKind::note) continue;
+        if (!key.on) {
+            releases[key.token] = key.frame;
+            continue;
+        }
+        const auto off = releases.find(key.token);
+        const auto until = off == releases.end() ? end : off->second;
+        if (off != releases.end()) releases.erase(off);
+        if (until + window <= end) continue;
+        const auto y = strip.getCentreY() + (60 - static_cast<int>(key.pitch)) / 2;
+        g.fillRect(x(key.frame), std::clamp(y, strip.getY(), strip.getBottom() - 2), std::max(2, x(until) - x(key.frame)), 2);
+    }
+}
 
 void Workspace::toggle_recording() {
     if (state.opening) return;
@@ -119,6 +198,8 @@ void Workspace::set_recordings(std::filesystem::path folder) {
 }
 
 void Workspace::tick_recording() {
+    finish_midi();
+    if (transport.midi_pass()) repaint(status.getBounds());
     load_input_timing();
     if (auto take = transport.finished_take()) pending_takes.push_back({std::move(*take), state.generation});
     if (transport.recording_failure.isNotEmpty())
@@ -158,7 +239,7 @@ void Workspace::tick_recording() {
     take_button.setTitle(active ? "Stop recording" : "Record armed tracks");
     take_button.setTooltip(take_button.getTitle() + "  (R)");
     click_button.setToggleState(transport.metronome.load(), juce::dontSendNotification);
-    const auto start = phase == Transport::RecordingState::recording ? std::optional(transport.recording_origin()) : std::nullopt;
+    const auto start = !transport.midi_pass() && !transport.counting() && phase == Transport::RecordingState::recording ? std::optional(transport.recording_origin()) : std::nullopt;
     if (arrangement.take_start != start) {
         arrangement.take_start = start;
         arrangement.repaint();

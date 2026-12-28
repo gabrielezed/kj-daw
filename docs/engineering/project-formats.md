@@ -2,6 +2,8 @@
 
 The [persistence specification](../specifications/07-persistence-and-assets.md) defines text encoding and validation. Each file contains a header, project record, body and final `end`.
 
+MIDI takes use ordinary source notes and control lanes. The count-in and pending capture have no file records.
+
 | Format | Records in order |
 | --- | --- |
 | Format 1 | `KJ-PROJECT 1`, `project NAME MILLI_BPM NEXT_ID`, then `track ID NAME`, its `clip ID NAME START LENGTH` records and each clip's `note ID START DURATION PITCH VELOCITY` records. [Golden file](../../tests/fixtures/evening-study.kj) |

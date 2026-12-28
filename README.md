@@ -93,7 +93,7 @@ The desktop runs on Windows x64. The core and the command-line tool also build o
 
 - **Lua scripts.** One program can write or rework a whole arrangement, from the command line or through an agent in the open project. It runs in a sandbox and lands as one undo step ([guide](docs/engineering/scripting.md)).
 - **Render to Audio and separate tracks.** Turn a track, group or the master into audio inside the project, or export every track to its own file.
-- **Sample library.** Add the folders where you keep your sounds. Agents find them by name and copy them into the project.
+- **Sample library.** Add the folders where you keep your sounds. KJ finds out which are loops or single hits, and their note, key and tempo. Agents find them by name or tag and copy them into the project.
 - **Presets.** Save the sound of any instrument or effect, VST3 included, and recall it in every project. Import and export `.vstpreset` files.
 - **Several sends per track.** Feed up to eight groups at once, before or after the fader.
 - **Recovery copies.** KJ keeps unsaved work aside and offers it again after a crash.

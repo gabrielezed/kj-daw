@@ -56,9 +56,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         show_mixer = stored_flag(*preferences, "mixing", false);
         browser_width = stored_int(*preferences, "browserWidth", browser_width, 248, 420);
         rack_height = stored_int(*preferences, "rackHeight", rack_height, 210, 1200);
-        const auto browser = stored_int(*preferences, "browser", 0, 0, 3);
+        const auto browser = stored_int(*preferences, "browser", 0, 0, 4);
         show_assets = browser == 2;
         show_instruments = browser == 3;
+        show_library = browser == 4;
         dark = stored_flag(*preferences, "darkTheme", true);
         show_piano = stored_flag(*preferences, "piano", true);
         lower_height = stored_int(*preferences, "editorHeight", lower_height, 202, 8192);
@@ -73,7 +74,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     for (juce::Component* component : std::initializer_list<juce::Component*>{
          &menu, &arrangement, &roll, &splitter, &start_button, &end_button, &play_button, &stop_button, &take_button, &click_button, &add_button,
          &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out, &keys_button, &record_button,
-         &piano_button, &patterns_button, &assets_button, &conductor_button, &audio_button, &snap, &tool, &lane_height,
+         &piano_button, &patterns_button, &assets_button, &library_button, &conductor_button, &audio_button, &snap, &tool, &lane_height,
          &position, &elapsed, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
          &arrange_title, &context, &status, &device_label}) addAndMakeVisible(component);
     for (auto* button : {&production_button, &mixing, &instruments_button, &rack_button, &notes_button})
@@ -105,7 +106,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     rack_button.onClick = [this] { dispatch(channel_rack); };
     notes_button.onClick = [this] { dispatch(piano_view); };
     instruments_button.onClick = [this] {
-        show_patterns = show_assets = false;
+        show_patterns = show_assets = show_library = false;
         show_instruments = !show_instruments;
         instruments.list.updateContent();
         resized();
@@ -191,6 +192,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     piano_button.onClick = [this] { dispatch(piano_view); };
     patterns_button.onClick = [this] { dispatch(pattern_library); };
     assets_button.onClick = [this] { dispatch(assets_view); };
+    library_button.onClick = [this] { dispatch(library_view); };
     conductor_button.onClick = [this] { dispatch(conductor_view); };
     audio_button.onClick = [this] { dispatch(devices); };
     arrange_zoom_in.onClick = [this] { arrangement.zoom_at_cursor(1.3); };
@@ -199,8 +201,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     roll_zoom_out.onClick = [this] { roll.zoom_at_cursor(1 / 1.3); };
     keys_button.onClick = [this] { dispatch(typing_keys); };
     record_button.onClick = [this] { dispatch(record_keys); };
-    record_button.setTitle("Record keys");
-    record_button.setTooltip("Record played keys (Ctrl+E): step input while stopped, live input while playing");
+    record_button.setTitle("Step input");
+    record_button.setTooltip("Step input (Ctrl+E). For live notes use Audio > Record MIDI");
     record_button.setWantsKeyboardFocus(false);
 
     arrange_zoom_out.setTitle("Zoom arrangement out"); arrange_zoom_in.setTitle("Zoom arrangement in");
@@ -391,13 +393,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&arrangement, p)); };
     roll.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&roll, p)); };
     inspector.dismiss = [this] { if (properties_popup) properties_popup->dismiss(); };
-    roll.playing = [this] { return transport.running(); };
     roll.modes_changed = [this] {
         const bool switched = keys_button.getToggleState() != roll.typing_keyboard;
         record_button.setToggleState(roll.recording, juce::dontSendNotification);
         show_keys();
         if (roll.typing_keyboard) transport.arm_typing();
-        if (roll.recording) report("Recording keys from " + pitch_name(roll.keyboard_base), false);
+        if (roll.recording) report("Step input from " + pitch_name(roll.keyboard_base), false);
         else if (switched) report(roll.typing_keyboard ? "Instrument mode on: the computer keyboard plays the selected track"
                                                        : "Instrument mode off", false);
     };
@@ -412,6 +413,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                                          : juce::String(found->name) + " has no instrument to play", false);
             return;
         }
+        if (velocity && transport.midi_pass() && (!transport.running() || transport.counting()))
+            report("Key not recorded. Wait for MIDI REC.");
         transport.play_key(pitch, velocity, state.view.project, state.selection.track);
     };
     roll.audition = [this](unsigned pitch, unsigned velocity) {
@@ -537,7 +540,7 @@ Workspace::~Workspace() {
         preferences->setValue("mixing", show_mixer);
         preferences->setValue("browserWidth", browser_width);
         preferences->setValue("rackHeight", rack_window.getHeight() ? rack_window.getHeight() : rack_height);
-        preferences->setValue("browser", show_assets ? 2 : show_instruments ? 3 : 0);
+        preferences->setValue("browser", show_assets ? 2 : show_instruments ? 3 : show_library ? 4 : 0);
         preferences->setValue("piano", show_piano);
         preferences->setValue("editorHeight", lower_height);
         preferences->setValue("mixerDocked", dock_mixer);
@@ -548,6 +551,7 @@ Workspace::~Workspace() {
         preferences->setValue("tool", tool.getSelectedId());
         preferences->setValue("laneHeight", lane_height.getSelectedId());
         render_settings.save(*preferences);
+        preferences->removeValue("openingAtStart"); // KJ was closed, it did not fail.
         if (transport.attempted_open()) remember_audio_device();
         preferences->saveIfNeeded();
     }
@@ -647,6 +651,8 @@ void Workspace::resized() {
             &rack_button, &notes_button, &add_button, &tool, &lane_height,
             &arrange_zoom_in, &arrange_zoom_out})
         part->setVisible(!show_mixer);
+    library_button.setVisible(!show_mixer && sounds);
+    if (sounds) sounds->setVisible(show_library && !show_mixer);
     // Tempo and meter changes are edited from the ruler. The lanes stay available from the View menu.
     conductor_button.setVisible(false);
     if (show_mixer) {
@@ -670,6 +676,8 @@ void Workspace::resized() {
     auto arrange_bar = bounds.removeFromTop(header_size).reduced(9, 3);
     place(patterns_button, arrange_bar, 75);
     place(assets_button, arrange_bar, 66);
+    if (sounds) place(library_button, arrange_bar, 66);
+    library_button.setToggleState(show_library, juce::dontSendNotification);
     place(instruments_button, arrange_bar, 100);
     arrange_bar.removeFromLeft(9);
     place(add_button, arrange_bar, 104);
@@ -694,11 +702,12 @@ void Workspace::resized() {
         mixer.setBounds(bounds.removeFromBottom(height));
         dock_splitter.setBounds(bounds.removeFromBottom(6));
     }
-    divider.setVisible(show_patterns || show_assets || show_instruments);
+    divider.setVisible(show_patterns || show_assets || show_instruments || (show_library && sounds));
     if (divider.isVisible()) {
         const auto side = bounds.removeFromLeft(std::clamp(browser_width, 248, std::clamp(getWidth() - 760, 248, 420)));
         patterns.setBounds(side);
         assets.setBounds(side);
+        if (sounds) sounds->setBounds(side);
         instruments.list.setBounds(side);
         divider.setBounds(bounds.removeFromLeft(5));
     }
@@ -757,6 +766,7 @@ void Workspace::change_theme() {
     inspector.apply_theme(theme.colors);
     patterns.apply_theme();
     assets.apply_theme();
+    if (sounds) sounds->apply_theme();
     status.setColour(juce::Label::textColourId, warning ? theme.colors.danger : theme.colors.ink);
     sendLookAndFeelChange();
     if (relations_window) {
@@ -989,7 +999,7 @@ void Workspace::timerCallback() {
     const auto now = transport.position();
     const auto preview = transport.pattern_context();
     const auto in_arrangement = preview.value == 0;
-    playback_target.setText(transport.recording() ? "REC" : in_arrangement ? "SONG" : "PATTERN", juce::dontSendNotification);
+    playback_target.setText(transport.counting() ? "COUNT" : transport.midi_pass() ? "MIDI REC" : transport.recording() ? "REC" : in_arrangement ? "SONG" : "PATTERN", juce::dontSendNotification);
     if (arrangement.show_arrangement_playhead != in_arrangement || (in_arrangement && arrangement.playhead != now)) {
         arrangement.show_arrangement_playhead = in_arrangement;
         if (in_arrangement) arrangement.playhead = now;
@@ -1129,7 +1139,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(typing_keys, "Instrument Mode    Ctrl+K", true, roll.typing_keyboard);
         m.addItem(preview_automation, "Previews Follow Automation", true, transport.auditions_follow_automation());
-        m.addItem(record_keys, "Record Keys    Ctrl+E", show_piano && roll.isVisible(), roll.recording);
+        m.addItem(record_keys, "Step Input    Ctrl+E", show_piano && roll.isVisible() && !transport.midi_pass(), roll.recording);
         m.addItem(delete_selection, "Delete    Del");
         m.addSeparator();
         m.addItem(settings_view, "Settings...    Ctrl+,");
@@ -1138,6 +1148,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(pattern_library, "Patterns    Ctrl+B", true, show_patterns);
         m.addItem(channel_rack, "Channel Rack    Ctrl+R", true, show_rack);
         m.addItem(assets_view, "Audio Assets", true, show_assets);
+        if (sounds) m.addItem(library_view, "Sample Library", true, show_library);
         m.addItem(conductor_view, "Tempo and Meter Lanes", true, arrangement.conductor);
         m.addItem(automation_view, "Automation    A", true, arrangement.automation);
         m.addItem(automation_lanes_view, "Automation Lanes    Alt+A", true, arrangement.automation_lanes);
@@ -1180,6 +1191,11 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(stop, "Stop");
         m.addSeparator();
         m.addItem(record_audio, transport.recording() ? "Stop Recording    R" : "Record Armed Tracks    R");
+        m.addItem(record_midi, transport.midi_pass() ? "Stop MIDI Recording" : "Record MIDI on Selected Track",
+                  !pending_midi && (!transport.recording() || transport.midi_pass()));
+        m.addItem(replace_midi, "Replace MIDI in Recorded Range", !transport.recording() && !pending_midi, replace_input);
+        if (pending_midi) m.addItem(recover_midi, "Recover MIDI as New Clip on Selected Track");
+        m.addItem(count_recording, "Count One Bar Before Recording", !transport.recording(), transport.count_in);
         m.addItem(metronome_click, "Metronome", true, transport.metronome.load());
         m.addSeparator();
         m.addItem(devices, "Audio Settings...");
@@ -1195,10 +1211,10 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(system_notifications, "System Notifications", true, notifications.is_enabled());
         m.addItem(-1, juce::String(notifications.summary()), false);
         const auto connections = live.connections();
-        if (!connections.isEmpty()) {
+        if (!connections.empty()) {
             m.addSeparator();
             m.addSectionHeader("Authorized Clients");
-            for (const auto& connection : connections) m.addItem(connection, false, false, [] {});
+            for (const auto& [client, permissions] : connections) m.addItem(client + " (" + permissions + ")", false, false, [] {});
         }
     }
 #endif
@@ -1343,8 +1359,7 @@ void Workspace::dispatch(int action) {
     try {
 #ifdef _WIN32
         if (action == system_notifications) {
-            notifications.enable(!notifications.is_enabled());
-            if (preferences) preferences->setValue("systemNotifications", notifications.is_enabled());
+            set_notifications(!notifications.is_enabled());
             return;
         }
         if (action == live_enable) { live.start(); return; }
@@ -1405,7 +1420,7 @@ void Workspace::dispatch(int action) {
             name_track(state.selection.track, ruler_height);
         }
         else if (action == import_audio) {
-            show_mixer = show_instruments = false;
+            show_mixer = show_instruments = show_library = false;
             show_assets = true;
             show_patterns = false;
             resized();
@@ -1445,6 +1460,10 @@ void Workspace::dispatch(int action) {
             // Playback continues from the new position when it is running.
             if (arrangement.seek) arrangement.seek(action == go_start ? Tick{} : playback_extent(*state.view.project));
         }
+        else if (action == record_midi) toggle_midi();
+        else if (action == replace_midi && !transport.recording() && !pending_midi) replace_input = !replace_input;
+        else if (action == recover_midi) finish_midi(true);
+        else if (action == count_recording && !transport.recording()) transport.count_in = !transport.count_in;
         else if (action == record_audio) toggle_recording();
         else if (action == metronome_click) set_metronome(!transport.metronome.load());
         else if (action == devices) show_settings("Audio");
@@ -1553,7 +1572,7 @@ void Workspace::dispatch(int action) {
         else if (action == pattern_library) {
             show_patterns = show_mixer || !show_patterns;
             show_mixer = show_instruments = false;
-            if (show_patterns) show_assets = false;
+            if (show_patterns) show_assets = show_library = false;
             resized();
             if (show_patterns) {
                 const auto* source = state.selection.editing(*state.view.project).source;
@@ -1562,10 +1581,16 @@ void Workspace::dispatch(int action) {
         } else if (action == assets_view) {
             show_assets = show_mixer || !show_assets;
             show_mixer = show_instruments = false;
-            if (show_assets) show_patterns = false;
+            if (show_assets) show_patterns = show_library = false;
             else transport.cancel_audition();
             resized();
             assets.refresh();
+        } else if (action == library_view && sounds) {
+            show_library = show_mixer || !show_library;
+            show_mixer = show_instruments = false;
+            if (show_library) show_patterns = show_assets = false;
+            else transport.cancel_audition();
+            resized();
         } else if (action == piano_view) {
             show_piano = show_mixer || !show_piano;
             show_mixer = false;
@@ -1580,7 +1605,8 @@ void Workspace::dispatch(int action) {
         } else if (action == typing_keys) {
             roll.set_typing_keyboard(!roll.typing_keyboard);
         } else if (action == record_keys) {
-            roll.set_recording(!roll.recording);
+            if (transport.midi_pass()) report("Stop the MIDI take before entering steps.");
+            else roll.set_recording(!roll.recording);
             if (roll.isVisible()) {
                 state.selection.piano = true;
                 roll.grabKeyboardFocus();
@@ -1635,7 +1661,7 @@ void Workspace::apply_layout(int preset) {
     // Presets only change presentation. Project, selection, transport and history stay untouched.
     rack.cancel();
     show_mixer = false;
-    show_instruments = false;
+    show_instruments = show_library = false;
     if (preset == 1) {
         // Producer: pattern browser, channel rack and piano roll; the mixer stays one shortcut away.
         dock_mixer = false;
@@ -1677,6 +1703,12 @@ void Workspace::show_channel_rack() {
     rack.grabKeyboardFocus();
 }
 
+void Workspace::start_live() {
+#ifdef _WIN32
+    if (preferences && stored_flag(*preferences, "localAccessAtStart", false)) dispatch(live_enable);
+#endif
+}
+
 void Workspace::stop_live() {
 #ifdef _WIN32
     live.stop();
@@ -1706,6 +1738,11 @@ constexpr auto allow_all_note = "\n\nAllow All in This Session also stops KJ fro
                                 "imports, saves and exports, until the project closes or the client disconnects. KJ still asks once where the "
                                 "first file of a project that was never saved goes.";
 } // namespace
+
+void Workspace::set_notifications(bool value) {
+    notifications.enable(value);
+    if (preferences) preferences->setValue("systemNotifications", value);
+}
 
 // A footer button while a request waits for the musician. It only opens the review dialog.
 void Workspace::update_notifications() {
@@ -1970,6 +2007,30 @@ void Workspace::decide_file(const std::string& id, bool allow, const std::filesy
 #endif
 
 void Workspace::request_close(std::function<void()> continuation) {
+    if (transport.midi_pass()) {
+        transport.pause();
+        finish_midi();
+        if (transport.midi_pass()) {
+            juce::Timer::callAfterDelay(20, [guard = juce::Component::SafePointer<Workspace>(this), next = std::move(continuation)]() mutable {
+                if (guard) guard->request_close(std::move(next));
+            });
+            return;
+        }
+    }
+    if (pending_midi) {
+        const auto guard = juce::Component::SafePointer<Workspace>(this);
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions()
+            .withIconType(juce::MessageBoxIconType::WarningIcon)
+            .withTitle("Uncommitted MIDI take")
+            .withMessage("Return to the project and choose Audio > Recover MIDI as New Clip, or discard the take.")
+            .withButton("Discard Take").withButton("Return to Project"), [guard, next = std::move(continuation)](int answer) mutable {
+                if (guard && answer == 1) {
+                    guard->pending_midi.reset();
+                    guard->request_close(std::move(next));
+                }
+            });
+        return;
+    }
     settle_takes();
     if (!synchronize_device(true)) {
         const auto stalled = [](const EditorSession& editor) {
@@ -2000,6 +2061,7 @@ void Workspace::request_close(std::function<void()> continuation) {
 }
 
 void Workspace::request_replace(std::function<void()> continuation) {
+    if (transport.midi_pass() || pending_midi) { request_close(std::move(continuation)); return; }
     settle_takes();
     // A pending editor checkpoint may itself be the first unsaved change.
     if (!synchronize_device(true)) return;
@@ -2983,6 +3045,42 @@ void Workspace::show_instrument(TrackId track) {
     properties_popup->enterModalState(isShowing());
 }
 
+void Workspace::set_sample_host(SampleHost connection) {
+    sounds.reset();
+    sample_host = std::move(connection);
+    if (sample_host.library) {
+        sounds = std::make_unique<LibraryPanel>(*sample_host.library, theme, LibraryPanel::Host{
+            .play = assets.preview_audio,
+            .silence = [this] { transport.cancel_audition(); },
+            .add = [this](const LibrarySound& sound, bool on_track) { add_library_sound(sound, on_track); },
+            .tempo = [this] { return transport.clock(state.elapsed(), state.meter()).milli_bpm / 1000.0; },
+            .open_folders = [this] { dispatch(sample_folders); },
+            .report = arrangement.report});
+        addChildComponent(*sounds);
+        sounds->apply_theme();
+    }
+    resized();
+}
+
+void Workspace::add_library_sound(const LibrarySound& sound, bool on_track) {
+    try {
+        const auto base = state.view.revision;
+        std::vector<Command> commands{AddLibrarySound{sound.id}};
+        const AudioAssetId asset{state.preview(commands, base, 1).created_assets.front()};
+        if (on_track) {
+            commands.emplace_back(AddTrack{sound.name});
+            const TrackId track{state.preview(commands, base, 2).created.front()};
+            commands.emplace_back(RemoveInstrument{track});
+            commands.emplace_back(SetTrackAudio{track, asset, transport.position()});
+            state.commit(commands, base);
+            select_track(track);
+        } else {
+            state.commit(commands, base);
+            report("Added " + juce::String(sound.name) + " to the audio assets of the project", false);
+        }
+    } catch (const std::exception& error) { report(error_text(error)); }
+}
+
 void Workspace::audition_note(unsigned pitch, unsigned velocity, TrackId track) {
     const auto& tracks = state.view.project->tracks;
     const auto found = std::ranges::find(tracks, track, &Track::id);
@@ -3437,7 +3535,7 @@ void Workspace::set_preview_automation(bool value) {
 // The panels of the first start.
 void Workspace::reset_layout() {
     rack.cancel();
-    show_mixer = dock_mixer = show_patterns = show_assets = show_instruments = show_rack = false;
+    show_mixer = dock_mixer = show_patterns = show_assets = show_library = show_instruments = show_rack = false;
     show_piano = true;
     browser_width = default_browser_width;
     lower_height = default_editor_height;
@@ -3472,6 +3570,12 @@ void Workspace::set_projects_folder(const juce::File& folder) {
     if (!preferences) return;
     if (folder == juce::File{}) preferences->removeValue("projectsFolder");
     else preferences->setValue("projectsFolder", folder.getFullPathName());
+}
+
+bool Workspace::opens_last() const { return preferences && stored_flag(*preferences, "openLastProject", false); }
+
+void Workspace::set_opens_last(bool value) {
+    if (preferences) preferences->setValue("openLastProject", value);
 }
 
 void Workspace::tick_autosave() {
@@ -3627,7 +3731,8 @@ void Workspace::show_settings(const juce::String& section) {
             roll.set_typing_keyboard(false);
             set_preview_automation(false);
         }}));
-    pages.push_back(std::make_unique<SavingSettings>(theme, SavingSettings::Link{
+    pages.push_back(std::make_unique<ProjectSettings>(theme, ProjectSettings::Link{
+        [this] { return opens_last(); }, [this](bool value) { set_opens_last(value); },
         [this] { return autosave_minutes; }, [this](int minutes) { set_autosave_minutes(minutes); },
         [this] { return projects_folder().getFullPathName(); },
         [this] {
@@ -3639,9 +3744,30 @@ void Workspace::show_settings(const juce::String& section) {
                         [this](const juce::File& folder) { set_projects_folder(folder); });
         },
         [this] {
+            set_opens_last(false);
             set_autosave_minutes(default_autosave_minutes);
             set_projects_folder({});
         }}));
+#ifdef _WIN32
+    const auto set_live_start = [this](bool value) { if (preferences) preferences->setValue("localAccessAtStart", value); };
+    pages.push_back(std::make_unique<AgentSettings>(theme, AgentSettings::Link{
+        [this] { return live.enabled(); },
+        [this] { return preferences && stored_flag(*preferences, "localAccessAtStart", false); },
+        [this] { return notifications.is_enabled(); },
+        [this] { return juce::String(notifications.summary()); },
+        [this] {
+            std::vector<AgentSettings::Client> clients;
+            for (auto& [client, permissions] : live.connections()) clients.push_back({client, permissions});
+            return clients;
+        },
+        [this](bool value) { dispatch(value ? live_enable : live_disable); }, set_live_start,
+        [this](bool value) { set_notifications(value); }, [this] { dispatch(live_revoke); },
+        // The access of now is not a preference. Ending it here could stop an agent at work.
+        [this, set_live_start] {
+            set_live_start(false);
+            set_notifications(true);
+        }}));
+#endif
     auto* panel = new SettingsPanel(theme, std::move(pages));
     panel->opened = [this](const juce::String& name) { settings_section = name; };
     panel->close = [frame = window.get()] { frame->closeButtonPressed(); };

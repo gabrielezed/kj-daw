@@ -13,7 +13,7 @@ BOUND = {"kj_discover_operations", "kj_history", "kj_query", "kj_preview_transac
          "kj_commit_transaction", "kj_project_plan", "kj_project_apply", "kj_run_script", "kj_undo", "kj_redo", "kj_assets_import", "kj_assets_import_files",
          "kj_project_save", "kj_project_save_as", "kj_export_wav", "kj_export_tracks", "kj_files_status", "kj_files_cancel",
          "kj_presets_save", "kj_presets_rename", "kj_presets_remove", "kj_presets_export", "kj_presets_import",
-         "kj_library_list", "kj_library_rescan", "kj_library_add_asset",
+         "kj_library_list", "kj_library_rescan", "kj_library_set_tag", "kj_library_analyze", "kj_library_add_asset",
          "kj_runtime_discover", "kj_transport_status",
          "kj_transport_latency", "kj_device_status", "kj_midi_inputs", "kj_transport_control", "kj_audio_discover",
          "kj_render_audio", "kj_analyze_audio", "kj_analyze_tracks", "kj_analyze_asset", "kj_analyze_fit", "kj_render_to_audio", "kj_audio_job"}

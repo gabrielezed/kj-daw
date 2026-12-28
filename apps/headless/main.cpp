@@ -64,7 +64,7 @@ constexpr auto usage =
     "kj-headless query PROJECT KIND [NAME=VALUE...]\n"
     "kj-headless list-assets PROJECT [AFTER_ID LIMIT]\n"
     "kj-headless item-levels PROJECT\n"
-    "kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]]\n"
+    "kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]] [--cuts [OFFSET LIMIT]]\n"
     "kj-headless fit PROJECT REGION_ID [--base TRACK[,TRACK...]] [--bpm BPM]\n"
     "kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS\n"
     "kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS\n"
@@ -78,6 +78,7 @@ constexpr auto usage =
     "kj-headless library-list [TEXT [FOLDER_NAME]]\n"
     "kj-headless library-add PROJECT ASSET_ID [NAME]\n"
     "kj-headless library-remove SOUND_ID\n"
+    "kj-headless library-analyze [SOUND_ID] | library-set-tag SOUND_ID kind|root|key|tempo [VALUE|none]\n"
     "kj-headless import-audio PROJECT WAV NAME [--report]\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
     "kj-headless import-midi PROJECT MIDI OUTPUT [--report]\n"
@@ -669,7 +670,7 @@ void library_command(const std::vector<std::string>& args) {
     else if (op == "library-change-folder" && size == 3) library.change_folder(path(args[1]), path(args[2]));
     else if (op == "library-remove-folder" && size == 2) library.remove_folder(path(args[1]));
     else if (!(op == "library-folders" && size == 1) && !(op == "library-list" && size <= 3) && !(op == "library-add" && (size == 3 || size == 4)) &&
-             !(op == "library-remove" && size == 2))
+             !(op == "library-remove" && size == 2) && !(op == "library-analyze" && size <= 2) && !(op == "library-set-tag" && (size == 3 || size == 4)))
         throw Error(ErrorCode::invalid, "Unknown library command or wrong arguments. Run kj-headless for the usage");
     library.scan();
     if (op == "library-list") {
@@ -682,6 +683,13 @@ void library_command(const std::vector<std::string>& args) {
         std::cout << "{\"added\":" << (kept.added ? "true" : "false") << ",\"sound\":";
         write_library_sound(std::cout, kept.sound);
         std::cout << '}';
+    } else if (op == "library-analyze") {
+        if (size == 2) library.forget_analysis(args[1]);
+        library.analyze();
+        if (size == 2) write_library_sound(std::cout, library.find(args[1]));
+        else write_library_page(std::cout, library, {}, 0, 0);
+    } else if (op == "library-set-tag") {
+        write_library_sound(std::cout, library.set_tag(args[1], args[2], size == 4 ? args[3] : std::string{}));
     } else if (op == "library-remove") {
         write_library_sound(std::cout, library.remove(args[1]));
     } else {
@@ -740,22 +748,42 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 2 && op == "item-levels") {
         write_project_item_levels(std::cout, load_project(path(args[1])));
         std::cout << '\n';
-    } else if (op == "analyze-asset" && size >= 3 && size <= 8) {
-        const auto summary = std::ranges::find(args, "--summary");
-        const auto given = static_cast<std::size_t>(summary - args.begin()), page = args.size() - given;
-        if ((given != 3 && given != 5) || (page != 0 && page != 1 && page != 3))
-            throw Error(ErrorCode::format, "Usage: analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]]");
-        std::optional<SamplePage> phrases;
-        if (page) phrases = page == 3 ? SamplePage{number(summary[1]), number(summary[2])} : SamplePage{0, sample_phrase_page};
-        if (phrases && (phrases->limit == 0 || phrases->limit > sample_phrase_page))
-            throw Error(ErrorCode::limit, "Pages contain between 1 and " + std::to_string(sample_phrase_page) + " phrases");
+    } else if (op == "analyze-asset" && size >= 3 && size <= 11) {
+        const auto analyze_usage = "Usage: analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]] [--cuts [OFFSET LIMIT]]";
+        std::size_t at = 3;
+        std::optional<FrameRange> given_range;
+        if (at < args.size() && args[at] != "--summary" && args[at] != "--cuts") {
+            if (at + 1 >= args.size()) throw Error(ErrorCode::format, analyze_usage);
+            given_range = FrameRange{number(args[at]), number(args[at + 1])};
+            at += 2;
+        }
+        std::optional<SamplePage> phrases, cuts;
+        while (at < args.size()) {
+            const auto flag = args[at++];
+            const bool is_summary = flag == "--summary", is_cuts = flag == "--cuts";
+            if ((!is_summary && !is_cuts) || (is_summary && phrases) || (is_cuts && cuts))
+                throw Error(ErrorCode::format, analyze_usage);
+            const auto max_page = is_summary ? sample_phrase_page : sample_cut_page;
+            SamplePage page{0, max_page};
+            if (at < args.size() && args[at] != "--summary" && args[at] != "--cuts") {
+                if (at + 1 >= args.size() || args[at + 1] == "--summary" || args[at + 1] == "--cuts")
+                    throw Error(ErrorCode::format, analyze_usage);
+                page = {number(args[at]), number(args[at + 1])};
+                at += 2;
+            }
+            if (page.limit == 0 || page.limit > max_page)
+                throw Error(ErrorCode::limit, "Pages contain between 1 and " + std::to_string(max_page) +
+                                                  (is_summary ? " phrases" : " cuts"));
+            (is_summary ? phrases : cuts) = page;
+        }
         const auto project = load_project(path(args[1]));
         const auto content = available_asset(project, {number(args[2])});
         const auto& media = content->metadata();
-        const auto range = given == 5 ? FrameRange{number(args[3]), number(args[4])} : FrameRange{0, media.frames};
+        const auto range = given_range.value_or(FrameRange{0, media.frames});
         std::cout << std::setprecision(10);
         write_sample_analysis(std::cout, analyze_sample({content->samples(), media.rate, media.channels, range},
-                                                        sample_context(*find_asset(project, {number(args[2])}))), phrases);
+                                                        sample_context(*find_asset(project, {number(args[2])}))),
+                              phrases, cuts);
         std::cout << '\n';
     } else if (op == "fit" && size >= 3 && size % 2 == 1 && size <= 7) {
         FitRequest request{{number(args[2])}};
