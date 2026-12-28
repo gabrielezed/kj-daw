@@ -182,11 +182,11 @@ TEST_CASE("DEV-LABEL a device remembers the name of the preset applied last", "[
     const auto pad = song.library->save("Pad", false, song.devices.effective(song.project().tracks[1].instrument));
     song.run("inserts.apply-preset " + song.guitar + ' ' + song.amplifier + ' ' + lead.id);
     song.run("devices.apply-preset " + song.keys + ' ' + pad.id);
-    CHECK_THAT(song.query("routing"), ContainsSubstring(R"("preset":{"name":"Bright \"Lead\"","current":true})"));
-    CHECK_THAT(song.query("instruments"), ContainsSubstring(R"("preset":{"name":"Pad","current":true})"));
+    CHECK_THAT(song.query("routing"), ContainsSubstring("\"preset\":{\"name\":\"Bright \\\"Lead\\\"\",\"current\":true}"));
+    CHECK_THAT(song.query("instruments"), ContainsSubstring("\"preset\":{\"name\":\"Pad\",\"current\":true}"));
     song.library->rename(lead.id, "Other"); // The project keeps the name it saw.
     song.load(6);
-    CHECK_THAT(song.query("routing"), ContainsSubstring(R"("preset":{"name":"Bright \"Lead\"","current":false,"changed":"hidden"})"));
+    CHECK_THAT(song.query("routing"), ContainsSubstring("\"preset\":{\"name\":\"Bright \\\"Lead\\\"\",\"current\":false,\"changed\":\"hidden\"}"));
     CHECK(loaded(stored(song.project())) == song.project());
 }
 
