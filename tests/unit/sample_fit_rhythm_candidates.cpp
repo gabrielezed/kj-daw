@@ -437,7 +437,7 @@ TEST_CASE("fit_candidates returns five candidates ordered without hiding others 
          job = jobs.status("owner", "batch-fit", AudioJobKind::analysis))
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     REQUIRE(job.state == AudioJobState::completed);
-    CHECK(job.listening_key == "fitCandidates");
+    CHECK(std::string(job.listening_key) == "fitCandidates");
     REQUIRE(job.listening != nullptr);
     CHECK(job.listening->find("\"algorithm\":\"sample-fit-candidates\"") != std::string::npos);
 }
