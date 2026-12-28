@@ -107,6 +107,8 @@
 | [ADR-105](0105-device-labels.md) | Labels for settings that KJ cannot read, with a mark when they may be old, format 34 | Proposed, implemented, #244 |
 | [ADR-115](0115-sample-library.md) | A library of the user's sounds, in their own folders, with one permission for agents | Proposed, first part implemented, #249 |
 | [ADR-116](0116-detected-tags-of-library-sounds.md) | Kind, root, key and tempo of library sounds with measured confidence, corrections and filters | Proposed, implemented, #249 |
+| [ADR-118](0118-variants-of-parts.md) | Variants of parts, tracks and sections stored in the project, active content where it is today | Proposed, VARIANT-001 |
+| [ADR-119](0119-compact-history.md) | History as patches in one append-only file, with thinning and migration | Proposed, HISTORY-005 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

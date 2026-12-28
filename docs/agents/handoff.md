@@ -27,9 +27,10 @@ Preserve projects, listening archives and builds.
 
 ## Next candidates
 
+- **HISTORY-005, HISTORY-006, VARIANT-001** [variants](../specifications/19-variants-and-history.md): start by measuring the song switch.
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56) (VERIFY): agent task passed ([record](../verification/windows-mcp.md)). Next: native consent, owner listening.
 - **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
-- **Bug issues** #124, #140, #155, #180, #183 to #187, #216, #218, #238 to #240, [#219](../decisions/0094-a-folder-for-each-new-project.md), #227, #242: fixed; owner checks: alerts, tails, slices, plug-ins (#150), Alt+Tab.
+- **Fixed bugs** from #124 to #242, [#219](../decisions/0094-a-folder-for-each-new-project.md). Owner checks: alerts, tails, slices, plug-ins (#150), Alt+Tab.
 - **#111** [readable values](../decisions/0078-readable-device-values.md), [presets](../decisions/0079-device-presets.md), [files](../decisions/0080-preset-files.md): vendors.
 - **ROUTE-003** [several sends](../decisions/0076-several-sends-per-track.md) (#153): owner check, automation.
 - **RENDER-001** [Render to Audio](../decisions/0075-render-to-audio.md) (#152) with VST3, **UX-008** Settings (#171, #128): owner checks.
