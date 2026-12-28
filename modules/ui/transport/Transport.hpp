@@ -252,11 +252,11 @@ public:
         else pause();
         cancel_audition();
         options.rate = device_rate.load();
-        const auto origin = position();
+        const auto start = position();
         const TempoIndex timing(project->tempos, options.rate);
         // Playback goes on for as long as the longest take, over the end of the arrangement.
-        extension = timing.tick({timing.frame(origin).value + longest_take_frames(widest)});
-        recording_request = std::make_unique<Request>(Request{std::move(options), origin, device_epoch.load()});
+        extension = timing.tick({timing.frame(start).value + longest_take_frames(widest)});
+        recording_request = std::make_unique<Request>(Request{std::move(options), start, device_epoch.load()});
         prepared.reset();
         ++requested;
         update(project);

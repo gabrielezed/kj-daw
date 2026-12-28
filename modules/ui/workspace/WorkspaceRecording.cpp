@@ -79,33 +79,33 @@ void Workspace::choose_input(TrackId id, juce::Component& at) {
         const auto number = juce::String(index + 1);
         return names[index].isEmpty() || names[index] == number ? "Input " + number : number + "  " + names[index];
     };
-    const auto offer = [&](juce::PopupMenu& menu, const juce::String& text, int first, unsigned channels) {
+    const auto offer = [&](juce::PopupMenu& choices, const juce::String& text, int first, unsigned channels) {
         auto next = current;
         // The first input that a track gets also arms it, because that is what the button was pressed for.
         if (!current.first) next.armed = true;
         next.first = static_cast<unsigned>(first + 1);
         next.channels = channels;
-        menu.addItem(text, true, current.first == next.first && current.channels == channels, [this, id, next] { set_input(id, next); });
+        choices.addItem(text, true, current.first == next.first && current.channels == channels, [this, id, next] { set_input(id, next); });
     };
-    juce::PopupMenu menu;
-    menu.addSectionHeader("Input of " + juce::String::fromUTF8(track->name.c_str()));
-    if (!count) menu.addItem("No audio input is open", false, false, [] {});
-    for (int i = 0; i < count; ++i) offer(menu, name(i), i, 1);
+    juce::PopupMenu choices;
+    choices.addSectionHeader("Input of " + juce::String::fromUTF8(track->name.c_str()));
+    if (!count) choices.addItem("No audio input is open", false, false, [] {});
+    for (int i = 0; i < count; ++i) offer(choices, name(i), i, 1);
     if (count > 1) {
         juce::PopupMenu pairs;
         for (int i = 0; i + 1 < count; i += 2) offer(pairs, name(i) + "  +  " + name(i + 1), i, 2);
-        menu.addSubMenu("Stereo Pair", pairs, true, nullptr, current.first && current.channels == 2);
+        choices.addSubMenu("Stereo Pair", pairs, true, nullptr, current.first && current.channels == 2);
     }
-    menu.addSeparator();
-    menu.addItem("Monitor Through Effects", current.first != 0, current.monitor, [this, id, current] {
+    choices.addSeparator();
+    choices.addItem("Monitor Through Effects", current.first != 0, current.monitor, [this, id, current] {
         auto next = current;
         next.monitor = !next.monitor;
         set_input(id, next);
     });
-    menu.addItem("No Input", current.first != 0, false, [this, id] { set_input(id, {}); });
-    menu.addSeparator();
-    menu.addItem("Audio Settings...", [this] { dispatch(devices); });
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(at).withDeletionCheck(*this));
+    choices.addItem("No Input", current.first != 0, false, [this, id] { set_input(id, {}); });
+    choices.addSeparator();
+    choices.addItem("Audio Settings...", [this] { dispatch(devices); });
+    choices.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(at).withDeletionCheck(*this));
 }
 
 void Workspace::set_recordings(std::filesystem::path folder) {

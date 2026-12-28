@@ -105,10 +105,10 @@ std::shared_ptr<const AudioAssetContent> marks(const juce::File& file, std::init
     audio.clear();
     for (const auto place : places) audio.setSample(0, place, 0.5f);
     std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
-    const auto writer = juce::WavAudioFormat().createWriterFor(stream, juce::AudioFormatWriterOptions{}.withSampleRate(48'000)
+    auto writer = juce::WavAudioFormat().createWriterFor(stream, juce::AudioFormatWriterOptions{}.withSampleRate(48'000)
                                                                            .withNumChannels(1).withBitsPerSample(24));
     require(writer && writer->writeFromAudioSampleBuffer(audio, 0, frames), "Cannot write the marks");
-    writer->flush();
+    writer.reset(); // Closes the file, which Windows does not share with a writer.
     return AssetMedia::import(file_path(file));
 }
 
@@ -259,19 +259,19 @@ int Workspace::verify_recording(const juce::File& directory) {
 
         // The device disappears in the middle. What was played stays.
         host->set_input(ids[1], {1, 1, true, false});
-        const auto items = guitar().regions.size();
+        const auto earlier = guitar().regions.size();
         host->arrangement.seek({ticks_per_quarter * 8});
         record(10'000);
         host->transport.manager.closeAudioDevice();
         until("the take without a device", [&] { return !host->transport.recording() && host->pending_takes.empty() && !host->take_job.joinable(); });
-        require(guitar().regions.size() == items + 1, "A lost device lost the take: " + host->message.toStdString());
+        require(guitar().regions.size() == earlier + 1, "A lost device lost the take: " + host->message.toStdString());
 
         // Closing the project ends the take first, and only then asks what to do with the changes.
         host->arrangement.seek({ticks_per_quarter * 12});
         record(10'000);
         host->cancelled_save_prompts = 0;
         host->request_close([] {});
-        require(host->cancelled_save_prompts == 1u && !host->transport.recording() && guitar().regions.size() == items + 2, "Closing lost the take");
+        require(host->cancelled_save_prompts == 1u && !host->transport.recording() && guitar().regions.size() == earlier + 2, "Closing lost the take");
         host->cancelled_save_prompts.reset();
 
         // The settings page.
@@ -323,34 +323,34 @@ int Workspace::verify_recording_device(const juce::File& directory) {
             }
             throw std::runtime_error("Timed out: " + what + "  /  " + host->message.toStdString());
         };
-        auto& transport = host->transport;
-        require(transport.open_inputs(), "The inputs did not open: " + transport.error().toStdString());
+        auto& player = host->transport;
+        require(player.open_inputs(), "The inputs did not open: " + player.error().toStdString());
         // A sound server offers any number of channels and leaves the ones that its source lacks silent.
-        auto setup = transport.manager.getAudioDeviceSetup();
+        auto setup = player.manager.getAudioDeviceSetup();
         setup.inputChannels.clear();
         setup.inputChannels.setRange(0, 2, true);
         setup.sampleRate = 48'000;
         if (const auto size = juce::SystemStats::getEnvironmentVariable("KJ_VERIFY_BUFFER", {}).getIntValue()) setup.bufferSize = size;
-        const auto failure = transport.manager.setAudioDeviceSetup(setup, true);
+        const auto failure = player.manager.setAudioDeviceSetup(setup, true);
         require(failure.isEmpty(), "The device refused two inputs at 48 kHz: " + failure.toStdString());
         host->timerCallback();
-        report.add("Device: " + transport.device_key());
-        report.add("Reported round trip: " + juce::String(transport.reported_round_trip()) + " frames");
-        const auto rate = static_cast<int>(transport.output_rate());
+        report.add("Device: " + player.device_key());
+        report.add("Reported round trip: " + juce::String(player.reported_round_trip()) + " frames");
+        const auto rate = static_cast<int>(player.output_rate());
         for (int i = 0; i < 3; ++i) {
-            require(transport.measure_round_trip(1), "The measurement did not start");
-            until("the measurement", [&] { return !transport.measuring(); });
-            report.add("Measurement: " + transport.probe_message);
+            require(player.measure_round_trip(1), "The measurement did not start");
+            until("the measurement", [&] { return !player.measuring(); });
+            report.add("Measurement: " + player.probe_message);
         }
-        require(transport.measured_round_trip.has_value(), "Nothing was measured");
+        require(player.measured_round_trip.has_value(), "Nothing was measured");
         host->state.commit({Command{AdmitAudioAsset{"Marks", marks(directory.getChildFile("marks.wav"), {24'000, 48'000, 72'000}, 96'000)}},
                             Command{AddTrack{"Marks"}}, Command{AddTrack{"Take"}}});
         const auto tracks = host->state.view.project->tracks;
         host->state.commit({Command{SetTrackAudio{tracks[0].id, host->state.view.project->assets[0].id, {}}}, Command{SetTrackInput{tracks[1].id, {1, 1, true, false}}}});
         host->dispatch(record_audio);
-        until("the take", [&] { return transport.recorded_frames() > static_cast<std::uint64_t>(2 * rate); });
+        until("the take", [&] { return player.recorded_frames() > static_cast<std::uint64_t>(2 * rate); });
         host->dispatch(record_audio);
-        until("the end of the take", [&] { return !transport.recording() && host->pending_takes.empty() && !host->take_job.joinable(); });
+        until("the end of the take", [&] { return !player.recording() && host->pending_takes.empty() && !host->take_job.joinable(); });
         report.add("Take: " + host->message);
         const auto& region = host->state.view.project->tracks[1].regions.at(0);
         const auto samples = find_asset(*host->state.view.project, region.asset)->content->samples();
