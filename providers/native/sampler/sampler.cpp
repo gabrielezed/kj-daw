@@ -507,14 +507,14 @@ DeviceState match_root(const DeviceOperationContext& context) {
     return state;
 }
 
-PitchMapping sampler_pitch_mapping(const DeviceState& state, std::span<const ResolvedAudioAsset> audio) {
-    if (audio.size() != 1) return {false, true, 0.0, false, "Assign an available sample"};
+PitchMapping sampler_pitch_mapping(const DeviceState& state, std::span<const ResolvedAudioAsset> bound_audio) {
+    if (bound_audio.size() != 1) return {false, true, 0.0, false, "Assign an available sample"};
     if (integral(state, "slices") > 1) {
         if (flag(state, "velocity-slices"))
             return {false, true, 0.0, false, "Velocity selects different slices, which may have different pitches"};
         return {false, true, 0.0, false, "Slices are mapped to keys, so written notes do not share one fixed pitch mapping"};
     }
-    const auto pitch = detect_pitch_candidate(state, audio.front());
+    const auto pitch = detect_pitch_candidate(state, bound_audio.front());
     if (!pitch) return {false, true, 0.0, false, "No pitch was found in the played region"};
     const double sample_midi = 69.0 + 12.0 * std::log2(pitch->frequency / 440.0);
     const double shift = static_cast<double>(integral(state, "tune")) + static_cast<double>(integral(state, "fine")) / 100.0;
