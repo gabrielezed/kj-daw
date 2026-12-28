@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/live_midi.hpp>
+#include <kj/midi_take.hpp>
 #include <kj/playback.hpp>
 #include <cmath>
 
@@ -11,6 +12,7 @@ struct LiveInputs {
     static constexpr unsigned slots = 9;
     std::array<MidiInputQueue<>, slots> queues{};
     std::atomic<bool> overload{}, missing{};
+    MidiCapture* capture{}; // Audio thread only, scoped to one playback block.
     void reset() noexcept { for (auto& queue : queues) queue.reset(); }
 };
 
@@ -70,15 +72,29 @@ public:
                                             unsigned frames, bool closing = false) noexcept {
         count = 0;
         bool panic = closing;
-        const auto append = [this](ProcessorEvent event) { emit(event); };
+        const auto append = [&](ProcessorEvent event) {
+            if (inputs.capture && !closing) inputs.capture->append(event);
+            emit(event);
+        };
         // At most 64 voices across ports, four controls per reset, and
         // one incoming message that can itself release all 64 voices.
         constexpr auto reserve = 2 * (64 + 4 * LiveInputs::slots) + 4;
         if (!closing) for (unsigned i = 0; i < keys.size(); ++i) {
             inputs.queues[i].drain(us, rate, frames, [&] {
-                if (!panic) keys[i].release(0, append);
+                if (!panic) {
+                    if (inputs.capture) inputs.capture->arrival(us);
+                    keys[i].release(0, [&](ProcessorEvent event) {
+                        if (inputs.capture && event.kind == ProcessorEventKind::note) inputs.capture->append(event);
+                        emit(event);
+                    });
+                }
             }, [&](MidiInputEvent event) {
                 if (panic) return false;
+                if (inputs.capture) {
+                    inputs.capture->arrival(event.arrival_us);
+                    if (event.message.kind == ProcessorEventKind::controller && event.message.pitch == 64)
+                        inputs.capture->append(event.message);
+                }
                 if (count >= events.size() - reserve ||
                     (sounding >= 64 && event.message.on) || !keys[i].apply(event, token, append)) {
                     panic = true;
