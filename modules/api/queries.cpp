@@ -46,6 +46,7 @@ constexpr std::array queries{
     ProjectQuery{"device_values", "channel:channelId slot:slotId filter:string?"},
     ProjectQuery{"instrument_from_item", "region:audioRegionId type:string offset:u32? frames:u32? slices:u32?"},
     ProjectQuery{"device_value_for_text", "channel:channelId slot:slotId parameter:string text:string"},
+    ProjectQuery{"notes_outside_key", "track:trackId key:string scale:string offset:u32? limit:u32?"},
 };
 
 template<class Item>
@@ -552,6 +553,14 @@ Value read_project(std::string_view kind, const Project& project, const DeviceCa
             request.frames = input.integer_or<std::uint64_t>(0);
             request.slices = input.flag_or(false);
             return item_instrument_value(project, devices, request);
+        }
+        if (kind == "notes_outside_key") {
+            const TrackId track{input.integer<std::uint64_t>()};
+            const auto key = input.name();
+            const auto scale = input.name();
+            const auto offset = input.integer_or<std::size_t>(0);
+            const auto limit = input.integer_or<std::size_t>(device_page_limit);
+            return written([&](std::ostream& out) { write_notes_outside_key(out, project, devices, track, key, scale, offset, limit); });
         }
         if (kind == "device_type") {
             const auto type = input.word();

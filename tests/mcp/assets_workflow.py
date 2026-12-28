@@ -138,7 +138,7 @@ async def sampler_configuration(tool, measure, base, provider, binding, assets):
     if provider["id"] == "kj.sampler":
         assert declared["match-root"]["kind"] == "mutation" and declared["match-root"]["invoke"] == "devices.invoke"
         assert declared["detect-root"]["kind"] == "query" and declared["detect-root"]["readsAudio"] is True
-        assert [row["id"] for row in declared["detect-root"]["results"]] == ["note", "cents", "frequency", "confidence"]
+        assert [row["id"] for row in declared["detect-root"]["results"]] == ["note", "cents", "frequency", "confidence", "uncertain"]
         for name, arguments in (("detect-root", "none"), ("unknown", "none"), ("match-root", "strength=f:1")):
             await tool("preview_transaction", base=current, error="invalid",
                        operations=[op("devices.invoke", track=track, operation=name, arguments=arguments)])

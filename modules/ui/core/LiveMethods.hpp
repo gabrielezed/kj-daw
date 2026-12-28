@@ -64,7 +64,7 @@ enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list, relations_list, connections_list,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, instruments_list, inserts_list, automation_list,
-    timing_position, device_describe, device_query, device_values, device_match, item_instrument, presets_list, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
+    timing_position, device_describe, device_query, device_values, device_match, item_instrument, notes_outside_key, presets_list, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
     project_save, project_save_as, export_wav, export_tracks, files_status, files_cancel,
     preset_save, preset_rename, preset_remove, preset_export, preset_import,
@@ -150,6 +150,8 @@ inline constexpr struct MethodInfo {
     {"devices.value-for-text", "project.read", "revision channelId slotId \"parameter\" \"text\"", "device_value_for_text"},
     // ADR-098: what tracks.add-from-item would make of an audio item. Also requires audio.analyze.
     {"devices.from-item", "project.read", "revision regionId \"type\" [startFrame endFrame] [slices]", "instrument_from_item"},
+    // #224: notes of a track whose heard pitch lies outside a key and scale. Requires audio.analyze when reading bound audio.
+    {"tracks.notes-outside-key", "project.read", "revision trackId \"key\" scale offset limit", "notes_outside_key"},
     // ADR-079: the user's preset library. devices.apply-preset and inserts.apply-preset use its IDs in a transaction.
     {"presets.list", "project.read", "revision offset limit [\"type\"]", "presets"},
     {"ui.selection.get", "project.read", "", "selection"},
@@ -337,6 +339,9 @@ inline juce::Array<var> method_fields(Method method) {
         };
         return {revision, field("regionId", "id"), field("type", "string"), frame("startFrame"), frame("endFrame"), field("slices", "flag", true)};
     }
+    case notes_outside_key:
+        return {revision, field("trackId", "id"), field("key", "string"),
+                choices("scale", {"major", "minor", "harmonic-minor"}), offset, limit};
     case presets_list: return {revision, offset, limit, field("type", "string", true)};
     case preset_save: return {base, field("channelId", "id"), field("slotId", "id"), field("name", "string")};
     case preset_rename: return {field("preset", "digest"), field("name", "string")};

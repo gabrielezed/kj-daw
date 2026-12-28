@@ -229,13 +229,23 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 			}})
 		}
 		if d.mode == "values" {
-			meta["methods"] = append(list(meta["methods"]), obj{"name": "devices.value-for-text", "queryKind": "device_value_for_text", "fields": []any{
-				obj{"name": "revision", "type": "revision", "optional": false},
-				obj{"name": "channelId", "type": "id", "optional": false},
-				obj{"name": "slotId", "type": "id", "default": "0", "optional": false},
-				obj{"name": "parameter", "type": "string", "optional": false},
-				obj{"name": "text", "type": "string", "optional": false},
-			}})
+			meta["methods"] = append(list(meta["methods"]),
+				obj{"name": "devices.value-for-text", "queryKind": "device_value_for_text", "fields": []any{
+					obj{"name": "revision", "type": "revision", "optional": false},
+					obj{"name": "channelId", "type": "id", "optional": false},
+					obj{"name": "slotId", "type": "id", "default": "0", "optional": false},
+					obj{"name": "parameter", "type": "string", "optional": false},
+					obj{"name": "text", "type": "string", "optional": false},
+				}},
+				obj{"name": "tracks.notes-outside-key", "queryKind": "notes_outside_key", "fields": []any{
+					obj{"name": "revision", "type": "revision", "optional": false},
+					obj{"name": "trackId", "type": "id", "optional": false},
+					obj{"name": "key", "type": "string", "optional": false},
+					obj{"name": "scale", "type": "enum", "enum": []any{"major", "minor", "harmonic-minor"}, "optional": false},
+					obj{"name": "offset", "type": "offset", "default": 0, "optional": false},
+					obj{"name": "limit", "type": "limit", "minimum": 1, "maximum": 128, "default": 128, "optional": false},
+				}},
+			)
 		}
 		if d.mode == "incompatible" {
 			meta["routingVersion"] = 2
@@ -361,6 +371,8 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		if d.mode == "mismatch" {
 			out["operation"] = "other"
 		}
+	case "tracks.notes-outside-key":
+		out = obj{"revision": "7", "record": strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])}
 	case "history.snapshot":
 		if strings.Join(words[6:], " ") != "clips.list "+session+" 7 9 0 128" {
 			fail("format")
@@ -1215,5 +1227,18 @@ func TestLuaCall(t *testing.T) {
 		obj{"name": "end", "type": "tick", "minimum": json.Number("0")}, obj{"name": "notes", "type": "noteList"}}})
 	if got != `kj.audio_regions.set_fades{ region = region, ["end"] = 0, notes = { { 0, 480, 60, 100 } } }` {
 		t.Fatal(got)
+	}
+}
+
+func TestNotesOutsideKey(t *testing.T) {
+	p := start(t, "values")
+	p.authorize()
+	args := obj{"session": session, "kind": "notes_outside_key", "base": "7", "parent": "3", "key": "F#", "scale": "minor"}
+	if got := p.call("query", args, ""); got["record"] != `7 3 "F#" minor 0 128` {
+		t.Fatalf("unexpected notes_outside_key request: %#v", got)
+	}
+	args["offset"], args["limit"] = 10, 25
+	if got := p.call("query", args, ""); got["record"] != `7 3 "F#" minor 10 25` {
+		t.Fatalf("unexpected paged notes_outside_key request: %#v", got)
 	}
 }

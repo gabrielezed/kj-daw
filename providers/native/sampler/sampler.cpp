@@ -466,35 +466,39 @@ PreparedInstrument prepare(const DeviceState& state, unsigned, std::span<const R
 }
 
 // API-010 (ADR-036): root detection on the played region.
-std::optional<dsp::Pitch> detect_pitch(const DeviceState& state, const ResolvedAudioAsset& resource) {
+std::optional<dsp::PitchEstimate> detect_pitch_candidate(const DeviceState& state, const ResolvedAudioAsset& resource) {
     const auto frames = static_cast<std::uint64_t>(resource.samples.size() / resource.channels);
     if (frames == 0) return std::nullopt;
     const auto begin = std::min(frame_at(frames, real(state, "start"), false), frames - 1);
-    return dsp::detect_pitch(resource, begin, std::clamp(frame_at(frames, real(state, "end"), true), begin + 1, frames));
+    return dsp::detect_pitch_estimate(resource, begin, std::clamp(frame_at(frames, real(state, "end"), true), begin + 1, frames));
 }
 
 struct Detected {
     std::int32_t note, cents;
     double frequency, confidence;
+    bool uncertain{};
 };
 Detected detect_root(const DeviceOperationContext& context) {
     if (context.audio.size() != 1) throw Error(ErrorCode::missing, "Assign an available sample");
-    const auto pitch = detect_pitch(context.state, context.audio.front());
+    const auto pitch = detect_pitch_candidate(context.state, context.audio.front());
     if (!pitch) throw Error(ErrorCode::invalid, "No stable pitch was found in the played region");
     const auto exact = 69 + 12 * std::log2(pitch->frequency / 440.0);
     const auto note = std::clamp(static_cast<std::int32_t>(std::lround(exact)), 0, 127);
     const auto cents = std::clamp(static_cast<std::int32_t>(std::lround((exact - note) * 100)), -100, 100);
-    return {note, cents, std::clamp(pitch->frequency, 8.0, 20000.0), std::clamp(pitch->confidence * 100, 0.0, 100.0)};
+    return {note, cents, std::clamp(pitch->frequency, 8.0, 20000.0), std::clamp(pitch->confidence * 100, 0.0, 100.0), pitch->uncertain};
 }
 
 std::vector<DeviceParameter> detect_root_query(const DeviceOperationContext& context) {
     const auto found = detect_root(context);
     return {{"note", found.note}, {"cents", found.cents}, {"frequency", found.frequency},
-            {"confidence", found.confidence}};
+            {"confidence", found.confidence}, {"uncertain", found.uncertain}};
 }
 
 DeviceState match_root(const DeviceOperationContext& context) {
     const auto found = detect_root(context);
+    const bool allow_uncertain = !context.arguments.empty() && std::get<std::int32_t>(context.arguments[0].value) != 0;
+    if (found.uncertain && !allow_uncertain)
+        throw Error(ErrorCode::invalid, "Detected pitch is uncertain; pass allow-uncertain=i:1 to apply it");
     auto state = context.state;
     for (auto& parameter : state.parameters) {
         if (parameter.id == "root") parameter.value = found.note;
@@ -503,13 +507,41 @@ DeviceState match_root(const DeviceOperationContext& context) {
     return state;
 }
 
+PitchMapping sampler_pitch_mapping(const DeviceState& state, std::span<const ResolvedAudioAsset> audio) {
+    if (audio.size() != 1) return {false, true, 0.0, false, "Assign an available sample"};
+    if (integral(state, "slices") > 1) {
+        if (flag(state, "velocity-slices"))
+            return {false, true, 0.0, false, "Velocity selects different slices, which may have different pitches"};
+        return {false, true, 0.0, false, "Slices are mapped to keys, so written notes do not share one fixed pitch mapping"};
+    }
+    const auto pitch = detect_pitch_candidate(state, audio.front());
+    if (!pitch) return {false, true, 0.0, false, "No pitch was found in the played region"};
+    const double sample_midi = 69.0 + 12.0 * std::log2(pitch->frequency / 440.0);
+    const double shift = static_cast<double>(integral(state, "tune")) + static_cast<double>(integral(state, "fine")) / 100.0;
+    if (flag(state, "keytrack")) {
+        const double root = static_cast<double>(integral(state, "root"));
+        return {true, true, sample_midi - root + shift, pitch->uncertain, {}};
+    }
+    return {true, false, sample_midi + shift, pitch->uncertain, {}};
+}
+
 constexpr std::array detected{
     ParameterDescriptor{"note", "Detected Note", "note", ParameterKind::integer, 0, 127, 1, std::int32_t{60}},
     ParameterDescriptor{"cents", "Offset", "ct", ParameterKind::integer, -100, 100, 1, std::int32_t{0}},
     ParameterDescriptor{"frequency", "Frequency", "Hz", ParameterKind::continuous, 8, 20000, 0.01, 440.0},
     ParameterDescriptor{"confidence", "Confidence", "%", ParameterKind::continuous, 0, 100, 0.01, 0.0},
+    ParameterDescriptor{"uncertain", "Uncertain", "", ParameterKind::boolean, 0, 1, 1, false, {}, {}, {},
+                        "True when strict detection failed and this is the best uncertain pitch candidate"},
 };
-constexpr std::string_view needs_pitch = "A sample is assigned and its played region holds a stable pitch";
+constexpr std::array match_root_modes{
+    ParameterChoice{0, "Strict"},
+    ParameterChoice{1, "Uncertain"},
+};
+constexpr std::array match_root_args{
+    ParameterDescriptor{"allow-uncertain", "Certainty", "", ParameterKind::choice, 0, 1, 1, std::int32_t{0}, match_root_modes,
+                        {}, {}, "When set to Uncertain (1), also applies an uncertain pitch estimate"},
+};
+constexpr std::string_view needs_pitch = "A sample is assigned and its played region holds a detectable pitch";
 // The part of the bound sample that the operations below read.
 SampleView played_region(const DeviceOperationContext& context) {
     if (context.audio.size() != 1) throw Error(ErrorCode::missing, "Assign an available sample");
@@ -734,7 +766,7 @@ constexpr std::array operations{
                     DeviceOperationKind::query, {}, detected, needs_pitch, true, nullptr, detect_root_query},
     DeviceOperation{"match-root", "Match Root",
                     "Sets Root Note and Fine Tune so that the played region sounds at the key it was recorded at",
-                    DeviceOperationKind::mutation, {}, {}, needs_pitch, true, match_root, nullptr, true},
+                    DeviceOperationKind::mutation, match_root_args, {}, needs_pitch, true, match_root, nullptr, true},
     DeviceOperation{"suggest-transpose", "Suggest Transpose",
                     "Finds the smallest pitch change that makes the played region fit a key. The likely key is an estimate",
                     DeviceOperationKind::query, key_args, key_results, needs_key, true, nullptr, suggest_transpose},
@@ -750,7 +782,8 @@ const InstrumentProvider& sampler() {
                                              {}, operations, false, 2, nullptr, false, true,
                                              SourceDivisions{"sample", "Slices", most_slices - 1, read_divisions, write_divisions},
                                              nullptr, false, false, {}, {}, {}, nullptr, {}, {}, {}, false,
-                                             AudioInstrumentSupport{"sample", true, from_audio}};
+                                             AudioInstrumentSupport{"sample", true, from_audio}, false,
+                                             sampler_pitch_mapping};
     return provider;
 }
 

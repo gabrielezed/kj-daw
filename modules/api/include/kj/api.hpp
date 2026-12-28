@@ -94,6 +94,11 @@ void write_audio_asset(std::ostream&, const AudioAsset&);
 void write_device_query(std::ostream&, const Project&, const DeviceCatalog&, std::uint64_t channel, std::uint64_t slot,
                         std::string_view operation, std::string_view arguments,
                         const std::function<void(const DeviceOperation&)>& admit = {});
+// Lists the notes of a track whose heard pitch lies outside a key and scale, using the instrument's PitchMapping or
+// written_pitch contract. Reports mapped=false with a reason when the instrument has no single fixed mapping.
+void write_notes_outside_key(std::ostream&, const Project&, const DeviceCatalog&, TrackId track, std::string_view key,
+                             std::string_view scale, std::size_t offset = 0, std::size_t limit = device_page_limit,
+                             const std::function<void(bool reads_audio)>& admit = {});
 // ADR-078: the device in a track's instrument (slot 0) or in a processor insert of a channel (0 is master).
 struct DeviceView {
     const InstrumentProvider* provider{}; // Never null.

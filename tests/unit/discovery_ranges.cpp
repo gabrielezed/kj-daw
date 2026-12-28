@@ -302,6 +302,7 @@ TEST_CASE("Every project query answers with typed rows", "[contract][coverage]")
         {"device_operation", {{"channel", number("track")}, {"slot", {std::int64_t{0}}}, {"operation", text("count-attacks")}, {"arguments", {ValueMap{}}}}},
         {"device_values", {{"channel", number("track")}, {"slot", {std::int64_t{0}}}}},
         {"device_value_for_text", {{"channel", number("track")}, {"slot", {std::int64_t{0}}}, {"parameter", text("level")}, {"text", text("-6 dB")}}},
+        {"notes_outside_key", {{"track", number("track")}, {"key", text("A")}, {"scale", text("minor")}}},
     };
     for (const auto& query : project_queries()) {
         INFO(query.kind);
