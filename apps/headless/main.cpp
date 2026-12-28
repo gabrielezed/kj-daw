@@ -66,6 +66,7 @@ constexpr auto usage =
     "kj-headless item-levels PROJECT\n"
     "kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]]\n"
     "kj-headless fit PROJECT REGION_ID [--base TRACK[,TRACK...]] [--bpm BPM]\n"
+    "kj-headless fit-candidates PROJECT START_TICK ASSET[,ASSET...] [--base TRACK[,TRACK...]] [--bpm BPM]\n"
     "kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS\n"
     "kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS\n"
     "kj-headless device-values PROJECT CHANNEL SLOT [FILTER]\n"
@@ -711,6 +712,24 @@ int run(const std::vector<std::string>& args) {
         const auto project = load_project(path(args[1]));
         std::cout << std::setprecision(10);
         write_fit(std::cout, project, fit_item(project, request, devices));
+        std::cout << '\n';
+    } else if (op == "fit-candidates" && size >= 4 && size % 2 == 0 && size <= 8) {
+        FitCandidatesRequest request{{static_cast<std::int64_t>(number(args[2]))}, {}};
+        {
+            std::istringstream assets_list(args[3]);
+            for (std::string id; std::getline(assets_list, id, ',');) request.assets.push_back({number(id)});
+        }
+        for (std::size_t i = 4; i < args.size(); i += 2) {
+            if (args[i] == "--base") {
+                std::istringstream track_list(args[i + 1]);
+                for (std::string id; std::getline(track_list, id, ',');) request.base.push_back({number(id)});
+            } else if (args[i] == "--bpm") {
+                request.milli_bpm = milli_bpm(args[i + 1]);
+            } else throw Error(ErrorCode::format, "Unknown fit-candidates option");
+        }
+        const auto project = load_project(path(args[1]));
+        std::cout << std::setprecision(10);
+        write_fit_candidates(std::cout, project, fit_candidates(project, request, devices));
         std::cout << '\n';
     } else if ((size == 5 && op == "device-query") || (size == 6 && op == "insert-query")) {
         const bool insert = op == "insert-query";

@@ -67,9 +67,13 @@ func (c *catalog) definitions() map[string]*definition {
 			d.run = d.ranged(c, m)
 			defs["kj_analyze_asset"] = d
 		case name == "analysis.fit":
-			d := &definition{description: "Ask whether an audio item sits well over what plays under it, or over chosen tracks (" + get(m, "permission") + "). Compares tempo, tuning, scale, semitone clashes and roughness for the 13 transpositions from -6 to +6 semitones and explains its answer. Advice only: nothing changes until you set the stretch, pitch and start of a proposal. milli_bpm assumes a tempo of the recording that nobody confirmed yet; 0 uses the confirmed one. Poll kj_audio_job with kind analysis; the result holds fit", props: obj{}}
+			d := &definition{description: "Ask whether an audio item sits well over what plays under it, or over chosen tracks (" + get(m, "permission") + "). Compares tempo, tuning, scale, semitone clashes and roughness for the 13 transpositions from -6 to +6 semitones and explains its answer; for unpitched material such as drums, advice.answer stays not-assessable and rhythm compares hit alignment, swing and frequency-range crowding. Advice only: nothing changes until you set the stretch, pitch and start of a proposal. milli_bpm assumes a tempo of the recording that nobody confirmed yet; 0 uses the confirmed one. Poll kj_audio_job with kind analysis; the result holds fit", props: obj{}}
 			d.run = d.ranged(c, m)
 			defs["kj_analyze_fit"] = d
+		case name == "analysis.fit-candidates":
+			d := &definition{description: "Compare up to 16 recordings (assets) at one place (position_ticks) over what plays there, or over chosen tracks, rendering the base once (" + get(m, "permission") + "). Returns them ordered best-first with reasons; one failing candidate carries its own error without hiding the others. Pitched and rhythmic candidates are ranked separately within their own kind. Poll kj_audio_job with kind analysis; the result holds fitCandidates", props: obj{}}
+			d.run = d.ranged(c, m)
+			defs["kj_analyze_fit_candidates"] = d
 		case name == "bounce.submit":
 			d := &definition{description: "Render a track, a group or the master (channel 0) into a new audio asset of this project, to resample it (" + get(m, "permission") + " and project.write). By default it takes the sound after effects, volume and pan, keeps the tail and places the audio on a new track where it was rendered. before_effects takes the instrument and items alone, items hears only those clips and audio items of the track, asset_only adds no track, and mute_original mutes the whole source track, or turns a group's fader down. Solo and the source's own mute are ignored. The project changes once, at the end, in one undo step. Poll kj_audio_job with kind bounce and action status; a completed job holds assetId, trackId and regionId", props: obj{}}
 			d.run = d.ranged(c, m)

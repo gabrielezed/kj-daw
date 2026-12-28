@@ -73,4 +73,34 @@ SampleFit compare_fit(const FitSound& sample, const FitSound& base, const std::f
 std::vector<FitClash> find_clashes(const FitSound& sample, const FitSound& base, int semitones, const std::function<double(double)>& accent,
                                    std::size_t* total = nullptr);
 
+// ADR-110: rhythm comparison for material without pitch (hit alignment, swing and frequency-range crowding).
+enum class RhythmFitAnswer { sits_well, crowded, off_groove, not_assessable };
+enum class RhythmSubdivision { none, eighth, sixteenth };
+enum class RhythmBand { none, low, mid, high };
+
+struct RhythmBandCrowding {
+    double low{};  // 20-200 Hz, share of sample activity overlapping base in this range
+    double mid{};  // 200-2500 Hz
+    double high{}; // 2500 Hz and above
+};
+
+struct RhythmFit {
+    RhythmFitAnswer answer{RhythmFitAnswer::not_assessable};
+    double score{};                   // 0 to 100, for comparing rhythmic candidates with each other
+    double alignment{};               // 0 to 100, how tightly hits line up with the base and pulse
+    RhythmSubdivision subdivision{RhythmSubdivision::none};
+    std::optional<double> sample_swing{};     // 50 = straight, ~66.7 = triplet swing
+    std::optional<double> base_swing{};       // 50 = straight, ~66.7 = triplet swing
+    std::optional<double> swing_difference{}; // Absolute percentage-point difference when comparable
+    double crowding{};                // 0 to 100, simultaneous energy in the same frequency range
+    RhythmBand crowded_band{RhythmBand::none};
+    RhythmBandCrowding bands{};
+    std::size_t sample_hits{};
+    std::size_t base_hits{};
+};
+
+// `beat_at` maps seconds from the start of the comparison window to project beats (1.0 per quarter note).
+RhythmFit compare_rhythm_fit(const SampleView& sample, const SampleView& base,
+                             const std::function<double(double)>& beat_at, std::stop_token = {});
+
 } // namespace kj

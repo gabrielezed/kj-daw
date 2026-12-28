@@ -273,8 +273,9 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
     if (!include_result || job.state != AudioJobState::completed) return result;
     if (job.render) out->setProperty("render", describe_render(*job.render));
     if (job.sample) {
-        auto source = object({{"kind", job.sample->region.value ? "region" : "asset"}, {"session", juce::String(job.sample->session)},
-            {"revision", number(job.sample->base_revision)}, {"assetId", number(job.sample->asset.value)}});
+        auto source = object({{"kind", job.sample->region.value ? "region" : job.sample->asset.value ? "asset" : "candidates"},
+            {"session", juce::String(job.sample->session)}, {"revision", number(job.sample->base_revision)}});
+        if (job.sample->asset.value) source.getDynamicObject()->setProperty("assetId", number(job.sample->asset.value));
         if (job.sample->region.value) source.getDynamicObject()->setProperty("regionId", number(job.sample->region.value));
         out->setProperty("source", source);
     }
@@ -452,6 +453,7 @@ struct LiveSession::Request {
     AudioAssetId asset;
     std::optional<SamplePage> phrases;
     FitRequest fit;
+    FitCandidatesRequest fit_candidates_req;
     ChannelRenderRequest bounce;
     RenderPlacement placement;
     std::optional<std::string> section; // Named range, resolved against the project that is rendered.
@@ -866,6 +868,27 @@ struct LiveSession::Request {
             if (fit.milli_bpm && (fit.milli_bpm < min_tempo || fit.milli_bpm > max_tempo))
                 throw Error(ErrorCode::invalid, "Tempo must lie between 10 and 999 BPM, or be 0 for the confirmed one");
             if (header.more()) fit.base = read_tracks(header, listening_table_max_rows);
+        } else if (method == analysis_fit_candidates) {
+            base = header.integer<Revision>();
+            fit_candidates_req.start = {header.integer<std::int64_t>()};
+            if (fit_candidates_req.start.value < 0 || fit_candidates_req.start.value >= max_tick)
+                throw Error(ErrorCode::invalid, "Invalid start tick");
+            fit_candidates_req.milli_bpm = header.integer<unsigned>();
+            if (fit_candidates_req.milli_bpm && (fit_candidates_req.milli_bpm < min_tempo || fit_candidates_req.milli_bpm > max_tempo))
+                throw Error(ErrorCode::invalid, "Tempo must lie between 10 and 999 BPM, or be 0 for the confirmed one");
+            {
+                std::istringstream assets_stream(header.word());
+                for (std::string token_id; std::getline(assets_stream, token_id, ',');) {
+                    Record asset_field(token_id);
+                    const AudioAssetId candidate_asset{asset_field.integer<std::uint64_t>()};
+                    asset_field.end();
+                    if (fit_candidates_req.assets.size() == fit_max_candidates)
+                        throw Error(ErrorCode::limit, "Compare at most " + std::to_string(fit_max_candidates) + " recordings at once");
+                    fit_candidates_req.assets.push_back(candidate_asset);
+                }
+                if (fit_candidates_req.assets.empty()) throw Error(ErrorCode::format, "Expected asset IDs");
+            }
+            if (header.more()) fit_candidates_req.base = read_tracks(header, listening_table_max_rows);
         } else if (method == bounce_submit) {
             base = header.integer<Revision>();
             placement.channel = bounce.channel = header.integer<std::uint64_t>();
@@ -2622,7 +2645,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 {"maxTableRows", int(listening_table_max_rows)}, {"maxTableSections", int(listening_table_max_sections)},
                 {"maxTableCells", int(listening_table_max_cells)}, {"maxTableSeconds", int(wave_export_max_seconds)},
                 {"maxAssetSeconds", int(sample_analysis_max_seconds)}, {"maxAssetSegments", int(sample_analysis_max_segments)},
-                {"maxAssetCuts", int(sample_analysis_max_cuts)}})},
+                {"maxAssetCuts", int(sample_analysis_max_cuts)}, {"maxFitCandidates", int(fit_max_candidates)}})},
             {"listening", listening_discovery()},
             {"checkpointRequires", scope_list(project_read | scope_for("history.read") | audio_render_scope)},
             {"candidateRequires", scope_list(project_read | project_write | audio_render_scope)}}));
@@ -2630,7 +2653,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
     const auto& owner = grant.client.ticket;
     const auto kind = r.method < analysis_submit ? AudioJobKind::render : AudioJobKind::analysis;
     if (r.method == render_submit || r.method == analysis_submit || r.method == analysis_tracks ||
-        r.method == analysis_asset || r.method == analysis_fit) {
+        r.method == analysis_asset || r.method == analysis_fit || r.method == analysis_fit_candidates) {
         if (r.candidate && !(grant.scopes & project_write))
             throw missing_scope("project.write", grant.scopes, "Candidate validation requires project.write");
         if ((!r.stem_tracks.empty() || r.method == analysis_tracks) && !(grant.scopes & audio_render_scope))
@@ -2708,6 +2731,10 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
                 admitted = audio.submit_fit(owner, platform::LocalPipe::random_id(), state.view.project, {session_id, r.base, {}},
                                             r.fit, &transport.domain());
+            } else if (r.method == analysis_fit_candidates) {
+                if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+                admitted = audio.submit_fit_candidates(owner, platform::LocalPipe::random_id(), state.view.project,
+                                                       {session_id, r.base, {}}, r.fit_candidates_req, &transport.domain());
             } else {
                 auto listening = r.listening;
                 auto config = r.analysis_config;
