@@ -107,7 +107,7 @@ Today a switch opens a new session: playback returns to zero, undo is empty and 
 
 - One transaction replaces the music with the other variant. Undo returns to the music and to the variant that was active.
 - ID watermarks are shared by all variants of a project, so entities made in two variants never get the same ID.
-- Playback keeps its musical position through the existing schedule handoff ([timing maps](../engineering/timing-maps.md#runtime-and-external-access)).
+- Playback keeps its musical position and the notes that are sounding, with a second schedule that is ready before the switch.
 - Grants stay, because the document is the same one the musician approved. The base revision becomes stale, and the conflict says that the variant changed. This replaces a rule of ADR-037 and needs a new history version in discovery.
 - Without a saved file there is no history store. Parts work, and song variants ask to save once.
 
@@ -141,18 +141,19 @@ A candidate render with `variants.select` in its batch lets an agent hear a vers
 
 ## Increments
 
-Each one is useful alone and has a [backlog](../roadmap/backlog.md) row.
+Each row is one or more pull requests. The first visible result needs no new model. The [plan](https://github.com/gabrielezed/kj-daw/issues/286) splits the rows into steps.
 
-| Order | Row | Result |
+| Order | [Backlog](../roadmap/backlog.md) row | Result |
 | --- | --- | --- |
-| 1 | HISTORY-005 | The compact history of ADR-119, with migration |
-| 2 | HISTORY-006 | A song switch that keeps playback, undo and access. Starts with the measurement below |
-| 3 | VARIANT-001 | Model, format, operations and reads of ADR-118 |
-| 4 | VARIANT-002 | The switch, the tray and the keys, first for existing takes |
-| 5 | VARIANT-003 | Compare Parts, the History strip and automatic moments |
-| 6 | PERSIST-004 | Space Used and Clean Up |
+| 1 | HISTORY-006, first step | The measurement below. Done for native devices |
+| 2 | VARIANT-002, first step | The switch on the takes of an audio item |
+| 3 | HISTORY-006 | A song switch that keeps playback, undo and access |
+| 4 | HISTORY-005 | The compact history of ADR-119, with migration. Automatic moments need it |
+| 5 | VARIANT-001 and VARIANT-002 | Variants of tracks and parts, then of sections, then of the sound |
+| 6 | VARIANT-003 | The History strip, automatic moments and Compare Parts |
+| 7 | PERSIST-004 | Space Used and Clean Up |
 
-**Measure first.** Play a session with VST3 instruments, native instruments and long audio while the song switches between two variants. Record the silent interval, ended notes, clicks, time until the new version sounds, and memory. The goal is no silent block when both versions use the same devices, and a short crossfade otherwise. If the present handoff cannot do that, a second prepared schedule is the fallback, at the price of memory and plug-in instances.
+**Measured first.** With native devices the switch itself leaves no gap, but notes that are already sounding fall silent until the next note when the tempo, the delay of an effect or the instrument differs ([record](../verification/song-switch.md)). A song switch therefore prepares the other version as a second schedule, starts it silently at the first note that still sounds, and changes over with a short crossfade. The cost with VST3 instruments, in time and memory, is still to be measured on Windows. A version whose plug-ins cannot catch up in time changes over at once and the LED shows it.
 
 ## Acceptance
 
