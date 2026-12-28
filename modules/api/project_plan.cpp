@@ -340,13 +340,13 @@ private:
         const auto target = entity_field("track", track.id);
         const auto place = [&](std::string_view name) { return member(track.path, name); };
         if (const auto* label = track.find("name")) step(track.path, "tracks.rename", {target, text_field("name", string(*label, place("name")))});
-        const auto* input = track.find("midiInput");
+        const auto* port = track.find("midiInput");
         const auto* saved = track.find("midiName");
         const auto* channel = track.find("midiChannel");
-        if (input || saved || channel) {
+        if (port || saved || channel) {
             const auto& route = std::ranges::find(project().tracks, TrackId{track.id}, &Track::id)->midi;
             step(track.path, "tracks.set-midi-input", {target,
-                text_field("midiInput", input ? string(*input, place("midiInput")) : route.input),
+                text_field("midiInput", port ? string(*port, place("midiInput")) : route.input),
                 text_field("midiName", saved ? string(*saved, place("midiName")) : route.name),
                 number_field("midiChannel", channel ? integer(*channel, place("midiChannel")) : route.channel)});
         }
