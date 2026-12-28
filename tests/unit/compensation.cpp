@@ -460,18 +460,18 @@ TEST_CASE("Live delay rings share one bounded pool", "[unit][audio][compensation
     Session session(Project{"Pool", 120'000, 1, {}}, catalog);
     const auto [project, revision, a, b] = pair(session, "test.d300");
     const auto plan = prepare_playback(*project, 8000, catalog);
-    CompensationPool pool{4096};
+    CompensationPool pool{8192};
     {
-        // Track B is delayed by 300 frames: 300 * 2 channels * 4 bytes.
+        // Track B is delayed by 300 frames, and so is the dry side of the effects of track A (ADR-103): 2 * 300 * 2 channels * 4 bytes.
         const auto mix = prepare_mix(*project, plan, true, &pool);
-        CHECK(pool.used() == 2400);
+        CHECK(pool.used() == 4800);
         try {
             (void)prepare_mix(*project, plan, true, &pool);
             FAIL("A second graph exceeded the pool");
         } catch (const Error& error) {
             CHECK(error.code == ErrorCode::limit);
         }
-        CHECK(pool.used() == 2400);
+        CHECK(pool.used() == 4800);
     }
     CHECK(pool.used() == 0);
     CHECK(prepare_mix(*project, plan, true).compensation->pool == nullptr);

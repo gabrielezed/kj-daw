@@ -166,7 +166,8 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
                                      std::stop_token stop, const Pattern* preview, std::size_t sounding_limit, bool offline,
                                      ProcessorDomain* domain, std::optional<std::pair<Tick, Tick>> window = std::nullopt,
                                      std::span<const ProcessorBinding> bindings = {},
-                                     std::optional<Tick> until = std::nullopt, const LoopTempo& loop = {}) {
+                                     std::optional<Tick> until = std::nullopt, const LoopTempo& loop = {},
+                                     std::optional<Tick> at_least = std::nullopt, bool live = false) {
     check_audio_stop(stop);
     const TempoPoint held{{1}, {}, loop.milli_bpm};
     const auto tempos = preview ? std::span{&held, 1} : std::span{project.tempos};
@@ -183,6 +184,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     plan.historical_scale = devices.historical().live_scale;
     const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
     if (until) plan.length = std::min(plan.length, *until);
+    if (at_least) plan.length = std::max(plan.length, *at_least);
     plan.frames = frame(plan.length);
     const auto last_frame = until ? plan.frames : std::numeric_limits<std::uint64_t>::max();
     std::optional<std::pair<std::uint64_t, std::uint64_t>> active_frames;
@@ -264,6 +266,14 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             if (plan.voices.size() != initial) plan.tracks.push_back(track.id);
         };
         prepare_notes();
+        if (live && track.input.first) {
+            if (channel >= playback_max_tracks)
+                throw RenderLimitError("tracks", std::to_string(channel + 1), std::to_string(playback_max_tracks));
+            const auto place = static_cast<std::uint16_t>(channel);
+            plan.tracks.push_back(track.id);
+            plan.stereo_channels.push_back(place);
+            plan.inputs.push_back({place, track.input.first - 1, track.input.channels});
+        }
         if (carriers.contains(track.id) && channel == plan.tracks.size()) {
             if (channel >= playback_max_tracks)
                 throw RenderLimitError("tracks", std::to_string(channel + 1), std::to_string(playback_max_tracks));
@@ -324,6 +334,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     if (master_input + master_chain > cap) plan.effect_tail_truncated = true;
     plan.effect_tail = std::min(cap, master_input + master_chain);
     if (!plan.effect_lanes.empty()) plan.frames += plan.effect_tail;
+    if (live) plan.frames = std::uint64_t{1} << 62;
     const auto feeds = [&](std::uint64_t owner, const std::vector<Insert>& inserts) {
         for (const auto& insert : inserts) {
             const auto lane = std::ranges::find_if(plan.effect_lanes, [&](const auto& item) { return item->owner == owner && item->slot == insert.id; });
@@ -363,10 +374,17 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
 
 PlaybackPlan prepare_playback(const Project& project, unsigned rate, const DeviceCatalog& devices,
                               std::stop_token stop, bool offline, ProcessorDomain* domain,
-                              std::span<const ProcessorBinding> bindings, std::optional<Tick> until) {
+                              std::span<const ProcessorBinding> bindings, std::optional<Tick> until, std::optional<Tick> at_least) {
     validate(project);
     return prepare_schedule(project, rate, devices, stop, nullptr, playback_max_occurrences, offline, domain, {}, bindings,
-                            until);
+                            until, {}, at_least);
+}
+
+PlaybackPlan prepare_live_inputs(const Project& project, unsigned rate, const DeviceCatalog& devices, std::stop_token stop,
+                                 ProcessorDomain* domain, std::span<const ProcessorBinding> bindings) {
+    validate(project);
+    return prepare_schedule(project, rate, devices, stop, nullptr, playback_max_occurrences, false, domain, {}, bindings,
+                            {}, {}, {}, true);
 }
 
 PlaybackPlan prepare_retained_render(const Project& project, unsigned rate, const DeviceCatalog& devices,
@@ -1039,6 +1057,8 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             work.active[channels++] = item.channel;
         admitted = item.channel;
     }
+    for (const auto& input : plan.inputs)
+        if (channels < work.active.size()) work.active[channels++] = input.channel;
     for (const auto channel : plan.effect_channels)
         if (channels < work.active.size()) work.active[channels++] = channel;
     for (const auto channel : mix.compensated_channels)
@@ -1187,6 +1207,13 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         std::ranges::fill(mono, 0.0f);
         auto other = stereo || folder ? std::span(work.right).first(left.size()) : mono;
         if (wide) std::ranges::fill(other, 0.0f);
+        if (const auto input = std::ranges::lower_bound(plan.inputs, channel, {}, &LiveInput::channel);
+            input != plan.inputs.end() && input->channel == channel)
+            for (unsigned side = 0; side < 2; ++side) {
+                const auto at = input->first + std::min(side, input->channels - 1);
+                if (at >= work.inputs.size() || !work.inputs[at]) continue;
+                std::copy_n(work.inputs[at] + work.input_offset, left.size(), (side ? other : mono).begin());
+            }
         for (auto index = work.first[channel]; index != none; index = work.next[index]) {
             const auto& voice = plan.voices[work.voice[index]];
             const auto start = std::max(first, voice.begin);

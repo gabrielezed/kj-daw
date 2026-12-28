@@ -303,6 +303,17 @@ struct Send {
     bool operator==(const Send&) const = default;
 };
 
+// AUDIO-005 (ADR-101): what a track records and hears live. Inputs of the audio device are numbered from one. The project
+// keeps the numbers, because the names belong to one computer.
+inline constexpr unsigned max_recording_input = 256;
+struct TrackInput {
+    unsigned first{};     // The first input; zero is none.
+    unsigned channels{1}; // 1, or 2 for a stereo pair.
+    bool armed{};         // The next recording writes a take on this track.
+    bool monitor{};       // The musician hears the input through the effects that add no delay.
+    bool operator==(const TrackInput&) const = default;
+};
+
 struct Track {
     TrackId id;
     std::string name;
@@ -316,6 +327,7 @@ struct Track {
     std::vector<AudioRegion> regions{};
     std::vector<Automation> automation{};
     TrackRole role{};
+    TrackInput input{};
     bool effects_bypass{}; // The whole chain (ADR-103). Every insert keeps its own switch.
     bool operator==(const Track&) const = default;
 };

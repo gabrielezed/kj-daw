@@ -158,7 +158,10 @@ func descriptionSchema() obj {
 		"tracks": list(entry(obj{
 			"parent": reference("track"), "output": reference("group or parent track"),
 			"pan": typ("integer"), "mute": typ("boolean"), "solo": typ("boolean"),
-			"role":     obj{"type": "string", "enum": []any{"none", "instrument", "take", "microphone", "direct", "room"}},
+			"role": obj{"type": "string", "enum": []any{"none", "instrument", "take", "microphone", "direct", "room"}},
+			"recording": object(obj{
+				"input": typ("integer"), "channels": typ("integer"), "armed": typ("boolean"), "monitor": typ("boolean"),
+			}),
 			"inverted": obj{"type": "boolean", "description": "invert the polarity before the inserts"},
 			"send":     obj{"type": []any{"object", "null"}, "description": "{\"to\": group, \"gain\": centi-dB}: the only send of the track, null for none. Use sends for several"},
 			"sends": list(object(obj{

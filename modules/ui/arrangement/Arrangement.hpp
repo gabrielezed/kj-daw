@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../components/LampButton.hpp"
 #include "../components/ChainPower.hpp"
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
@@ -14,6 +15,12 @@
 #include <optional>
 
 namespace kj::ui {
+
+// The inputs of a track as a musician counts them.
+inline juce::String input_label(const TrackInput& input) {
+    if (!input.first) return "No input";
+    return "In " + juce::String(input.first) + (input.channels == 2 ? "+" + juce::String(input.first + 1) : juce::String());
+}
 
 class Arrangement final : public juce::Component {
 public:
@@ -66,6 +73,16 @@ public:
     std::function<void()> show_relations; // Of the selected track.
     std::function<void(TrackId, bool items)> render_audio; // The whole track, or its selected clips and items.
     std::function<void(std::uint64_t)> open_fx;
+    // AUDIO-005: arms a track, or opens the list of inputs when it has none or `list` asks for it.
+    std::function<void(TrackId, bool list, juce::Component& at)> arm_track;
+    std::function<float(unsigned)> input_level; // Of an input, counted from one.
+    // The level LEDs of the headers follow the inputs without painting the lanes.
+    void refresh_inputs() {
+        const auto& tracks = state.view.project->tracks;
+        for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i)
+            if (tracks[static_cast<std::size_t>(i)].input.first) repaint(35, row(i) + 42, header_width - 70, 5);
+    }
+    std::optional<Tick> take_start; // Of the recording that runs, drawn up to the playhead.
     Timeline timeline;
     std::int64_t snap{ticks_per_quarter / 4};
     Tick playhead{};
@@ -221,6 +238,11 @@ public:
             if (visible == switches.size()) {
                 auto& pair = switches.emplace_back(std::make_unique<Switches>(theme));
                 addChildComponent(pair->fx);
+                addChildComponent(pair->arm);
+                pair->arm.warns = true;
+                pair->arm.pressed = [this, controls = pair.get()](bool list) {
+                    if (arm_track) arm_track(controls->id, list, controls->arm);
+                };
                 pair->fx.onClick = [this, controls = pair.get()] { if (open_fx) open_fx(controls->id.value); };
                 addChildComponent(pair->power);
                 pair->power.onClick = [this, controls = pair.get()] {
@@ -254,6 +276,13 @@ public:
             };
             bind(pair.mute, false, track.mix.mute, header_width - 56);
             bind(pair.solo, true, track.mix.solo, header_width - 29);
+            pair.arm.setBounds(header_width - 139, y, 28, 24);
+            pair.arm.setVisible(static_cast<bool>(arm_track));
+            pair.arm.setToggleState(track.input.armed, juce::dontSendNotification);
+            const auto armed = (track.input.armed ? "Disarm " : "Arm ") + juce::String(track.name) + " for recording" +
+                               (track.input.first ? "  /  " + input_label(track.input) : juce::String());
+            pair.arm.setTitle(armed);
+            pair.arm.setTooltip(armed + ". Right-click for the input and monitoring");
             const auto active = std::ranges::distance(sounding(track.inserts, track.effects_bypass));
             pair.fx.setBounds(header_width - 87, y, 28, 24);
             pair.fx.setVisible(true);
@@ -269,6 +298,7 @@ public:
             switches[visible]->mute.setVisible(false);
             switches[visible]->solo.setVisible(false);
             switches[visible]->fx.setVisible(false);
+            switches[visible]->arm.setVisible(false);
             switches[visible]->power.setVisible(false);
         }
         repaint();
@@ -306,12 +336,14 @@ public:
                 if (parent) paint_folder_button(g, p, folder_button(i), folder(track.id));
             }
             const int indent = paint_ancestry(g, track.parent, y, lane_height);
-            const bool lamp = !track.inserts.empty() || track.effects_bypass; // Beside FX.
             if (lane_height > compact_height)
-                text(g, track.name, {35 + indent, y + std::min(4, (lane_height - 21) / 2), header_width - (lamp ? 146 : 125) - indent, 21}, p.ink,
+                text(g, track.name, {35 + indent, y + std::min(4, (lane_height - 21) / 2), header_width - 177 - indent, 21}, p.ink,
                      lane_height < 28 ? 12 : 14, true);
-            if (lane_height >= 40)
-                text(g, !track.regions.empty() && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - (lamp ? 146 : 95) - indent, 17}, p.muted, 12);
+            if (lane_height >= 40 && track.input.first) {
+                text(g, input_label(track.input) + (track.input.monitor ? "  MON" : ""), {35 + indent, y + 25, 76, 17}, p.muted, 12);
+                paint_input(g, track.input, {35 + indent, y + 42, 63, 5});
+            } else if (lane_height >= 40)
+                text(g, !track.regions.empty() && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 177 - indent, 17}, p.muted, 12);
             g.setColour(p.line);
             g.drawHorizontalLine(y + lane_height - 1, 0, static_cast<float>(getWidth()));
         }
@@ -420,6 +452,21 @@ public:
         {
             juce::Graphics::ScopedSaveState guard(g);
             g.reduceClipRegion(header_width, 0, getWidth() - header_width, getHeight());
+            if (take_start) {
+                // The take that runs. Its items appear when the files are complete.
+                const auto from = header_width + timeline.x(take_start->value), to = header_width + timeline.x(playhead.value);
+                juce::Graphics::ScopedSaveState lanes(g);
+                g.reduceClipRegion(header_width, lane_top(), getWidth() - header_width, getHeight() - lane_top());
+                for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
+                    if (!tracks[static_cast<std::size_t>(i)].input.armed || track_height(i) <= compact_height) continue;
+                    const auto area = juce::Rectangle<float>::leftTopRightBottom(static_cast<float>(from), static_cast<float>(row(i) + 2),
+                                                                                static_cast<float>(to), static_cast<float>(row(i) + track_height(i) - 3));
+                    g.setColour(p.danger.withAlpha(0.35f));
+                    g.fillRoundedRectangle(area, 3.0f);
+                    g.setColour(p.danger);
+                    g.drawRoundedRectangle(area, 3.0f, 1.0f);
+                }
+            }
             if (show_arrangement_playhead) draw_playhead(g, p, header_width + timeline.x(playhead.value), getHeight());
         }
         if (marquee && marquee->moved) {
@@ -869,14 +916,40 @@ public:
 private:
     WorkspaceState& state;
     Theme& theme;
+    struct ArmButton final : LampButton {
+        explicit ArmButton(Theme& appearance) : LampButton(appearance, "R", {}) { onClick = [this] { if (pressed) pressed(false); }; }
+        void mouseDown(const juce::MouseEvent& event) override {
+            if (event.mods.isPopupMenu()) { if (pressed) pressed(true); }
+            else LampButton::mouseDown(event);
+        }
+        void mouseUp(const juce::MouseEvent& event) override { if (!event.mods.isPopupMenu()) LampButton::mouseUp(event); }
+        std::function<void(bool list)> pressed;
+    };
     struct Switches {
-        explicit Switches(Theme& appearance) : fx(appearance), power(appearance) {}
+        explicit Switches(Theme& appearance) : arm(appearance), fx(appearance), power(appearance) {}
         TrackId id{};
         Revision base{};
+        ArmButton arm;
         juce::TextButton mute{"M"}, solo{"S"};
         ChainButton fx;
         ChainPower power;
     };
+    // The level of the inputs of a track, one row of LEDs each.
+    void paint_input(juce::Graphics& g, const TrackInput& input, juce::Rectangle<int> area) const {
+        constexpr int count = 9;
+        const auto& p = theme.colors;
+        const auto height = (area.getHeight() - static_cast<int>(input.channels) + 1) / static_cast<int>(input.channels);
+        for (unsigned side = 0; side < input.channels; ++side) {
+            const auto level = input_level ? input_level(input.first + side) : 0.0f;
+            const auto decibels = 20.0f * std::log10(std::max(level, 1e-6f));
+            for (int i = 0; i < count; ++i) {
+                // 6 dB each, from -48 dBFS. The last one is a clipped input.
+                const auto from = i + 1 == count ? -0.1f : -48.0f + 6.0f * static_cast<float>(i);
+                g.setColour(decibels >= from ? i + 1 == count ? p.danger : i + 2 == count ? p.focus : p.meter : p.grid);
+                g.fillRect(area.getX() + i * 7, area.getY() + static_cast<int>(side) * (height + 1), 6, height);
+            }
+        }
+    }
     std::vector<std::unique_ptr<Switches>> switches;
     int scroll_y{};
     ClipId hover;

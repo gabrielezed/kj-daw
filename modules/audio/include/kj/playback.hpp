@@ -178,6 +178,12 @@ struct PreparedRegion {
     bool muted{};
 };
 
+// A channel that plays inputs of the audio device (ADR-101).
+struct LiveInput {
+    std::uint16_t channel{};
+    unsigned first{}, channels{1}; // Among the inputs of the block, from zero.
+};
+
 struct PlaybackPlan {
     unsigned rate;
     TempoIndex timing;
@@ -206,7 +212,8 @@ struct PlaybackPlan {
     std::uint64_t effect_tail{};
     bool effect_tail_truncated{};
     std::vector<std::uint16_t> effect_channels{};
-    std::vector<std::uint16_t> stereo_channels{}; // Channels with stereo notes, ascending.
+    std::vector<std::uint16_t> stereo_channels{}; // Channels with stereo notes or live inputs, ascending.
+    std::vector<LiveInput> inputs{};              // Only of a monitoring plan.
 };
 
 // Lock-free single-producer, single-consumer copy of a stereo sound.
@@ -430,6 +437,9 @@ struct MixScratch {
     // Before all of those, whether or not a mute, a solo or the fader silences the channel. A mono channel has two equal
     // sides. A group or the master holds the sum that arrives at it. Trails the arrangement by the delay of that sum.
     std::span<StereoBlock> sources{};
+    // Monitoring: the inputs of the running callback, and how many of their frames earlier blocks took. A missing one is silent.
+    std::span<const float* const> inputs{};
+    std::size_t input_offset{};
 };
 
 // A level control being dragged. It replaces one committed mixer value until the gesture commits.
@@ -472,10 +482,15 @@ struct MixRamp {
     std::span<const float> effects_from{};
 };
 
-// With `until`, notes and audio items end there at the latest and later ones are left out.
+// With `until`, notes and audio items end there at the latest and later ones are left out. With `at_least`, the plan goes on in
+// silence up to there, so that a recording can pass the end of the arrangement.
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,
                               std::stop_token = {}, bool offline = false, ProcessorDomain* = nullptr,
-                              std::span<const ProcessorBinding> = {}, std::optional<Tick> until = std::nullopt);
+                              std::span<const ProcessorBinding> = {}, std::optional<Tick> until = std::nullopt,
+                              std::optional<Tick> at_least = std::nullopt);
+// Plays the inputs of every track that has one, without end. For the projects that monitoring_project() makes.
+PlaybackPlan prepare_live_inputs(const Project&, unsigned sample_rate, const DeviceCatalog&, std::stop_token = {},
+                                 ProcessorDomain* = nullptr, std::span<const ProcessorBinding> = {});
 PlaybackPlan prepare_retained_render(const Project&, unsigned sample_rate, const DeviceCatalog&,
                                      std::stop_token, ProcessorDomain* = nullptr,
                                      std::optional<std::pair<Tick, Tick>> window = std::nullopt);
