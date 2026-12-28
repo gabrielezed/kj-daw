@@ -190,13 +190,17 @@ Project read_records(std::istream& stream, unsigned format) {
                     continue;
                 }
             }
+        } else if (format >= 32 && kind == "effects-bypass" && (track || group || master)) {
+            // Format 32 marks a channel whose whole effect chain is bypassed.
+            auto& bypass = track ? track->effects_bypass : group ? group->effects_bypass : project.master_effects_bypass;
+            if (std::exchange(bypass, true)) throw Error(ErrorCode::format, "Repeated effects bypass");
         } else if (format >= 29 && kind == "insert-audio" && bound) {
             // Format 29 follows an effect with the audio that is bound to it.
             read_binding(*bound);
             record.end();
             continue;
-        } else if (format >= 32 && (kind == "insert-label" || kind == "insert-preset") && tagged) {
-            // Format 32 ends an insert with its label and the name of its last preset, each with the marks of the settings.
+        } else if (format >= 34 && (kind == "insert-label" || kind == "insert-preset") && tagged) {
+            // Format 34 ends an insert with its label and the name of its last preset, each with the marks of the settings.
             read_tag(kind == "insert-label" ? tagged->label : tagged->preset);
         } else if (group || master) {
             throw Error(ErrorCode::format, "Unexpected record in group section");
@@ -305,9 +309,11 @@ Project read_records(std::istream& stream, unsigned format) {
                                      record.integer<unsigned>(), record.integer<unsigned>(), record.integer<std::uint64_t>(),
                                      record.integer<std::uint64_t>(), record.integer<unsigned>()};
             project.relations.push_back(std::move(relation));
+        } else if (format >= 33 && kind == "midi-input" && track && track->clips.empty() && track->midi == MidiRoute{}) {
+            track->midi = {record.name(), record.name(), record.integer<unsigned>()};
         } else if (format >= 28 && kind == "role" && track && track->clips.empty()) {
             track->role = item_named<TrackRole>(track_roles, record.word());
-        } else if (format >= 32 && (kind == "instrument-label" || kind == "instrument-preset") && track && track->clips.empty()) {
+        } else if (format >= 34 && (kind == "instrument-label" || kind == "instrument-preset") && track && track->clips.empty()) {
             read_tag(kind == "instrument-label" ? track->instrument_tags.label : track->instrument_tags.preset);
         } else if (format >= 31 && kind == "input" && track && track->clips.empty()) {
             // Format 31 names the input that a track records from.
@@ -475,7 +481,8 @@ void write_project(std::ostream& stream, const Project& project) {
         write("label", tags.label);
         write("preset", tags.preset);
     };
-    const auto inserts = [&](const std::vector<Insert>& slots) {
+    const auto inserts = [&](const std::vector<Insert>& slots, bool bypass) {
+        if (bypass) emit([](auto& line) { line << "effects-bypass\n"; });
         for (const auto& slot : slots) {
             emit([&](auto& line) {
                 line << "insert " << slot.id.value << ' ' << std::quoted(slot.type) << ' '
@@ -510,6 +517,9 @@ void write_project(std::ostream& stream, const Project& project) {
         for (const auto& binding : device.audio_bindings)
             emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
         write_tags("instrument", track.instrument_tags);
+        if (track.midi != MidiRoute{})
+            emit([&](auto& line) { line << "midi-input " << std::quoted(track.midi.input) << ' '
+                << std::quoted(track.midi.name) << ' ' << track.midi.channel << '\n'; });
         if (track.role != TrackRole::none)
             emit([&](auto& line) { line << "role " << name_of(track.role) << '\n'; });
         if (track.input != TrackInput{})
@@ -537,7 +547,7 @@ void write_project(std::ostream& stream, const Project& project) {
                 line << "send " << send.id.value << ' ' << send.destination.value << ' ' << send.gain << ' ' << send.pre
                      << ' ' << send.enabled << '\n';
             });
-        inserts(track.inserts);
+        inserts(track.inserts, track.effects_bypass);
         for (const auto& clip : track.clips) {
             emit([&](auto& line) {
                 line << "clip " << clip.id.value << ' ' << std::quoted(clip.name) << ' '
@@ -550,12 +560,12 @@ void write_project(std::ostream& stream, const Project& project) {
         emit([&](auto& line) {
             line << "group " << group.id.value << ' ' << std::quoted(group.name) << ' ' << group.gain << '\n';
         });
-        inserts(group.inserts);
+        inserts(group.inserts, group.effects_bypass);
         automation(group.automation);
     }
-    if (!project.master_inserts.empty() || !project.master_automation.empty()) {
+    if (!project.master_inserts.empty() || !project.master_automation.empty() || project.master_effects_bypass) {
         emit([](auto& line) { line << "master\n"; });
-        inserts(project.master_inserts);
+        inserts(project.master_inserts, project.master_effects_bypass);
         automation(project.master_automation);
     }
     for (const auto& pattern : project.patterns) {

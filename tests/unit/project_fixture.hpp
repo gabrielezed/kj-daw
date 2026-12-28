@@ -72,10 +72,20 @@ inline DeviceCatalog catalog_with_operation() {
     return catalog;
 }
 
+// The application's services with a library where every sound is the same recording.
+inline const MediaServices& services_with_library() {
+    static const MediaServices services = [] {
+        auto result = application_media_services();
+        result.library = [content = silence(4000)](std::string_view) { return LibraryAudio{"Library sound", content}; };
+        return result;
+    }();
+    return services;
+}
+
 // One project where the sample of every operation is valid.
 struct Fixture {
     DeviceCatalog devices = catalog_with_operation();
-    Session session{Project{"Ranges", 120'000, 1, {}}, devices, application_media_services()};
+    Session session{Project{"Ranges", 120'000, 1, {}}, devices, services_with_library()};
     std::map<std::string, std::string> ids;
 
     std::vector<Command> read(std::string line) const {
@@ -203,6 +213,7 @@ inline const std::map<std::string, std::string> samples{
     {"inserts.set-label", "{track} {compressor} \"Cabinet\" 0"},
     {"inserts.apply-preset", "{track} {compressor} " + std::string(64, 'b')},
     {"devices.bind-audio", "{track} \"sample\" {asset}"},
+    {"assets.add-from-library", std::string(64, 'c') + " \"New\""},
     {"assets.rename", "{asset} \"New\""},
     {"assets.set-tempo", "{asset} 100000 0 4"},
     {"assets.clear-tempo", "{asset}"},
@@ -257,6 +268,7 @@ inline const std::map<std::string, std::string> samples{
     {"inserts.remove", "{track} {gate}"},
     {"inserts.move", "{track} {gate} 0"},
     {"inserts.bypass", "{track} {gate} 1"},
+    {"inserts.bypass-all", "{track} 1"},
     {"inserts.set-key", "{track} {compressor} {other} 0"},
     {"inserts.set-notes", "{track} {envelope} {other}"},
     {"inserts.set", "{track} {scalar} 0"},
@@ -273,6 +285,7 @@ inline const std::map<std::string, std::string> samples{
     {"markers.move", "{marker} 960"},
     {"markers.resize", "{marker} 480"},
     {"markers.remove", "{marker}"},
+    {"tracks.set-midi-input", "{track} \"\" \"\" 4"},
     {"tracks.set-role", "{track} \"microphone\""},
     {"relations.add", "\"bleed\" {track} {other} \"proposed\" \"agent\" \"Hi-hat\""},
     {"relations.set-state", "{relation} \"confirmed\""},

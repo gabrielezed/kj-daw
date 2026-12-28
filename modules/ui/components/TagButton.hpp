@@ -6,7 +6,7 @@
 
 namespace kj::ui {
 
-// The lamp and the words of a label (ADR-103). The lamp lights when the settings changed after the words were written.
+// The lamp and the words of a label (ADR-105). The lamp lights when the settings changed after the words were written.
 inline void paint_tag(juce::Graphics& g, const TagText& tag, juce::Rectangle<int> area, juce::Colour ink, const Palette& colors,
                       juce::Justification align = juce::Justification::centredRight) {
     if (tag.outdated) {

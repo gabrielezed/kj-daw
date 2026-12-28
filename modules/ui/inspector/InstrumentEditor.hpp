@@ -38,6 +38,19 @@ public:
             if (found == tracks.end()) return;
             ask_label(*this, theme, state, found->instrument_tags, SetDeviceLabel{track, {}}, [this](Command command, Revision) { apply(std::move(command)); }, report);
         };
+        addAndMakeVisible(midi_port);
+        addAndMakeVisible(midi_channel);
+        midi_port.setTitle("MIDI input");
+        midi_channel.setTitle("MIDI channel");
+        midi_channel.addItem("All channels", 1);
+        for (int i = 1; i <= 16; ++i) midi_channel.addItem("Channel " + juce::String(i), i+1);
+        midi_port.onChange = midi_channel.onChange = [this] {
+            const auto index = static_cast<std::size_t>(midi_port.getSelectedId());
+            if (!index || index > routes.size() || !midi_channel.getSelectedId()) return;
+            auto next = routes[index-1];
+            next.channel = static_cast<unsigned>(midi_channel.getSelectedId()-1);
+            apply(SetMidiInput{track, std::move(next)});
+        };
         addAndMakeVisible(type);
         addAndMakeVisible(scroll);
         addAndMakeVisible(reset);
@@ -69,6 +82,32 @@ public:
         presets.report = [this](const juce::String& text) { if (report) report(text); };
         presets.done = [this](const juce::String& text) { if (notify) notify(text); };
         preview.onClick = [this] { if (audition) audition(track); };
+    }
+
+    void refresh_midi() {
+        const auto& tracks = state.view.project->tracks;
+        const auto found = std::ranges::find(tracks, track, &Track::id);
+        if (found != tracks.end()) {
+            auto available_inputs = midi_inputs ? midi_inputs() : std::vector<MidiRoute>{};
+            if (shown_route == found->midi && port_list == available_inputs) return;
+            shown_route = found->midi;
+            port_list = available_inputs;
+            routes = std::move(available_inputs);
+            routes.insert(routes.begin(), MidiRoute{});
+            const auto& route = found->midi;
+            midi_port.clear(juce::dontSendNotification);
+            midi_port.addItem("All MIDI inputs", 1);
+            for (std::size_t i = 1; i < routes.size(); ++i)
+                midi_port.addItem(juce::String(routes[i].name), static_cast<int>(i+1));
+            const auto match = std::ranges::find(routes, route.input, &MidiRoute::input);
+            const auto selected = static_cast<int>(match - routes.begin())+1;
+            if (match == routes.end()) {
+                routes.push_back(route);
+                midi_port.addItem(juce::String(route.name) + " (missing)", selected);
+            }
+            midi_port.setSelectedId(selected, juce::dontSendNotification);
+            midi_channel.setSelectedId(static_cast<int>(route.channel+1), juce::dontSendNotification);
+        }
     }
 
     void refresh_host(std::span<const HostingRecord> records) {
@@ -132,6 +171,7 @@ public:
         taggable = found != tracks.end() && !audio_only(found->instrument);
         tag.setVisible(taggable && !fault);
         tag.show(!taggable || found->instrument_tags.empty() ? TagText{} : TagText{found->instrument_tags, settings_mark(found->instrument)});
+        refresh_midi();
         type.setEnabled(found != tracks.end());
         if (found != tracks.end() && audio_only(found->instrument)) {
             type.setSelectedId(audio_only_item, juce::dontSendNotification);
@@ -236,6 +276,9 @@ public:
             (*offer)->control->setBounds(heading.removeFromRight(offer_width));
             heading.removeFromRight(gap);
         }
+        auto routing = bounds.removeFromTop(32).withTrimmedTop(4);
+        midi_channel.setBounds(routing.removeFromRight(135));
+        midi_port.setBounds(routing.withTrimmedRight(5));
         type.setBounds(heading);
         bounds.removeFromTop(6);
         auto footer = bounds.removeFromBottom(28);
@@ -268,6 +311,7 @@ public:
     std::function<bool(const InstrumentProvider*)> has_original;
     std::function<void()> dismissed; // The X. Escape and a click outside belong to the box around the panel.
     std::function<void(TrackId)> open_original;
+    std::function<std::vector<MidiRoute>()> midi_inputs;
     std::function<void(TrackId)> audition;
     std::function<void(TrackId, unsigned velocity)> play;
     std::function<void(const HostingRecord&)> restart;
@@ -361,6 +405,9 @@ private:
     Theme& theme;
     TrackId track{};
     juce::String title;
+    juce::ComboBox midi_port, midi_channel;
+    std::optional<MidiRoute> shown_route;
+    std::vector<MidiRoute> routes, port_list;
     juce::ComboBox type;
     juce::TextButton reset{"Reset Defaults"}, preview{"Audition"};
     CloseButton close_button{theme};

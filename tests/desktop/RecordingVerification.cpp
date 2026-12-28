@@ -167,6 +167,28 @@ int Workspace::verify_recording(const juce::File& directory) {
             return result;
         };
 
+        // A new project with an empty clip on an audio-only track, played from between two beats with the metronome on. Play opens
+        // the device, and nothing sounds until the next beat.
+        {
+            juce::PropertiesFile fresh(run.getChildFile("fresh.settings"), juce::PropertiesFile::Options{});
+            Cable silence;
+            auto first = std::make_unique<Workspace>(state.devices, &fresh, false);
+            first->transport.manager.addAudioDeviceType(std::make_unique<LoopSystem>(silence));
+            const auto track = TrackId{first->state.commit({Command{AddTrack{"Track 1"}}}).front()};
+            first->state.commit({Command{RemoveInstrument{track}}, Command{AddClip{track, "Clip", {}, {bar}}}});
+            first->dispatch(metronome_click);
+            first->arrangement.seek({ticks_per_quarter / 4});
+            first->dispatch(play);
+            for (int i = 0; i < 4000 && silence.heard.size() < 30'000; ++i) {
+                if (auto* device = dynamic_cast<LoopDevice*>(first->transport.manager.getCurrentAudioDevice()); device && first->transport.running())
+                    device->step();
+                first->timerCallback();
+            }
+            const auto sound = std::ranges::find_if(silence.heard, [](float sample) { return std::abs(sample) > 0.01f; });
+            const auto place = sound - silence.heard.begin();
+            require(place > 18'000 && place < 18'010, "The metronome misses the next beat: " + std::to_string(place));
+        }
+
         const auto click = marks(run.getChildFile("marks.wav"), {5000, 40'000, 60'000}, 96'000);
         host->state.commit({Command{AdmitAudioAsset{"Marks", click}}, Command{AddTrack{"Marks"}}, Command{AddTrack{"Guitar"}}, Command{AddTrack{"Voice"}}});
         const auto ids = [&] { std::vector<TrackId> all; for (const auto& t : host->state.view.project->tracks) all.push_back(t.id); return all; }();

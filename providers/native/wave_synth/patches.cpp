@@ -94,14 +94,14 @@ constexpr FactoryPatchValue round_bass[]{
     {"sub-level", 60}, {"filter-type", low_24}, {"filter-cutoff", 380}, {"filter-resonance", 18}, {"filter-drive", 6}, {"filter-key", 40},
     {"filter-envelope", 30}, {"amp-decay", 500}, {"amp-sustain", 75}, {"amp-release", 90}, {"env2-attack", 0}, {"env2-decay", 260},
     {"env2-sustain", 15}, {"mod1-source", velocity}, {"mod1-target", to_cutoff}, {"mod1-amount", 15}, {"mod2-source", wheel},
-    {"mod2-target", to_cutoff}, {"mod2-amount", 40}, {"play-mode", mono}, {"level", -13.6}};
+    {"mod2-target", to_cutoff}, {"mod2-amount", 40}, {"play-mode", mono}, {"level", -15.9}};
 constexpr FactoryPatchValue wide_bass[]{
     {"osc1-unison", 4}, {"osc1-detune", 26}, {"osc1-spread", 70}, {"osc1-free", 1}, {"osc2-on", 1}, {"osc2-unison", 3}, {"osc2-detune", 38},
     {"osc2-spread", 90}, {"osc2-level", 60}, {"osc2-free", 1}, {"sub-level", 70}, {"sub-direct", 1}, {"filter-type", low_24},
     {"filter-cutoff", 750}, {"filter-resonance", 22}, {"filter-drive", 8}, {"filter-key", 30}, {"amp-attack", 4}, {"amp-sustain", 90},
     {"amp-release", 140}, {"lfo1-rate", 0.35}, {"lfo1-scope", 1}, {"mod1-source", lfo_1}, {"mod1-target", to_cutoff}, {"mod1-amount", 14},
     {"mod2-source", wheel}, {"mod2-target", to_cutoff}, {"mod2-amount", 50}, {"mod3-source", wheel}, {"mod3-target", to_detune},
-    {"mod3-amount", 25}, {"play-mode", legato}, {"glide", 70}, {"level", -15.6}};
+    {"mod3-amount", 25}, {"play-mode", legato}, {"glide", 70}, {"level", -17.3}};
 constexpr FactoryPatchValue rubber_bass[]{
     {"osc1-wave", sine}, {"osc1-level", 90}, {"osc2-on", 1}, {"osc2-wave", sine}, {"osc2-level", 0}, {"osc3-on", 1}, {"osc3-wave", sine},
     {"osc3-coarse", 12}, {"osc3-level", 0}, {"pm-2-1", 6}, {"pm-3-1", 2}, {"sub-level", 35}, {"filter-type", filter_off}, {"amp-attack", 0.5},
@@ -109,14 +109,14 @@ constexpr FactoryPatchValue rubber_bass[]{
     {"env2-sustain", 10}, {"env3-attack", 0}, {"env3-decay", 60}, {"env3-sustain", 0}, {"mod1-source", env_2}, {"mod1-target", to_pm_21},
     {"mod1-amount", 26}, {"mod2-source", env_3}, {"mod2-target", to_pm_31}, {"mod2-amount", 16}, {"mod3-source", velocity},
     {"mod3-target", to_pm_21}, {"mod3-amount", 8}, {"mod4-source", wheel}, {"mod4-target", to_pm_21}, {"mod4-amount", 30},
-    {"play-mode", mono}, {"level", -9.4}};
+    {"play-mode", mono}, {"level", -12}};
 constexpr FactoryPatchValue talking_bass[]{
     {"osc1-wave", user}, {"osc1-position", 35}, {"osc1-unison", 2}, {"osc1-detune", 14}, {"osc1-spread", 40}, {"sub-level", 65},
     {"sub-direct", 1}, {"filter-type", low_12}, {"filter-cutoff", 2600}, {"filter-resonance", 15}, {"filter-drive", 10}, {"amp-attack", 3},
     {"amp-sustain", 90}, {"amp-release", 90}, {"lfo1-wave", triangle}, {"lfo1-sync", 1}, {"lfo1-division", eighth}, {"lfo1-phase", 270},
     {"mod1-source", lfo_1}, {"mod1-target", to_osc1_shape}, {"mod1-amount", 32}, {"mod2-source", lfo_1}, {"mod2-target", to_cutoff},
     {"mod2-amount", 16}, {"mod3-source", wheel}, {"mod3-target", to_osc1_shape}, {"mod3-amount", 40}, {"play-mode", legato}, {"glide", 45},
-    {"level", -14.2}};
+    {"level", -15.8}};
 
 constexpr FactoryPatchValue silk_lead[]{
     {"osc1-level", 75}, {"osc2-on", 1}, {"osc2-wave", pulse}, {"osc2-width", 38}, {"osc2-level", 60}, {"osc2-fine", 7}, {"osc3-on", 1},
@@ -125,14 +125,14 @@ constexpr FactoryPatchValue silk_lead[]{
     {"amp-release", 220}, {"env2-attack", 5}, {"env2-decay", 700}, {"env2-sustain", 40}, {"lfo1-rate", 5.3}, {"lfo1-fade", 550},
     {"mod1-source", lfo_1}, {"mod1-target", to_pitch}, {"mod1-amount", 0.9}, {"mod2-source", wheel}, {"mod2-target", to_cutoff},
     {"mod2-amount", 35}, {"mod3-source", pressure}, {"mod3-target", to_cutoff}, {"mod3-amount", 25}, {"play-mode", legato}, {"glide", 60},
-    {"level", -13.6}};
+    {"level", -19.8}};
 constexpr FactoryPatchValue bright_lead[]{
     {"osc1-unison", 7}, {"osc1-detune", 32}, {"osc1-spread", 80}, {"osc1-free", 1}, {"osc2-on", 1}, {"osc2-wave", pulse}, {"osc2-coarse", 12},
     {"osc2-level", 45}, {"osc2-unison", 3}, {"osc2-detune", 18}, {"osc2-spread", 60}, {"osc2-free", 1}, {"filter-type", low_12},
     {"filter-cutoff", 5200}, {"filter-resonance", 14}, {"filter-key", 50}, {"filter-envelope", 14}, {"amp-attack", 3}, {"amp-sustain", 85},
     {"amp-release", 260}, {"env2-attack", 0}, {"env2-decay", 350}, {"env2-sustain", 25}, {"lfo1-rate", 0.7}, {"mod1-source", lfo_1},
     {"mod1-target", to_osc2_shape}, {"mod1-amount", 40}, {"mod2-source", wheel}, {"mod2-target", to_detune}, {"mod2-amount", 40},
-    {"mod3-source", wheel}, {"mod3-target", to_cutoff}, {"mod3-amount", 25}, {"level", -11.3}};
+    {"mod3-source", wheel}, {"mod3-target", to_cutoff}, {"mod3-amount", 25}, {"level", -16.4}};
 constexpr FactoryPatchValue reed_lead[]{
     {"osc1-wave", user}, {"osc1-position", 20}, {"osc1-level", 85}, {"osc2-on", 1}, {"osc2-wave", user}, {"osc2-position", 60},
     {"osc2-level", 45}, {"osc2-fine", -6}, {"noise-level", 12}, {"noise-color", 40}, {"filter-type", low_12}, {"filter-cutoff", 4200},
@@ -140,7 +140,7 @@ constexpr FactoryPatchValue reed_lead[]{
     {"env2-decay", 600}, {"env2-sustain", 55}, {"lfo1-rate", 4.8}, {"lfo1-fade", 700}, {"mod1-source", env_2}, {"mod1-target", to_osc1_shape},
     {"mod1-amount", 25}, {"mod2-source", wheel}, {"mod2-target", to_osc1_shape}, {"mod2-amount", 60}, {"mod3-source", lfo_1},
     {"mod3-target", to_pitch}, {"mod3-amount", 0.7}, {"mod4-source", velocity}, {"mod4-target", to_osc1_shape}, {"mod4-amount", 15},
-    {"play-mode", legato}, {"glide", 35}, {"level", -12.8}};
+    {"play-mode", legato}, {"glide", 35}, {"level", -18.4}};
 constexpr FactoryPatchValue wire_lead[]{
     {"osc1-wave", saw}, {"osc1-level", 80}, {"osc2-on", 1}, {"osc2-wave", sine}, {"osc2-coarse", 24}, {"osc2-level", 0}, {"osc3-on", 1},
     {"osc3-wave", sine}, {"osc3-coarse", 12}, {"osc3-fine", 3}, {"osc3-level", 40}, {"pm-2-1", 7}, {"filter-type", low_24},
@@ -148,7 +148,7 @@ constexpr FactoryPatchValue wire_lead[]{
     {"amp-sustain", 80}, {"amp-release", 130}, {"env2-attack", 0}, {"env2-decay", 420}, {"env2-sustain", 20}, {"lfo1-rate", 5.8},
     {"lfo1-fade", 400}, {"mod1-source", wheel}, {"mod1-target", to_pm_21}, {"mod1-amount", 12}, {"mod2-source", env_2},
     {"mod2-target", to_pm_21}, {"mod2-amount", 12}, {"mod3-source", lfo_1}, {"mod3-target", to_pitch}, {"mod3-amount", 0.8},
-    {"play-mode", mono}, {"glide", 55}, {"level", -17}};
+    {"play-mode", mono}, {"glide", 55}, {"level", -22.3}};
 
 constexpr FactoryPatchValue warm_pad[]{
     {"osc1-unison", 5}, {"osc1-detune", 18}, {"osc1-spread", 85}, {"osc1-free", 1}, {"osc2-on", 1}, {"osc2-unison", 4}, {"osc2-detune", 24},
@@ -156,7 +156,7 @@ constexpr FactoryPatchValue warm_pad[]{
     {"filter-resonance", 10}, {"filter-key", 50}, {"filter-envelope", 14}, {"amp-attack", 550}, {"amp-decay", 1500}, {"amp-sustain", 85},
     {"amp-release", 1600}, {"env2-attack", 1400}, {"env2-decay", 3000}, {"env2-sustain", 55}, {"lfo1-rate", 0.18}, {"lfo1-scope", 1},
     {"mod1-source", lfo_1}, {"mod1-target", to_cutoff}, {"mod1-amount", 8}, {"mod2-source", wheel}, {"mod2-target", to_cutoff},
-    {"mod2-amount", 40}, {"level", -15.3}};
+    {"mod2-amount", 40}, {"level", -25.1}};
 constexpr FactoryPatchValue drift_pad[]{
     {"osc1-wave", user}, {"osc1-unison", 4}, {"osc1-detune", 14}, {"osc1-spread", 100}, {"osc1-free", 1}, {"osc1-position", 45},
     {"osc2-on", 1}, {"osc2-wave", user}, {"osc2-unison", 3}, {"osc2-detune", 20}, {"osc2-spread", 80}, {"osc2-free", 1}, {"osc2-position", 60},
@@ -164,7 +164,7 @@ constexpr FactoryPatchValue drift_pad[]{
     {"amp-sustain", 90}, {"amp-release", 1900}, {"lfo1-wave", triangle}, {"lfo1-sync", 1}, {"lfo1-division", bars_2}, {"lfo1-scope", 1},
     {"lfo2-rate", 0.13}, {"mod1-source", lfo_1}, {"mod1-target", to_osc1_shape}, {"mod1-amount", 42}, {"mod2-source", lfo_2},
     {"mod2-target", to_osc2_shape}, {"mod2-amount", 38}, {"mod3-source", random}, {"mod3-target", to_osc1_shape}, {"mod3-amount", 10},
-    {"mod4-source", wheel}, {"mod4-target", to_cutoff}, {"mod4-amount", 35}, {"level", -17.4}};
+    {"mod4-source", wheel}, {"mod4-target", to_cutoff}, {"mod4-amount", 35}, {"level", -27.6}};
 constexpr FactoryPatchValue breath_pad[]{
     {"osc1-wave", user}, {"osc1-unison", 3}, {"osc1-detune", 16}, {"osc1-spread", 90}, {"osc1-free", 1}, {"osc1-level", 75}, {"osc2-on", 1},
     {"osc2-wave", triangle}, {"osc2-unison", 2}, {"osc2-detune", 9}, {"osc2-spread", 60}, {"osc2-level", 60}, {"noise-level", 24},
@@ -172,14 +172,14 @@ constexpr FactoryPatchValue breath_pad[]{
     {"amp-sustain", 90}, {"amp-release", 2200}, {"env2-attack", 1800}, {"env2-sustain", 70}, {"lfo1-rate", 0.25}, {"lfo2-rate", 0.4},
     {"mod1-source", env_2}, {"mod1-target", to_osc1_shape}, {"mod1-amount", 70}, {"mod2-source", lfo_1}, {"mod2-target", to_pan},
     {"mod2-amount", 25}, {"mod3-source", lfo_2}, {"mod3-target", to_cutoff}, {"mod3-amount", 8}, {"mod4-source", wheel},
-    {"mod4-target", to_cutoff}, {"mod4-amount", 15}, {"level", -11.4}};
+    {"mod4-target", to_cutoff}, {"mod4-amount", 15}, {"level", -21.7}};
 constexpr FactoryPatchValue glass_pad[]{
     {"osc1-wave", sine}, {"osc1-unison", 3}, {"osc1-detune", 10}, {"osc1-spread", 90}, {"osc2-on", 1}, {"osc2-wave", sine},
     {"osc2-coarse", 24}, {"osc2-fine", 5}, {"osc2-level", 18}, {"osc3-on", 1}, {"osc3-wave", triangle}, {"osc3-fine", -4}, {"osc3-level", 45},
     {"pm-2-1", 9}, {"filter-type", low_12}, {"filter-cutoff", 7000}, {"amp-attack", 420}, {"amp-sustain", 85}, {"amp-release", 2400},
     {"lfo1-rate", 0.21}, {"env3-attack", 1200}, {"env3-decay", 4000}, {"env3-sustain", 30}, {"mod1-source", lfo_1}, {"mod1-target", to_pm_21},
     {"mod1-amount", 5}, {"mod2-source", env_3}, {"mod2-target", to_pm_21}, {"mod2-amount", 9}, {"mod3-source", wheel},
-    {"mod3-target", to_pm_21}, {"mod3-amount", 22}, {"mod4-source", key}, {"mod4-target", to_pm_21}, {"mod4-amount", -8}, {"level", -18.9}};
+    {"mod3-target", to_pm_21}, {"mod3-amount", 22}, {"mod4-source", key}, {"mod4-target", to_pm_21}, {"mod4-amount", -8}, {"level", -29.2}};
 
 constexpr FactoryPatchValue soft_keys[]{
     {"osc1-wave", sine}, {"osc1-level", 85}, {"osc2-on", 1}, {"osc2-wave", sine}, {"osc2-level", 0}, {"osc3-on", 1}, {"osc3-wave", sine},
@@ -188,7 +188,7 @@ constexpr FactoryPatchValue soft_keys[]{
     {"env2-sustain", 10}, {"env3-attack", 0}, {"env3-decay", 130}, {"env3-sustain", 0}, {"lfo1-rate", 4.2}, {"lfo1-scope", 1},
     {"mod1-source", env_2}, {"mod1-target", to_pm_21}, {"mod1-amount", 9}, {"mod2-source", env_3}, {"mod2-target", to_pm_31},
     {"mod2-amount", 3}, {"mod3-source", velocity}, {"mod3-target", to_pm_21}, {"mod3-amount", 7}, {"mod4-source", lfo_1},
-    {"mod4-target", to_pan}, {"mod4-amount", 28}, {"mod5-source", wheel}, {"mod5-target", to_pm_21}, {"mod5-amount", 15}, {"level", -11.7}};
+    {"mod4-target", to_pan}, {"mod4-amount", 28}, {"mod5-source", wheel}, {"mod5-target", to_pm_21}, {"mod5-amount", 15}, {"level", -20.7}};
 constexpr FactoryPatchValue drawbar_keys[]{
     {"osc1-wave", user}, {"osc1-level", 85}, {"osc2-on", 1}, {"osc2-wave", user}, {"osc2-fine", 3}, {"osc2-position", 30}, {"osc2-level", 45},
     {"osc1-pan", -15}, {"osc2-pan", 25}, {"filter-type", low_12}, {"filter-cutoff", 6500}, {"filter-drive", 3}, {"amp-attack", 1.5},
@@ -196,13 +196,13 @@ constexpr FactoryPatchValue drawbar_keys[]{
     {"noise-color", 30}, {"lfo1-rate", 1.1}, {"lfo1-scope", 1}, {"lfo2-rate", 6.2}, {"lfo2-scope", 1}, {"mod1-source", wheel},
     {"mod1-target", to_lfo1_rate}, {"mod1-amount", 62}, {"mod2-source", lfo_1}, {"mod2-target", to_pan}, {"mod2-amount", 30},
     {"mod3-source", lfo_1}, {"mod3-target", to_pitch}, {"mod3-amount", 0.35}, {"mod4-source", wheel}, {"mod4-target", to_osc1_shape},
-    {"mod4-amount", 70}, {"mod5-source", env_3}, {"mod5-target", to_osc1_shape}, {"mod5-amount", 60}, {"level", -19.8}};
+    {"mod4-amount", 70}, {"mod5-source", env_3}, {"mod5-target", to_osc1_shape}, {"mod5-amount", 60}, {"level", -29.2}};
 constexpr FactoryPatchValue short_pluck[]{
     {"osc1-unison", 2}, {"osc1-detune", 11}, {"osc1-spread", 70}, {"osc1-free", 1}, {"osc2-on", 1}, {"osc2-wave", pulse}, {"osc2-width", 30}, {"osc2-coarse", 12},
     {"osc2-level", 45}, {"osc2-free", 1}, {"filter-type", low_24}, {"filter-cutoff", 620}, {"filter-resonance", 20}, {"filter-key", 70}, {"filter-envelope", 32},
     {"amp-attack", 0.5}, {"amp-decay", 1100}, {"amp-sustain", 0}, {"amp-release", 420}, {"amp-velocity", 45}, {"env2-attack", 0}, {"env2-decay", 320},
     {"env2-sustain", 0}, {"mod1-source", velocity}, {"mod1-target", to_cutoff}, {"mod1-amount", 14}, {"mod2-source", random},
-    {"mod2-target", to_pan}, {"mod2-amount", 25}, {"mod3-source", wheel}, {"mod3-target", to_cutoff}, {"mod3-amount", 40}, {"level", -8.3}};
+    {"mod2-target", to_pan}, {"mod2-amount", 25}, {"mod3-source", wheel}, {"mod3-target", to_cutoff}, {"mod3-amount", 40}, {"level", -14.1}};
 constexpr FactoryPatchValue wooden_bars[]{
     {"osc1-wave", user}, {"osc1-level", 88}, {"osc2-on", 1}, {"osc2-wave", sine}, {"osc2-coarse", 39}, {"osc2-fine", 12}, {"osc2-level", 0},
     {"noise-level", 0}, {"filter-type", low_12}, {"filter-cutoff", 5200}, {"filter-key", 60}, {"amp-attack", 0}, {"amp-decay", 900},
@@ -210,7 +210,7 @@ constexpr FactoryPatchValue wooden_bars[]{
     {"env3-attack", 0}, {"env3-decay", 40}, {"env3-sustain", 0}, {"lfo1-rate", 5.5}, {"lfo1-scope", 1}, {"mod1-source", env_2},
     {"mod1-target", to_osc1_shape}, {"mod1-amount", 80}, {"mod2-source", env_3}, {"mod2-target", to_pm_21}, {"mod2-amount", 9},
     {"mod3-source", key}, {"mod3-target", to_pan}, {"mod3-amount", 45}, {"mod4-source", wheel}, {"mod4-target", to_osc1_shape},
-    {"mod4-amount", 60}, {"level", -8.5}};
+    {"mod4-amount", 60}, {"level", -14.5}};
 
 constexpr std::array patches{
     FactoryPatch{"Round Bass", round_bass}, FactoryPatch{"Wide Bass", wide_bass},

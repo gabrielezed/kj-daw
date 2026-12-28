@@ -8,6 +8,7 @@
 #include <kj/persistence.hpp>
 #include <kj/processor_domain.hpp>
 #include <kj/render.hpp>
+#include <kj/live_monitor.hpp>
 #include <kj/playback.hpp>
 #include <kj/wave_export.hpp>
 #include <filesystem>
@@ -284,6 +285,30 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
     };
     check(production.find(project.tracks.front().instrument.type)->isolated_processing &&
           effect.isolated_processing, "Production chain must isolate both devices");
+    {
+        auto instrument_only = project;
+        auto& target = instrument_only.tracks.front();
+        target.inserts.clear();
+        target.clips.clear();
+        LiveMonitor monitor(instrument_only, target.id, 48000, production, &domain);
+        auto bus = std::make_unique<LiveInputs>();
+        auto work = std::make_unique<MixScratch>();
+        const auto hear = [&] {
+            std::array<float, 256> l{}, r{};
+            work->deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+            monitor.render(*bus, 100000, *work, l, r);
+            return l.back() != 0;
+        };
+        check(bus->queues[1].push({0, 1, {0, 60, 110, 0, true}}), "Live fixture attack");
+        for (int i = 0; i < 4; ++i) hear();
+        check(hear(), "The isolated instrument did not receive live notes");
+        Session editing(project, production);
+        editing.commit(0, std::array<Command, 1>{RenameTrack{target.id, "Changed"}});
+        check(hear(), "An unrelated commit ended a live note");
+        bus->queues[1].reset();
+        for (int i = 0; i < 4; ++i) hear();
+        check(!hear(), "The isolated instrument missed the disconnect");
+    }
     const auto bytes = write(local, project, ".local.wav");
     check(bytes.size() > 44 && bytes == write(production, project, ".remote.wav"), "Export bytes differ");
     const auto prefix = juce::String("Local\\KJExportTest") + juce::String::toHexString(GetCurrentProcessId());

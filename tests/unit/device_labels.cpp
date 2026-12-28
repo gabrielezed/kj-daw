@@ -1,4 +1,4 @@
-// #244 (ADR-103): labels and preset names say what a device holds, and whether that may have changed.
+// #244 (ADR-105): labels and preset names say what a device holds, and whether that may have changed.
 #include <kj/api.hpp>
 #include <kj/combine.hpp>
 #include <kj/composition.hpp>
@@ -201,9 +201,9 @@ TEST_CASE("DEV-LABEL files keep labels and older files have none", "[contract][p
     Session reopened(loaded(text), song.devices);
     CHECK(json(read_project("routing", *reopened.snapshot().project, song.devices)) == song.query("routing"));
 
-    const auto as_31 = [](std::string file) { return file.replace(0, 13, "KJ-PROJECT 31"); };
-    CHECK(loaded(as_31(stored(plain))) == plain);
-    CHECK_THROWS_AS(loaded(as_31(text)), Error);
+    const auto as_33 = [](std::string file) { return file.replace(0, 13, "KJ-PROJECT 33"); };
+    CHECK(loaded(as_33(stored(plain))) == plain);
+    CHECK_THROWS_AS(loaded(as_33(text)), Error);
     // One label for each device, right after it.
     const auto at = text.find("insert-label "), end = text.find('\n', at) + 1;
     auto twice = text;

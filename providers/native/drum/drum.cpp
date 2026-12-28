@@ -3,6 +3,7 @@
 #include "../dsp/pitch.hpp"
 #include "engine.hpp"
 #include "sounds.hpp"
+#include "tuning.hpp"
 
 #include <atomic>
 #include <bit>
@@ -122,12 +123,18 @@ constexpr std::array detected{
     ParameterDescriptor{"confidence", "Confidence", "%", ParameterKind::continuous, 0, 100, .01, 0.},
 };
 
+constexpr std::string_view clear_tone_needed = "The tone is on, not much quieter than the other sources, and settles on its pitch while it sounds";
+
 const std::array operations{
     DeviceOperation{"load-sound", "Load Sound", "Replaces every setting with a factory sound. An assigned sample stays, at level zero",
                     DeviceOperationKind::mutation, load_sound_arguments(), {}, {}, false, load_sound, nullptr, true},
     DeviceOperation{"detect-pitch", "Detect Pitch",
                     "Estimates the pitch of the played part of the sample at its present Pitch, to tune the tone to it",
                     DeviceOperationKind::query, {}, detected, "A sample is assigned and its played part holds a stable pitch", true, nullptr, detect_pitch},
+    DeviceOperation{"tune-to-key", "Tune to Key", "Moves the tone to the nearest root or fifth of a key. Noise, metal and sample stay as they are",
+                    DeviceOperationKind::mutation, key_arguments(), {}, clear_tone_needed, false, tune_to_key},
+    DeviceOperation{"key-tuning", "Key Tuning", "Tells where Tune to Key would move the tone, and by how many cents",
+                    DeviceOperationKind::query, key_arguments(), tuning_results(), clear_tone_needed, false, nullptr, key_tuning},
 };
 
 } // namespace

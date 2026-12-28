@@ -2,6 +2,7 @@
 
 #include <kj/playback.hpp>
 #include <kj/render.hpp>
+#include "MidiPorts.hpp"
 #include "DeviceHosting.hpp"
 #include "LiveInput.hpp"
 #include "../core/Text.hpp"
@@ -37,6 +38,69 @@ public:
     EffectTap& effect_tap() noexcept { return *tap; }
     unsigned output_rate() const noexcept { return device_rate.load(); }
 
+    MidiPorts midi;
+    void play_key(unsigned pitch, unsigned velocity, const std::shared_ptr<const Project>& project, TrackId selected) {
+        typing_active = true;
+        service_midi(project, selected);
+        if (!midi.inputs.queues[0].push({midi_time(), 1, {0, pitch, velocity, 0, velocity != 0}}))
+            midi.inputs.overload.store(true);
+    }
+
+    void service_midi(const std::shared_ptr<const Project>& project, TrackId selected) {
+        if (closing) return;
+        const auto found = std::ranges::find(project->tracks, selected, &Track::id);
+        const auto valid = found != project->tracks.end() && !audio_only(found->instrument);
+        const auto& route = found != project->tracks.end() ? found->midi : MidiRoute{};
+        const auto enabled = midi.sync(route);
+        if (!enabled && !typing_active && !live_monitor) return;
+        if ((enabled || typing_active) && !has_output() && !attempted) open();
+        const auto epoch = device_epoch.load();
+        const auto rate = device_rate.load();
+        if (played != selected || played_route != route || live_monitor_epoch != epoch ||
+            played_type != (valid ? found->instrument.type : std::string{})) {
+            midi.inputs.reset();
+            played = selected;
+            played_route = route;
+            played_type = valid ? found->instrument.type : std::string{};
+            live_monitor_epoch = epoch;
+            if (live_monitor) {
+                live_monitor->retire.store(true);
+                live_monitor->worker.request_stop();
+            }
+        }
+        // Rebuild edited settings at the next key gap. Unrelated commits,
+        // including new notes and clips, leave the live_monitor running.
+        if (valid && live_monitor && !live_monitor->retire.load() && live_monitor->source != project) {
+            const auto& prior = *live_monitor->source;
+            const auto old = std::ranges::find(prior.tracks, selected, &Track::id);
+            if (old == prior.tracks.end() || old->instrument != found->instrument || prior.groups != project->groups ||
+                prior.master_gain != project->master_gain || prior.master_inserts != project->master_inserts ||
+                !std::ranges::equal(prior.tracks, project->tracks, [](const Track& a, const Track& b) {
+                    return a.id == b.id && a.mix == b.mix && a.parent == b.parent && a.output == b.output &&
+                           a.sends == b.sends && a.inserts == b.inserts && a.automation == b.automation;
+                })) {
+                if (live_monitor->reported) live_monitor->retire.store(true);
+                else live_monitor->refresh.store(true);
+            }
+            live_monitor->source = project;
+        }
+        if (live_monitor && live_monitor->done.load()) {
+            if (live_monitor->retire.load()) {
+                if (!rate || live_monitor->epoch != epoch || offered_live_monitor.load() == nullptr) {
+                    offered_live_monitor.store(nullptr);
+                    if (live_monitor_hazard.load() != live_monitor.get()) live_monitor.reset();
+                }
+            } else if (live_monitor->result) {
+                offered_live_monitor.store(live_monitor.get());
+            } else if (!live_monitor->reported) {
+                live_monitor->reported = true;
+                midi.inputs.missing.store(true);
+            }
+        }
+        if (!live_monitor && rate && valid && (enabled || typing_active))
+            live_monitor = std::make_unique<LiveMonitorJob>(project, selected, rate, devices, processors, epoch);
+        discard_midi.store(!valid || (live_monitor && live_monitor->reported));
+    }
     void begin_shutdown() {
         if (closing) return;
         closing = true;
@@ -44,8 +108,11 @@ public:
         monitor_hosts.clear();
         stop();
         if (pending) pending->worker.request_stop();
+        if (live_monitor) live_monitor->worker.request_stop();
         if (monitor_job) monitor_job->worker.request_stop();
         manager.removeAudioCallback(this);
+        offered_live_monitor.store(nullptr);
+        if (live_monitor && live_monitor->done.load()) live_monitor.reset();
         end_take_now();
         probe.publish({});
         monitor.publish({});
@@ -59,8 +126,9 @@ public:
         collect();
         if (pending && pending->done.load()) pending.reset();
         if (preview_job && preview_job->done.load()) preview_job.reset();
+        if (closing && live_monitor && live_monitor->done.load()) live_monitor.reset();
         if (monitor_job && monitor_job->done.load()) monitor_job.reset();
-        return closing && hosts.drained() && monitor_hosts.drained() && !pending && !monitor_job && !preview_job && !processors.outstanding();
+        return closing && hosts.drained() && monitor_hosts.drained() && !live_monitor && !pending && !monitor_job && !preview_job && !processors.outstanding();
     }
 
     bool pending_play() const { return intent && intent_epoch == device_epoch.load(); }
@@ -488,6 +556,10 @@ public:
                             stable, current ? current->schedule_id : 0);
     }
 
+    // ADR-103: how much of the callback the devices of the playing mix use. Message thread.
+    std::optional<CpuLoad> load(std::uint64_t channel, SlotId slot) const { return hosts.load(channel, slot); }
+    std::vector<LoadRecord> loads(const Project& project) const { return hosts.measured(project); }
+
     // Public runtime action shared by the workspace and the authorized live gateway.
     bool restart_device(const std::shared_ptr<const Project>& project, std::uint64_t channel, SlotId slot,
                         std::string_view type, std::uint64_t generation) {
@@ -498,6 +570,11 @@ public:
     }
 
     void replace_workspace() {
+        played = {};
+        if (live_monitor) {
+            live_monitor->retire.store(true);
+            live_monitor->worker.request_stop();
+        }
         end_take_now();
         take.publish({});
         hosts.clear();
@@ -707,6 +784,7 @@ public:
                 continues ? current->clock : ++clock_generation, preview_pattern, loop, 0, std::move(clicks)});
             planned_extension = extension;
             if (device_epoch.load() != epoch || observed_project != project || next->generation != requested) return;
+            hosts.measure(next->mix, *next->schedule, *project);
             editing = false;
             publish(std::move(next), reuse, project.get(), continues);
             last_error = std::exchange(timing_rebuild, false)
@@ -812,12 +890,14 @@ public:
     }
 
     void pause() {
+        midi.inputs.reset();
         cancel_intent();
         if (recording_request) drop_request();
         cursor.control([](auto& p) { if (p.mode == TransportMode::playing) p.mode = TransportMode::paused; });
     }
 
     void stop() {
+        midi.inputs.reset();
         cancel_intent();
         if (recording_request) drop_request();
         cursor.control([](auto& p) { p.mode = TransportMode::stopped; p.tick = {}; p.processed = false; });
@@ -1157,6 +1237,7 @@ private:
     // Audio thread.
     std::uint64_t monitor_frame{}, monitor_used{};
     std::vector<StereoLevel> monitor_levels = std::vector<StereoLevel>(max_recording_input);
+    std::vector<float> monitor_effects = std::vector<float>(max_recording_input); // As MixRamp::effects_from.
     std::vector<TrackId> monitor_tracks = std::vector<TrackId>(max_recording_input);
     struct Rendered { bool advanced{}; std::uint64_t first{}; } rendered_block;
     ClickSound click_sound;
@@ -1197,12 +1278,17 @@ private:
             work.inputs = {inputs, count};
             std::array<float, playback_block> l{}, r{};
             std::array<StereoLevel, max_recording_input> from{};
+            std::array<float, max_recording_input> effects_from{};
             // A new plan moves the faders over its first part. A track that was not heard before fades in.
             bool moves = monitor_used != live->serial;
             if (moves)
                 for (std::size_t i = 0; i < channels; ++i) {
                     const auto earlier = std::ranges::find(monitor_tracks, plan.tracks[i]);
-                    if (earlier != monitor_tracks.end()) from[i] = monitor_levels[static_cast<std::size_t>(earlier - monitor_tracks.begin())];
+                    effects_from[i] = effects_level(live->mix.routes[i].effects);
+                    if (earlier == monitor_tracks.end()) continue;
+                    const auto index = static_cast<std::size_t>(earlier - monitor_tracks.begin());
+                    from[i] = monitor_levels[index];
+                    effects_from[i] = monitor_effects[index];
                 }
             for (std::size_t offset = 0; offset < output.size();) {
                 const auto length = std::min(playback_block, output.size() - offset);
@@ -1210,10 +1296,12 @@ private:
                 MixRamp ramp;
                 if (std::exchange(moves, false)) {
                     ramp = {std::span<const StereoLevel>(from).first(channels), live->mix.master, 0, static_cast<unsigned>(length)};
+                    ramp.effects_from = std::span<const float>(effects_from).first(channels);
                     std::ranges::fill(monitor_tracks, TrackId{});
                     for (std::size_t i = 0; i < channels; ++i) {
                         monitor_tracks[i] = plan.tracks[i];
                         monitor_levels[i] = track_level(live->mix, i);
+                        monitor_effects[i] = effects_level(live->mix.routes[i].effects);
                     }
                     monitor_used = live->serial;
                 }
@@ -1249,6 +1337,63 @@ public:
 
 private:
     ProcessorDomain processors;
+    struct LiveMonitorJob {
+        std::uint64_t epoch;
+        std::unique_ptr<LiveMonitor> result;
+        std::atomic<bool> done{}, retire{}, refresh{};
+        std::shared_ptr<const Project> source;
+        bool reported{};
+        std::jthread worker;
+        LiveMonitorJob(std::shared_ptr<const Project> snapshot, TrackId selected, unsigned rate,
+                   const DeviceCatalog& catalog, ProcessorDomain& domain, std::uint64_t generation)
+            : epoch(generation), source(snapshot), worker([this, snapshot, selected, rate, catalog, &domain](std::stop_token token) {
+                try { result = std::make_unique<LiveMonitor>(*snapshot, selected, rate, catalog, &domain, token); }
+                catch (...) { result.reset(); }
+                done.store(true);
+            }) {}
+    };
+    bool typing_active{};
+    TrackId played{};
+    MidiRoute played_route;
+    std::string played_type;
+    std::uint64_t live_monitor_epoch{};
+    std::unique_ptr<LiveMonitorJob> live_monitor;
+    std::atomic<LiveMonitorJob*> offered_live_monitor{}, live_monitor_hazard{};
+    std::atomic<bool> discard_midi{};
+
+    bool render_midi(std::uint64_t time, unsigned rate, std::span<float> left, std::span<float> right,
+                     const PlaybackPlan* schedule = nullptr) noexcept {
+        auto* job = offered_live_monitor.load();
+        live_monitor_hazard.store(job);
+        if (job && offered_live_monitor.load() == job && job->epoch == device_epoch.load()) {
+            if (schedule) {
+                const auto found = std::ranges::find(schedule->tracks, job->result->target());
+                if (found == schedule->tracks.end() || left.size() > mixer->live_l.size()) {
+                    live_monitor_hazard.store(nullptr);
+                    return false;
+                }
+                mixer->scratch.live_channel = static_cast<std::uint16_t>(found - schedule->tracks.begin());
+                left = std::span(mixer->live_l).first(left.size());
+                right = std::span(mixer->live_r).first(left.size());
+                std::ranges::fill(left, 0.f);
+                std::ranges::fill(right, 0.f);
+                mixer->shared_input = true;
+            }
+            if (job->refresh.load() && !job->result->held()) job->retire.store(true);
+            const bool retire = job->retire.load();
+            job->result->render(midi.inputs, time, mixer->scratch, left, right, retire, schedule != nullptr);
+            if (retire) offered_live_monitor.store(nullptr);
+        } else if (!job && discard_midi.load()) {
+            for (auto& queue : midi.inputs.queues)
+                queue.drain(time, rate, static_cast<unsigned>(left.size()), [] {}, [this](const MidiInputEvent& event) {
+                    if (event.message.on) midi.inputs.missing.store(true);
+                    return true;
+                });
+        }
+        live_monitor_hazard.store(nullptr);
+        return true;
+    }
+
     DeviceHosting hosts;
     std::atomic<std::uint64_t> device_epoch{};
     std::uint64_t requested{}, observed_epoch{}, prepared_epoch{}, intent_epoch{};
@@ -1388,6 +1533,8 @@ private:
     }
 
     struct MixerRuntime {
+        std::array<float, 8192> live_l{}, live_r{};
+        bool shared_input{};
         MixScratch scratch;
         std::array<StereoLevel, playback_max_tracks + max_groups + 1> peaks{};
         std::array<StereoLevel, playback_max_tracks> from{}, target{};
@@ -1395,6 +1542,7 @@ private:
         std::array<std::pair<SendId, std::size_t>, playback_max_tracks * max_sends> sends{}; // And its group.
         std::array<float, max_groups> groups_from{}, groups_target{};
         std::array<float, playback_max_tracks> polarity_from{}, polarity_target{};
+        std::array<float, playback_max_tracks + max_groups + 1> effects_from{}, effects_target{}; // As MixRamp::effects_from.
         float master_from{}, master_target{};
         ItemRamp item{};
         unsigned ramp_elapsed{}, ramp_frames{}, clip_frames{};
@@ -1493,6 +1641,19 @@ private:
     }
 
     void audioDeviceStopped() override {
+        // JUCE serializes this with the last I/O callback, including on removal.
+        // Consume a final panic before invalidating the old rate and instance.
+        auto* job = offered_live_monitor.load();
+        live_monitor_hazard.store(job);
+        if (job && offered_live_monitor.load() == job && job->epoch == device_epoch.load()) {
+            std::array<float, 1> l{}, r{};
+            mixer->scratch.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+            job->result->render(midi.inputs, midi_time(), mixer->scratch, l, r, true, true);
+            job->retire.store(true);
+            offered_live_monitor.store(nullptr);
+        }
+        live_monitor_hazard.store(nullptr);
+        midi.inputs.reset();
         device_epoch.fetch_add(1);
         device_rate.store(0);
         device_info.store(0);
@@ -1514,6 +1675,8 @@ private:
         const auto callback_rate = device_rate.load();
         mixer->scratch.deadline = started + std::chrono::nanoseconds(
             callback_rate ? std::int64_t{count} * 750'000'000 / callback_rate : 0);
+        mixer->scratch.available_nanos = callback_rate ? static_cast<std::uint64_t>(count) * 1'000'000'000 / callback_rate : 0;
+        ++mixer->scratch.callback;
         for (int channel = 0; channel < channels; ++channel)
             if (outputs[channel]) std::fill_n(outputs[channel], count, 0.0f);
         const auto heard = static_cast<std::size_t>(std::max(0, received));
@@ -1528,6 +1691,8 @@ private:
         while (second < channels && outputs[second] == nullptr) ++second;
         std::span<float> right = second < channels ? std::span(outputs[second], output.size()) : std::span<float>{};
         const auto position = cursor.read();
+        bool midi_done = false;
+        mixer->shared_input = false;
         bool rendered = false;
         if (render_probe(inputs, heard, output)) {
             continuous = false;
@@ -1540,6 +1705,7 @@ private:
             hazard.store(plan);
             for (int attempt = 0; attempt < 8 && offered.load() != plan; ++attempt) hazard.store(plan = offered.load());
             if (plan && offered.load() == plan && plan->epoch == device_epoch.load() && plan->schedule->rate == device_rate.load()) {
+                midi_done = render_midi(midi_time(started), callback_rate, output, right, plan->schedule.get());
                 render_block(*plan, output, right, plan->serial, position);
                 rendered = true;
             }
@@ -1551,6 +1717,7 @@ private:
             compensation_state.store(0, std::memory_order_relaxed);
             click_sound.stop();
         }
+        if (!midi_done) render_midi(midi_time(started), callback_rate, output, right);
         capture_take(inputs, heard, frames);
         render_monitor(inputs, heard, output, right);
         render_audition(output, right);
@@ -1691,6 +1858,12 @@ private:
             for (std::size_t i = 0; i < live.mix.groups.size(); ++i)
                 retarget(work.groups_from[i], work.groups_target[i], group_level(live.mix, i, level));
             retarget(work.master_from, work.master_target, master_level(live.mix, level));
+            const auto effects = [&](std::size_t node, const ChainSwitch& chain) {
+                retarget(work.effects_from[node], work.effects_target[node], effects_level(chain));
+            };
+            for (std::size_t i = 0; i < channels; ++i) effects(i, live.mix.routes[i].effects);
+            for (std::size_t i = 0; i < live.mix.groups.size(); ++i) effects(channels + i, live.mix.groups[i].effects);
+            effects(channels + live.mix.groups.size(), live.mix.master_effects);
             // The moving item keeps its place after the gesture, until it has returned to its own gain.
             if (!same_schedule) work.item = {};
             if (level.target == LevelPreview::Target::item && level.index < plan.regions.size() && work.item.index != level.index) {
@@ -1726,11 +1899,19 @@ private:
             if (live.loop_frames) count = static_cast<std::size_t>(std::min<std::uint64_t>(count, live.loop_frames - next_frame));
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
-            if (!mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
+            if (work.shared_input) {
+                work.scratch.live_left = std::span(work.live_l).subspan(offset, count);
+                work.scratch.live_right = std::span(work.live_r).subspan(offset, count);
+            }
+            const bool valid_timing = mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
                     {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames,
                      std::span<const SendLevel>(work.sends_from).first(channels * max_sends),
                      std::span(work.groups_from).first(live.mix.groups.size()), level, work.item,
-                     std::span<const float>(work.polarity_from).first(channels)}, tap.get())) {
+                     std::span<const float>(work.polarity_from).first(channels),
+                     std::span<const float>(work.effects_from).first(channels + live.mix.groups.size() + 1)}, tap.get());
+            work.scratch.live_left = {};
+            work.scratch.live_right = {};
+            if (!valid_timing) {
                 // The compensation no longer matches the processors. Suppress the callback, hold the
                 // cursor and invalidate the epoch.
                 continuous = false;
@@ -1767,6 +1948,7 @@ private:
         const auto presented = warmup ? origin : live.loop_frames
             ? (next_frame + live.loop_frames - latency % live.loop_frames) % live.loop_frames
             : std::max(origin, next_frame - std::min(next_frame, latency));
+        if (!live.loop_frames && next_frame == end) midi.inputs.reset();
         if (!cursor.publish(position, playback_tick(plan, presented), !live.loop_frames && next_frame == end)) {
             // A stale block is silent, but retained DSP already consumed its input.
             // A seek or schedule change explicitly resets the cursor on the next block.

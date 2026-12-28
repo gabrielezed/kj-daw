@@ -1,5 +1,6 @@
 # Verification records
 
+[Windows MIDI input](windows-midi-input.md) gives the owner checks and measurement protocol.
 [Recording](recording.md) covers alignment, long takes, monitoring and the check with a cable.
 
 [Windows VST3 isolation](windows-vst3-isolation.md) compares synchronous and pipelined fixture processing and documents the fault protocol tests.

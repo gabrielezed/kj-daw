@@ -79,6 +79,7 @@ note 52 3840 3840 57 48
 note 53 3840 3840 64 43
 track 54 "Lanterns" -300 200 0 0 "kj.reference-sine" 1 0 0
 role microphone
+input 1 2 0 0
 route 79
 send 82 80 -600 0 1
 insert 78 "kj.compressor" 0 0 1 62 1

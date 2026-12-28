@@ -1,4 +1,4 @@
-# ADR-103 | Labels for what KJ cannot read in a device
+# ADR-105 | Labels for what KJ cannot read in a device
 
 Status: proposed, implemented for #244. Extends [ADR-078](0078-readable-device-values.md), [ADR-079](0079-device-presets.md) and [ADR-041](0041-semantic-project-diff.md).
 
@@ -12,7 +12,7 @@ Status: proposed, implemented for #244. Extends [ADR-078](0078-readable-device-v
 - **Reads.** `routing`, `inserts`, `instruments`, `resources` and `devices.values` carry `label` and `preset` where they exist. `devices.values` also says in `hiddenSettings` whether the device keeps settings that KJ cannot read, with a note to read the label or ask.
 - **Comparisons and combinations.** `label`, `labelOutdated`, `preset` and `presetOutdated` are fields of the entity. A combination brings a label over with `outdated: 1` unless the merged settings are the ones it describes.
 - **Desktop.** The FX chain shows the label, or the preset without one, at the right of the effect. A lamp lights when it may be out of date, and the tooltip says why. Right-click edits it. The instrument panel has the same field. KJ first applies the changes of an open plug-in window, because the label describes them.
-- **Format 32** adds the optional records `insert-label`, `insert-preset`, `instrument-label` and `instrument-preset`.
+- **Format 34** adds the optional records `insert-label`, `insert-preset`, `instrument-label` and `instrument-preset`.
 
 **Alternatives.** Clearing the label on every change would lose what the musician wrote after one turn of a knob. One fingerprint for everything could not tell a knob from a new cabinet. A free-form note on the track would not know which effect it describes or when it became old.
 

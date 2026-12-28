@@ -461,7 +461,7 @@ private:
         }
     }
 
-    // ADR-103: labels and preset names, which are absent without one, and their marks.
+    // ADR-105: labels and preset names, which are absent without one, and their marks.
     static bool is_tag(std::string_view name) {
         if (name.starts_with("instrument.")) name.remove_prefix(11);
         return name == "label" || name == "labelOutdated" || name == "preset" || name == "presetOutdated";
@@ -1043,6 +1043,8 @@ private:
         };
         if (kind == "project") {
             if (use({"masterGain"})) step(key, "master.set-gain", {number("gain", value("masterGain"))});
+            if (use({"masterEffectsBypass"}))
+                step(key, "inserts.bypass-all", {number("channel", std::uint64_t{0}), flag("bypass", value("masterEffectsBypass"))});
             if (use({"name"})) issue(key, "name", "Project name cannot be changed by a transaction");
         } else if (kind == "asset") {
             if (use({"name"})) step(key, "assets.rename", {number("asset", *id), text("name", value("name"))});
@@ -1073,17 +1075,24 @@ private:
             if (use({"length"})) step(key, "markers.resize", {number("marker", *id), number("length", value("length"))});
         } else if (kind == "group") {
             if (use({"gain"})) step(key, "groups.set-gain", {number("group", *id), number("gain", value("gain"))});
+            if (use({"effectsBypass"}))
+                step(key, "inserts.bypass-all", {number("channel", *id), flag("bypass", value("effectsBypass"))});
             if (use({"name"})) issue(key, "name", "Group rename has no public operation");
         } else if (kind == "track") {
             if (use({"name"})) step(key, "tracks.rename", {number("track", *id), text("name", value("name"))});
             if (use({"gain"})) step(key, "tracks.set-gain", {number("track", *id), number("gain", value("gain"))});
             if (use({"pan"})) step(key, "tracks.set-pan", {number("track", *id), number("pan", value("pan"))});
             if (use({"mute"})) step(key, "tracks.set-mute", {number("track", *id), flag("mute", value("mute"))});
+            if (use({"midiInput", "midiName", "midiChannel"}))
+                step(key, "tracks.set-midi-input", {number("track", *id), text("midiInput", value("midiInput")),
+                    text("midiName", value("midiName")), number("midiChannel", value("midiChannel"))});
             if (use({"role"})) step(key, "tracks.set-role", {number("track", *id), text("role", value("role"))});
             if (use({"inverted"})) step(key, "tracks.set-polarity", {number("track", *id), flag("inverted", value("inverted"))});
             if (use({"input", "inputChannels", "armed", "monitor"}))
                 step(key, "tracks.set-input", {number("track", *id), number("input", value("input")), number("channels", value("inputChannels")),
                                                flag("armed", value("armed")), flag("monitor", value("monitor"))});
+            if (use({"effectsBypass"}))
+                step(key, "inserts.bypass-all", {number("channel", *id), flag("bypass", value("effectsBypass"))});
             bool use_output = false;
             if (use({"parent"})) {
                 const auto parent = mapped("track", value("parent"));

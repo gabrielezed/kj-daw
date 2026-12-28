@@ -75,6 +75,7 @@ def compare(text, reads):
         return True
 
     source = channel = device = lane = pattern = tagged = None
+    bypassed = set()
     for line in text.splitlines():
         if not line or line.startswith("KJ-PROJECT"):
             continue
@@ -116,6 +117,10 @@ def compare(text, reads):
             for key, value in zip(("from", "to", "delayUs", "inverted", "strength", "clarity", "start", "frames", "version"), fields[7:]):
                 stored = value == "1" if key == "inverted" else value if key in ("from", "to", "start", "frames") else int(value)
                 check(f"{where} measured {key}", stored, measured.get(key))
+        elif record == "midi-input" and arity(fields, 3, record):
+            row = resources.get(channel[1], {})
+            for key, value in zip(("midiInput", "midiName", "midiChannel"), (fields[0], fields[1], int(fields[2]))):
+                check(f"{where} {key}", value, row.get(key))
         elif record == "role" and arity(fields, 1, record):
             check(where, fields[0], resources.get(channel[1], {}).get("role"))
         elif record == "input" and arity(fields, 4, record):
@@ -233,6 +238,8 @@ def compare(text, reads):
             check(where + " gain", int(fields[2]), row.get("gain"))
         elif record == "master" and arity(fields, 0, record):
             channel = ("master", "0")
+        elif record == "effects-bypass" and arity(fields, 0, record):
+            bypassed.add(channel)
         elif record == "pattern" and arity(fields, 3, record):
             pattern = fields[0]
             row = patterns.get(pattern, {})
@@ -249,11 +256,13 @@ def compare(text, reads):
             check(where + " start", int(fields[2]), row.get("start"))
         elif record == "end":
             break
-        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "input", "source", "note", "control", "track",
-                            "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device", "insert-audio",
+        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "input", "midi-input", "source", "note", "control", "track",
+                            "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device", "insert-audio", "effects-bypass",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
                             "pattern-placement"):
             problems.append(f"persistent record {record!r} has no public-read mapping")
+    for key, row in channels.items():
+        check(f"{' '.join(key)} effects bypass", key in bypassed, row.get("effectsBypass"))
     # Every stored entity is read, and the reads hold no entity the file lacks.
     for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("marker", markers), ("relation", relations), ("source", sources),
                          ("track", resources), ("pattern", patterns), ("pattern-placement", placements)):

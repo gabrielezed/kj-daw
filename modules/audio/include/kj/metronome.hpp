@@ -25,7 +25,7 @@ public:
 
 private:
     std::vector<float> sound_, accent_; // Of equal length.
-    const std::vector<float>* playing_{&sound_};
+    bool accented_{}; // Which of the two plays. Not a pointer, because the object is copied when a device starts.
     std::size_t place_{};
 };
 

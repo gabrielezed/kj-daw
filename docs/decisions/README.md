@@ -101,7 +101,11 @@
 | [ADR-099](0099-short-replies.md) | Compact reads and short receipts on request | Proposed, implemented, #228 |
 | [ADR-100](0100-open-plug-in-windows-and-agents.md) | Open plug-in windows do not stop an agent's renders, and refusals name them | Proposed, implemented, #245 |
 | [ADR-101](0101-recording-with-low-latency.md) | Recording, monitoring with a delay budget, measured round trip, format 31 | Proposed, implemented, AUDIO-005 |
-| [ADR-103](0103-device-labels.md) | Labels for settings that KJ cannot read, with a mark when they may be old, format 32 | Proposed, implemented, #244 |
+| [ADR-102](0102-live-midi-input.md) | Live MIDI input timing, queue ownership and release | Proposed, MIDI-IO-001 |
+| [ADR-103](0103-cpu-load-of-devices.md) | CPU load of each device in live playback, renders refused before a plug-in starts | Proposed, implemented, #156 |
+| [ADR-104](0104-one-switch-for-a-whole-chain.md) | One switch for all the effects of a track, group or the master, format 32 | Proposed, implemented, #252 |
+| [ADR-105](0105-device-labels.md) | Labels for settings that KJ cannot read, with a mark when they may be old, format 34 | Proposed, implemented, #244 |
+| [ADR-115](0115-sample-library.md) | A library of the user's sounds, in their own folders, with one permission for agents | Proposed, first part implemented, #249 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

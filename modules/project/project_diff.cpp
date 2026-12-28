@@ -130,6 +130,7 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
     auto& root = b.add("project", "project");
     Builder::set(root, "name", json_text(project.name));
     Builder::set(root, "masterGain", number(project.master_gain));
+    Builder::set(root, "masterEffectsBypass", boolean(project.master_effects_bypass));
     for (const auto& tempo : project.tempos) {
         auto& e = b.add("tempo", "tempo:" + number(tempo.id.value));
         Builder::set(e, "start", number(tempo.start.value));
@@ -201,6 +202,9 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "name", json_text(track.name));
         Builder::set(e, "parent", number(track.parent.value));
         Builder::set(e, "output", number(track.output.value));
+        Builder::set(e, "midiInput", json_text(track.midi.input));
+        Builder::set(e, "midiName", json_text(track.midi.name));
+        Builder::set(e, "midiChannel", number(track.midi.channel));
         Builder::set(e, "role", json_text(std::string(name_of(track.role))));
         Builder::set(e, "gain", number(track.mix.gain));
         Builder::set(e, "pan", number(track.mix.pan));
@@ -210,6 +214,7 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "inputChannels", number(track.input.channels));
         Builder::set(e, "armed", boolean(track.input.armed));
         Builder::set(e, "monitor", boolean(track.input.monitor));
+        Builder::set(e, "effectsBypass", boolean(track.effects_bypass));
         Builder::device(e, "instrument.", track.instrument);
         if (!track.instrument_tags.empty()) Builder::tags(e, "instrument.", track.instrument_tags, settings_mark(track.instrument));
         for (const auto& clip : track.clips) {
@@ -281,6 +286,7 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "position", number(std::uint64_t{i}));
         Builder::set(e, "name", json_text(group.name));
         Builder::set(e, "gain", number(group.gain));
+        Builder::set(e, "effectsBypass", boolean(group.effects_bypass));
         b.inserts(owner, group.inserts);
         b.automation(owner, group.automation);
     }

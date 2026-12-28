@@ -101,7 +101,7 @@ struct DeviceView {
     DeviceTags tags{};
     SettingsMark mark{}; // Of the stored settings.
 };
-// ADR-103: `,"label":{"text",...},"preset":{"name",...}` for the tags that exist, each with `current`. When the settings
+// ADR-105: `,"label":{"text",...},"preset":{"name",...}` for the tags that exist, each with `current`. When the settings
 // changed since, `changed` says whether something hidden did or only what a client can read.
 void write_device_tags(std::ostream&, const DeviceTags&, const SettingsMark& now);
 DeviceView find_device(const Project&, const DeviceCatalog&, std::uint64_t channel, std::uint64_t slot);

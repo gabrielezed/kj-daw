@@ -1,7 +1,8 @@
 #include "Workspace.hpp"
 #include "AudioImport.hpp"
 #include "AudioSettings.hpp"
-#include "PluginSettings.hpp"
+#include "FolderSettings.hpp"
+#include "MidiSettings.hpp"
 #include "../core/FloatingWindow.hpp"
 #include "../core/Paths.hpp"
 #include "../core/Preferences.hpp"
@@ -49,6 +50,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
       arrangement(state, theme), roll(state, theme),
       inspector(state, theme), menu(this),
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
+    if (!silent_audio) transport.midi.start(preferences);
     if (preferences) {
         if (!silent_audio) transport.device_state = preferences->getXmlValue("audioDevice");
         show_mixer = stored_flag(*preferences, "mixing", false);
@@ -283,6 +285,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.show_relations = [this] { show_relations(); };
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
+    instrument_editor.midi_inputs = [this] {
+        std::vector<MidiRoute> result;
+        for (const auto& port : transport.midi.rows)
+            if (port.connected) result.push_back({port.id, port.name});
+        return result;
+    };
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
     instrument_editor.play = [this](TrackId track, unsigned velocity) { audition_note(60, velocity, track); };
     instrument_editor.hear = [this](TrackId track, std::string_view parameter, const ParameterValue* value) {
@@ -356,6 +364,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                 report("The device has changed or is busy. Check its current status.");
         } catch (const std::exception& e) { report(error_text(e)); }
     };
+    fx_chain.load = [this](std::uint64_t owner, SlotId slot) { return transport.load(owner, slot); };
     instrument_editor.restart = fx_chain.restart;
     fx_chain.apply = [this](Command command, Revision base) {
         try { state.commit(std::span(&command, 1), base); }
@@ -395,6 +404,9 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         if (roll.recording) report("Recording keys from " + pitch_name(roll.keyboard_base), false);
     };
     keys_button.setToggleState(roll.typing_keyboard, juce::dontSendNotification);
+    roll.live_key = [this](unsigned pitch, unsigned velocity) {
+        transport.play_key(pitch, velocity, state.view.project, state.selection.track);
+    };
     roll.audition = [this](unsigned pitch, unsigned velocity) {
         const auto target = state.selection.editing(*state.view.project);
         audition_note(pitch, velocity, target.track ? target.track->id : TrackId{});
@@ -949,6 +961,9 @@ void Workspace::timerCallback() {
     show_editor_wait();
     show_script();
 #endif
+    transport.service_midi(state.view.project, state.selection.track);
+    if (transport.midi.inputs.missing.exchange(false)) report("Choose a playable instrument for this track.", false);
+    if (transport.midi.inputs.overload.exchange(false)) report("MIDI overload. Live notes released.", false);
     tick_recording();
     transport.update(state.view.project);
     transport.collect();
@@ -997,7 +1012,10 @@ void Workspace::timerCallback() {
     play_button.setToggleState(transport.running(), juce::dontSendNotification);
     auto device_text = transport.error().isNotEmpty() ? transport.error() : transport.device_text();
     const auto records = transport.hosting(*state.view.project);
-    if (instrument_editor.isShowing()) instrument_editor.refresh_host(records);
+    if (instrument_editor.isShowing()) {
+        instrument_editor.refresh_midi();
+        instrument_editor.refresh_host(records);
+    }
     const auto fault = std::ranges::find_if(records, [](const auto& entry) { return *entry.reason != 0; });
     if (fault != records.end()) {
         const auto* provider = fault->slot.value ? state.devices.processor_effect(fault->type) : state.devices.find(fault->type);
@@ -1142,6 +1160,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
             plugins.addItem(plugin_report, "Scan Report...");
             m.addSubMenu("Plug-ins", plugins);
         }
+        if (sample_host.folders.list) m.addItem(sample_folders, "Sample Folders...");
         m.addItem(instrument_view, "Track Instrument...", state.selection.track.value != 0);
         m.addItem(relations_view, "Roles and Relations...    Ctrl+Alt+K");
         m.addItem(render_to_audio, "Render to Audio...");
@@ -1346,6 +1365,7 @@ void Workspace::dispatch(int action) {
         }
         else if (action == rescan_plugins) rescan_project_plugins();
         else if (action == plugin_folders && plugin_host.folders.list) show_settings("Plug-ins");
+        else if (action == sample_folders && sample_host.folders.list) show_settings("Samples");
         else if (action == plugin_report && plugin_host.show_report) plugin_host.show_report();
         else if (action == split_items) split_at_playhead();
         else if (action == save || action == save_as) save_action(action == save_as);
@@ -3541,11 +3561,18 @@ void Workspace::show_settings(const juce::String& section) {
     std::vector<std::unique_ptr<SettingsSection>> pages;
     pages.push_back(std::make_unique<AudioSettings>(theme, transport, [this] { remember_audio_device(); }, [this] { store_input_timing(); }));
     if (plugin_host.folders.list) {
-        auto page = std::make_unique<PluginSettings>(theme, plugin_host.folders);
+        auto page = std::make_unique<FolderSettings>(theme, "Plug-ins", "vst vst3 report", plugin_host.folders, plugin_folder_words);
         page->folders.rescan = [this] { rescan_project_plugins(); };
-        page->folders.show_report = plugin_host.show_report;
+        page->folders.extra = plugin_host.show_report;
         pages.push_back(std::move(page));
     }
+    if (sample_host.folders.list) {
+        auto page = std::make_unique<FolderSettings>(theme, "Samples", "sample sound library loop one shot open", sample_host.folders, sample_folder_words);
+        page->folders.rescan = sample_host.rescan;
+        page->folders.extra = sample_host.open_own;
+        pages.push_back(std::move(page));
+    }
+    pages.push_back(std::make_unique<MidiSettings>(theme, transport.midi));
     pages.push_back(std::make_unique<AppearanceSettings>(theme, AppearanceSettings::Link{
         [this] { return dark; }, [this] { return layout_choice.getSelectedId(); },
         [this](bool value) { set_dark(value); },

@@ -7,6 +7,7 @@
 #include <kj/render.hpp>
 #include <drum/engine.hpp>
 #include <drum/sounds.hpp>
+#include <drum/tuning.hpp>
 #include <transport/DeviceHosting.hpp>
 
 #include <catch2/catch_approx.hpp>
@@ -276,7 +277,7 @@ TEST_CASE("The running drum takes every parameter live without allocating", "[un
     for (std::size_t i = 1; i < left.size(); ++i) CHECK(std::abs(left[i] - left[i - 1]) < .03f);
 }
 
-TEST_CASE("Drum factory sounds are complete, distinct and level", "[unit][drum]") {
+TEST_CASE("Drum factory sounds are complete and distinct", "[unit][drum]") {
     const auto devices = make_application_devices();
     std::set<std::string_view> names;
     REQUIRE(drumming::families().size() == 8);
@@ -293,8 +294,7 @@ TEST_CASE("Drum factory sounds are complete, distinct and level", "[unit][drum]"
             const auto root = static_cast<unsigned>(values[Par::root]);
             const auto played = play(values, {hit(0, 1, root)}, rate);
             const auto peak = 20 * std::log10(played.peak());
-            CHECK(peak < -4);
-            CHECK(peak > -17);
+            CHECK(peak < -3); // At full velocity. factory_levels.cpp measures the loudness.
         }
     }
 }
@@ -353,6 +353,48 @@ TEST_CASE("A drum plays its bound sample through public operations", "[contract]
     CHECK(plan.unavailable == std::vector<TrackId>{{1}});
     REQUIRE(plan.processors.size() == 1);
     CHECK_THROWS_AS(render_production_signal(lost, {rate, std::nullopt, true, nullptr}, song.devices), Error);
+}
+
+TEST_CASE("Tune to Key moves a clear tone to the nearest root or fifth in one step", "[contract][drum]") {
+    Song song(tone(440, 24'000));
+    const auto query = [&](int key) {
+        const auto state = song.devices.effective(song.project().tracks.front().instrument);
+        const std::array arguments{DeviceParameter{"key", std::int32_t{key}}};
+        return song.devices.find("kj.drum")->operations[3].query({state, {}, arguments});
+    };
+    song.edit("devices.invoke 1 \"load-sound\" \"sound=i:200\"\n"); // House Kick at 51.9 Hz
+    const auto before = song.project();
+    const auto found = query(6);
+    CHECK(std::get<std::int32_t>(found[0].value) == 30); // F#1
+    CHECK(std::get<std::int32_t>(found[1].value) == 0);
+    CHECK(std::get<double>(found[2].value) == Approx(46.25).margin(.01));
+    CHECK(std::get<double>(found[3].value) == Approx(-199.7).margin(.2));
+
+    song.edit("devices.invoke 1 \"tune-to-key\" \"key=i:6\"\n");
+    auto expected = drumming::values_of(before.tracks.front().instrument);
+    expected[Par::tone_pitch] = std::get<double>(found[2].value);
+    CHECK(drumming::values_of(song.project().tracks.front().instrument) == expected); // Nothing else moves.
+    CHECK(std::get<double>(query(6)[3].value) == Approx(0).margin(1e-9));
+    song.session.undo(song.session.snapshot().revision);
+    CHECK(song.project().tracks.front().instrument == before.tracks.front().instrument);
+
+    // In C the fifth G1 is nearer than C1 or C2.
+    const auto in_c = query(0);
+    CHECK(std::get<std::int32_t>(in_c[0].value) == 31);
+    CHECK(std::get<std::int32_t>(in_c[1].value) == 1);
+    CHECK(std::get<double>(in_c[3].value) == Approx(-99.7).margin(.2));
+
+    // Every factory kick has a tone. Hats, claps and a sweep that never settles have none, and nothing changes.
+    for (const auto sound : {0, 1, 100, 200, 201, 300, 400, 401, 402, 500, 600, 702})
+        CHECK(drumming::tuning_for(drumming::values_of(drumming::with_sound(song.devices.defaults("kj.drum"),
+            drumming::families()[static_cast<std::size_t>(sound / 100)].sounds[static_cast<std::size_t>(sound % 100)])), 0));
+    for (const auto sound : {3, 5, 106, 204, 507}) {
+        INFO(sound);
+        song.edit("devices.invoke 1 \"load-sound\" \"sound=i:" + std::to_string(sound) + "\"\n");
+        const auto revision = song.session.snapshot().revision;
+        CHECK_THROWS_AS(song.edit("devices.invoke 1 \"tune-to-key\" \"key=i:6\"\n"), Error);
+        CHECK(song.session.snapshot().revision == revision);
+    }
 }
 
 TEST_CASE("A running drum adopts edits, and a changed sample starts a new one", "[contract][drum]") {

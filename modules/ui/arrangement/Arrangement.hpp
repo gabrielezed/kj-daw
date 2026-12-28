@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../components/LampButton.hpp"
+#include "../components/ChainPower.hpp"
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
@@ -243,6 +244,11 @@ public:
                     if (arm_track) arm_track(controls->id, list, controls->arm);
                 };
                 pair->fx.onClick = [this, controls = pair.get()] { if (open_fx) open_fx(controls->id.value); };
+                addChildComponent(pair->power);
+                pair->power.onClick = [this, controls = pair.get()] {
+                    const Command command = BypassEffects{controls->id.value, controls->power.getToggleState()};
+                    perform([&, base = controls->base] { state.commit(std::span(&command, 1), base); });
+                };
                 for (auto* button : {&pair->mute, &pair->solo}) {
                     addChildComponent(button);
                     button->onClick = [this, controls = pair.get(), button] {
@@ -270,19 +276,21 @@ public:
             };
             bind(pair.mute, false, track.mix.mute, header_width - 56);
             bind(pair.solo, true, track.mix.solo, header_width - 29);
-            pair.arm.setBounds(header_width - 118, y, 28, 24);
+            pair.arm.setBounds(header_width - 139, y, 28, 24);
             pair.arm.setVisible(static_cast<bool>(arm_track));
             pair.arm.setToggleState(track.input.armed, juce::dontSendNotification);
             const auto armed = (track.input.armed ? "Disarm " : "Arm ") + juce::String(track.name) + " for recording" +
                                (track.input.first ? "  /  " + input_label(track.input) : juce::String());
             pair.arm.setTitle(armed);
             pair.arm.setTooltip(armed + ". Right-click for the input and monitoring");
-            const auto active = std::ranges::count_if(track.inserts, [](const Insert& slot) { return !slot.bypass; });
+            const auto active = std::ranges::distance(sounding(track.inserts, track.effects_bypass));
             pair.fx.setBounds(header_width - 87, y, 28, 24);
             pair.fx.setVisible(true);
-            pair.fx.setToggleState(active > 0, juce::dontSendNotification);
+            pair.fx.show(track.inserts, track.effects_bypass);
+            pair.power.setBounds(header_width - 108, y, 20, 24);
+            pair.power.show(juce::String(track.name), track.inserts, track.effects_bypass);
             const auto summary = "FX chain " + juce::String(track.name) + ": " + juce::String(static_cast<int>(active)) + " of " +
-                                 juce::String(static_cast<int>(track.inserts.size())) + " active";
+                                 juce::String(static_cast<int>(track.inserts.size())) + " active" + (track.effects_bypass ? ", all bypassed" : "");
             pair.fx.setTitle(summary);
             pair.fx.setTooltip(summary);
         }
@@ -291,6 +299,7 @@ public:
             switches[visible]->solo.setVisible(false);
             switches[visible]->fx.setVisible(false);
             switches[visible]->arm.setVisible(false);
+            switches[visible]->power.setVisible(false);
         }
         repaint();
     }
@@ -328,13 +337,13 @@ public:
             }
             const int indent = paint_ancestry(g, track.parent, y, lane_height);
             if (lane_height > compact_height)
-                text(g, track.name, {35 + indent, y + std::min(4, (lane_height - 21) / 2), header_width - 156 - indent, 21}, p.ink,
+                text(g, track.name, {35 + indent, y + std::min(4, (lane_height - 21) / 2), header_width - 177 - indent, 21}, p.ink,
                      lane_height < 28 ? 12 : 14, true);
             if (lane_height >= 40 && track.input.first) {
                 text(g, input_label(track.input) + (track.input.monitor ? "  MON" : ""), {35 + indent, y + 25, 76, 17}, p.muted, 12);
                 paint_input(g, track.input, {35 + indent, y + 42, 63, 5});
             } else if (lane_height >= 40)
-                text(g, !track.regions.empty() && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 95 - indent, 17}, p.muted, 12);
+                text(g, !track.regions.empty() && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 177 - indent, 17}, p.muted, 12);
             g.setColour(p.line);
             g.drawHorizontalLine(y + lane_height - 1, 0, static_cast<float>(getWidth()));
         }
@@ -917,11 +926,13 @@ private:
         std::function<void(bool list)> pressed;
     };
     struct Switches {
-        explicit Switches(Theme& appearance) : arm(appearance) {}
+        explicit Switches(Theme& appearance) : arm(appearance), fx(appearance), power(appearance) {}
         TrackId id{};
         Revision base{};
         ArmButton arm;
-        juce::TextButton mute{"M"}, solo{"S"}, fx{"FX"};
+        juce::TextButton mute{"M"}, solo{"S"};
+        ChainButton fx;
+        ChainPower power;
     };
     // The level of the inputs of a track, one row of LEDs each.
     void paint_input(juce::Graphics& g, const TrackInput& input, juce::Rectangle<int> area) const {

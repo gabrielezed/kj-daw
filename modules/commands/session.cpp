@@ -86,7 +86,7 @@ struct Apply {
     std::vector<AudioAssetId>& created_assets;
     std::size_t creation_limit;
     Trace trace{};
-    std::size_t measurements{};
+    std::size_t measurements{}, library_sounds{};
     static constexpr auto deferred = DeviceCatalog::Check::deferred;
 
     void defer(TrackId track) { defer(track.value, {}); }
@@ -336,6 +336,7 @@ struct Apply {
     void operator()(const MoveMarker& cmd) { get(project.markers, cmd.marker).start = cmd.start; }
     void operator()(const ResizeMarker& cmd) { get(project.markers, cmd.marker).length = cmd.length; }
     void operator()(const RemoveMarker& cmd) { erase(project.markers, cmd.marker); }
+    void operator()(const SetMidiInput& cmd) { get(project.tracks, cmd.track).midi = cmd.route; }
     void operator()(const SetTrackRole& cmd) { get(project.tracks, cmd.track).role = cmd.role; }
     void operator()(const AddRelation& cmd) {
         for (const auto track : {cmd.from, cmd.to}) static_cast<void>(get(project.tracks, track));
@@ -1273,6 +1274,14 @@ struct Apply {
         if (!cmd.bypass && devices.effect(slot.type)) check_effect(slot.type, slot.value);
         slot.bypass = cmd.bypass;
     }
+    void operator()(const BypassEffects& cmd) {
+        if (!cmd.channel) {
+            project.master_effects_bypass = cmd.bypass;
+            return;
+        }
+        const auto group = std::ranges::find(project.groups, GroupId{cmd.channel}, &Group::id);
+        (group != project.groups.end() ? group->effects_bypass : get(project.tracks, TrackId{cmd.channel}).effects_bypass) = cmd.bypass;
+    }
     void operator()(const SetInsertKey& cmd) {
         auto& slot = processor_slot(cmd.channel, cmd.slot);
         if (!cmd.key.channel) {
@@ -1309,6 +1318,13 @@ struct Apply {
         const AudioAssetId id{project.next_asset_id++};
         project.assets.push_back({id, cmd.name, cmd.content->metadata(), cmd.content});
         created_assets.push_back(id);
+    }
+    void operator()(const AddLibrarySound& cmd) {
+        if (!media.library) throw Error(ErrorCode::invalid, "This client has no sample library");
+        if (++library_sounds > max_library_sounds)
+            throw Error(ErrorCode::limit, "One transaction adds at most " + std::to_string(max_library_sounds) + " sounds of the library");
+        auto sound = media.library(cmd.sound);
+        (*this)(AdmitAudioAsset{cmd.name.empty() ? std::move(sound.name) : cmd.name, std::move(sound.content)});
     }
     void operator()(const RenameAudioAsset& cmd) { get(project.assets, cmd.asset).name = cmd.name; }
     void operator()(const SetAssetTempo& cmd) { get(project.assets, cmd.asset).tempo = cmd.tempo; }

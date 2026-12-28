@@ -6,7 +6,7 @@
 
 namespace kj::ui {
 
-// ADR-103: how a panel shows the label and the last preset of a device.
+// ADR-105: how a panel shows the label and the last preset of a device.
 struct TagText {
     juce::String shown;   // The label, or the preset without one. Empty when the device has neither.
     juce::String details; // For a tooltip.

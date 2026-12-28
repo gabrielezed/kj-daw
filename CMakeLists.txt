@@ -71,7 +71,7 @@ kj_module(platform modules/platform/atomic_file.cpp modules/platform/output_name
 kj_module(script_protocol modules/script_protocol/script_frames.cpp)
 kj_module(scripting modules/scripting/script_run.cpp modules/scripting/script_project.cpp modules/scripting/script_runs.cpp modules/scripting/annotations.cpp)
 kj_module(media modules/media/asset_media.cpp modules/media/sha256.cpp modules/media/mp3_gapless.cpp)
-kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp modules/persistence/preset_library.cpp modules/persistence/autosave.cpp)
+kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp modules/persistence/preset_library.cpp modules/persistence/sample_library.cpp modules/persistence/autosave.cpp)
 kj_module(audio modules/audio/processor_domain.cpp modules/audio/render.cpp modules/audio/playback.cpp modules/audio/wave_export.cpp modules/audio/track_export.cpp
     modules/audio/analysis.cpp modules/audio/audio_jobs.cpp modules/audio/channel_render.cpp modules/audio/fit.cpp modules/audio/pair_measurement.cpp modules/audio/listening.cpp modules/audio/listening_table.cpp modules/audio/stretch.cpp modules/audio/mix_graph.cpp modules/audio/recording.cpp modules/audio/latency_probe.cpp modules/audio/metronome.cpp modules/audio/monitoring.cpp providers/analysis/transients.cpp providers/analysis/onsets.cpp)
 target_link_libraries(kj_device_contracts PUBLIC kj_foundation)
@@ -88,7 +88,7 @@ endif()
 target_link_libraries(kj_script_protocol PUBLIC kj_foundation)
 target_link_libraries(kj_scripting PUBLIC kj_script_protocol kj_api PRIVATE kj_platform Threads::Threads)
 target_link_libraries(kj_media PUBLIC kj_project PRIVATE kj_platform Threads::Threads)
-target_link_libraries(kj_persistence PUBLIC kj_project PRIVATE kj_media kj_platform kj_compatibility)
+target_link_libraries(kj_persistence PUBLIC kj_project kj_media PRIVATE kj_platform kj_compatibility Threads::Threads)
 target_include_directories(kj_audio SYSTEM PRIVATE third_party/signalsmith-stretch)
 target_link_libraries(kj_audio PUBLIC kj_project kj_signal PRIVATE kj_platform Threads::Threads)
 
@@ -103,7 +103,7 @@ target_link_libraries(kj_convolver PRIVATE Threads::Threads)
 target_sources(kj_wave_synth PRIVATE providers/native/wave_synth/parameters.cpp providers/native/wave_synth/tables.cpp
     providers/native/wave_synth/control.cpp providers/native/wave_synth/engine.cpp providers/native/wave_synth/user_waves.cpp
     providers/native/wave_synth/patches.cpp)
-target_sources(kj_drum PRIVATE providers/native/drum/engine.cpp providers/native/drum/sounds.cpp)
+target_sources(kj_drum PRIVATE providers/native/drum/engine.cpp providers/native/drum/sounds.cpp providers/native/drum/tuning.cpp)
 target_sources(kj_multiband PRIVATE providers/native/multiband/engine.cpp)
 add_library(kj_application_devices STATIC apps/composition/devices.cpp)
 target_include_directories(kj_application_devices PUBLIC apps/composition/include)
@@ -111,7 +111,7 @@ target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE 
 kj_configure(kj_application_devices)
 add_library(kj_media_services STATIC apps/composition/media_services.cpp)
 target_include_directories(kj_media_services PUBLIC apps/composition/include)
-target_link_libraries(kj_media_services PUBLIC kj_commands PRIVATE kj_audio kj_media)
+target_link_libraries(kj_media_services PUBLIC kj_commands kj_persistence PRIVATE kj_audio kj_media)
 kj_configure(kj_media_services)
 
 add_executable(kj-headless apps/headless/main.cpp)
@@ -121,6 +121,10 @@ target_link_libraries(kj-headless PRIVATE kj_api kj_persistence kj_media kj_audi
 if(MINGW)
     target_link_options(kj-headless PRIVATE -municode)
 endif()
+
+add_executable(kj-midi-input-bench EXCLUDE_FROM_ALL benchmarks/midi_input.cpp)
+kj_configure(kj-midi-input-bench)
+target_link_libraries(kj-midi-input-bench PRIVATE kj_audio Threads::Threads)
 
 add_executable(kj-wave-synth-bench benchmarks/wave_synth_bench.cpp)
 kj_configure(kj-wave-synth-bench)

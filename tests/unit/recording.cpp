@@ -281,6 +281,18 @@ TEST_CASE("AUDIO-005 the metronome follows tempo and meter", "[recording]") {
     CHECK(*std::ranges::max_element(audio) > 0.2f);
     CHECK(audio[23'999] == 0.0f);
     CHECK(audio[24'010] != 0.0f);
+
+    // A started device replaces the sound object. The copy must not use the one that it came from.
+    ClickSound source(48'000), copy(8000);
+    copy = source;
+    source = ClickSound(8000);
+    std::vector<float> copied(60'000);
+    copy.render(clicks, 0, copied, {});
+    CHECK(copied == audio);
+    copy = ClickSound(48'000);
+    std::vector<float> rest(480);
+    copy.render(clicks, 1, rest, {}); // Before the first click, which reads the sound that is not playing.
+    CHECK(std::ranges::all_of(rest, [](float sample) { return sample == 0.0f; }));
 }
 
 TEST_CASE("AUDIO-005 monitoring stays within its delay", "[recording]") {
@@ -329,6 +341,14 @@ TEST_CASE("AUDIO-005 monitoring stays within its delay", "[recording]") {
     REQUIRE(skipped.size() == 1);
     CHECK(skipped[0].latency == 240);
 
+    // With the whole chain bypassed the player hears the dry input at once, and no effect is reported as left out (ADR-104).
+    run(session, "inserts.bypass-all " + voice + " 1");
+    skipped.clear();
+    CHECK(hear(&skipped) == left);
+    CHECK(skipped.empty());
+    run(session, "inserts.bypass-all " + voice + " 0");
+    CHECK(hear() == distorted);
+
     run(session, "tracks.set-mute " + voice + " 1");
     CHECK(std::ranges::all_of(hear(), [](float sample) { return sample == 0; }));
     run(session, "tracks.set-input " + voice + " 0 1 0 0");
@@ -364,7 +384,7 @@ TEST_CASE("AUDIO-005 the recording input of a track is part of the project", "[r
     std::istringstream again(out.str());
     CHECK(read_project(again) == armed);
     auto older = out.str();
-    older.replace(older.find("KJ-PROJECT 32"), 13, "KJ-PROJECT 30");
+    older.replace(older.find("KJ-PROJECT 34"), 13, "KJ-PROJECT 30");
     std::istringstream refused(older);
     CHECK_THROWS_AS(read_project(refused), Error);
 

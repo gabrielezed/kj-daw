@@ -286,6 +286,11 @@ bool Workspace::verify_instrument(const juce::File& folder) {
         auto* menu = control<juce::ComboBox>(instrument_editor, "Load Sound");
         require(menu && menu->getNumItems() == static_cast<int>(choices.size()) && menu->getSelectedId() == 1, "The drum does not show its sound");
         capture("drum-panel", 1.5f);
+        auto* tune = control<juce::TextButton>(instrument_editor, "Tune to Key");
+        require(tune && tune->isEnabled(), "A kick cannot be tuned to a key");
+        state.commit({InvokeDeviceOperation{hit, "load-sound", "sound=i:5"}}); // A hat has no tone.
+        instrument_editor.refresh();
+        require(!tune->isEnabled(), "A hat can be tuned to a key");
         menu->setSelectedId(25, juce::sendNotificationSync);
         require(menu->getText() == juce::String(std::string(choices[24].label)) && *device_value(chosen(), "drive") == ParameterValue(14.0),
                 "The menu loaded another sound");
