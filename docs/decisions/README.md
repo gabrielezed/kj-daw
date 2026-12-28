@@ -101,6 +101,7 @@
 | [ADR-099](0099-short-replies.md) | Compact reads and short receipts on request | Proposed, implemented, #228 |
 | [ADR-100](0100-open-plug-in-windows-and-agents.md) | Open plug-in windows do not stop an agent's renders, and refusals name them | Proposed, implemented, #245 |
 | [ADR-101](0101-recording-with-low-latency.md) | Recording, monitoring with a delay budget, measured round trip, format 31 | Proposed, implemented, AUDIO-005 |
+| [ADR-103](0103-device-labels.md) | Labels for settings that KJ cannot read, with a mark when they may be old, format 32 | Proposed, implemented, #244 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

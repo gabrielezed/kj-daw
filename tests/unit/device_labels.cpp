@@ -33,7 +33,7 @@ std::string json(const Value& value) {
 
 // The built-in devices and an amplifier that keeps its cabinet where KJ cannot read it, as hosted plug-ins do.
 DeviceCatalog catalog() {
-    static constexpr ParameterDescriptor parameters[]{{"gain", "Gain", "", ParameterKind::continuous, 0.0, 1.0, 0.5}};
+    static constexpr ParameterDescriptor parameters[]{{"gain", "Gain", "", ParameterKind::continuous, 0.0, 1.0, 0.01, 0.5}};
     auto devices = make_application_devices();
     auto provider = std::make_shared<InstrumentProvider>(InstrumentProvider{"test.amplifier", "Amplifier", 1, parameters, nullptr});
     provider->sparse_parameters = true;
@@ -154,7 +154,8 @@ TEST_CASE("DEV-LABEL labels are written, removed and undone in one step", "[cont
 
     CHECK_THROWS_AS(song.run(label + " \"" + std::string(161, 'x') + '"'), Error);
     CHECK_THROWS_AS(song.run("inserts.set-label " + song.guitar + " 999 \"Cabinet\""), Error);
-    CHECK_THROWS_AS(song.run("devices.set-label " + song.guitar + " \"Piano\""), Error); // No instrument on that track.
+    song.run("devices.remove-instrument " + song.guitar);
+    CHECK_THROWS_AS(song.run("devices.set-label " + song.guitar + " \"Piano\""), Error);
     CHECK(song.insert().tags.label.text == "Cabinet");
 }
 
@@ -234,7 +235,7 @@ TEST_CASE("DEV-LABEL combining two versions brings a label over", "[contract][la
     };
     const auto applied = [&](const Project& ours, const CombinePlan& plan) {
         std::string lines;
-        for (const auto& step : plan.steps) lines += step.record + '\n';
+        for (const auto& step : plan.steps) lines += (lines.empty() ? "" : "\n") + step.record;
         Session other(ours, song.devices);
         return *other.commit(0, Song::read(lines)).state.project;
     };
@@ -293,14 +294,15 @@ TEST_CASE("DEV-LABEL a project description writes labels after the settings", "[
 
 TEST_CASE("DEV-LABEL a newer parameter schema keeps the label current", "[contract][persistence][labels]") {
     Song song;
-    song.run("devices.assign-instrument " + song.keys + " \"kj.sampler\"\ndevices.set-parameter " + song.keys + " \"level\" \"f:-3.5\"");
     auto project = song.project();
-    auto& track = project.tracks[1];
-    track.instrument = {"kj.sampler", 1, {{"level", std::int64_t{-35}}}, {}};
-    track.instrument_tags.label = {"Kick", settings_mark(track.instrument)};
-    Session session(project, song.devices);
-    const auto state = session.commit(0, Song::read("devices.set-parameter " + song.keys + " \"level\" \"f:-3.5\"")).state;
-    CHECK(state.project->tracks[1].instrument.schema > 1);
-    CHECK_THAT(json(read_project("instruments", *state.project, song.devices)), ContainsSubstring("\"text\":\"Kick\""));
+    auto& insert = project.tracks[0].inserts[1];
+    const auto newer = insert.state.schema;
+    REQUIRE(newer > 1);
+    insert.state = DeviceState{"kj.compressor", 1, {}, {}, {}};
+    insert.tags.label = {"Vocal", settings_mark(insert.state, insert.value)};
+    const Session session(project, song.devices);
+    const auto& upgraded = session.snapshot().project->tracks[0].inserts[1];
+    CHECK(upgraded.state.schema == newer);
+    CHECK(upgraded.tags.label.mark == settings_mark(upgraded.state, upgraded.value));
 }
 } // namespace
