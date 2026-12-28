@@ -106,9 +106,11 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `presets.rename`, `presets.remove` | `preset "name"`, `preset` | Requires `presets.manage`. Change the library only, so undo does not cover them. A removed file moves to the `Removed` folder of the library. |
 | `presets.export` | `preset "name"` | Requires `presets.manage`. Asks the musician to write the preset to a file of its plug-in's own format under the proposed file name ([ADR-080](../decisions/0080-preset-files.md)). Returns `pending` like `project.save-as`. Follow it with `files.status`. |
 | `presets.import` | `"type" "path" "name"` | Requires `presets.manage`. Asks the musician to add the file at an absolute path to the library, for a loaded device type. A completed request reports `preset`. The project does not change. |
-| `library.list` | `offset limit "text" ["folder"]` | Requires `library.read` (with `project.read`). The sounds of the user's [sample library](../decisions/0115-sample-library.md) by name. `text` holds words to find in the name or folder and may be empty. Each item has `id`, `name`, `source`, `folder`, `format`, `bytes`, the facts of the audio, `copies`, `available` and `inOwnFolder`. The reply lists the library folders without their paths, and `scan`. Use a sound with `assets.add-from-library` in a transaction, which needs the same scope. |
+| `library.list` | `offset limit "text" ["folder"]` | Requires `library.read` (with `project.read`). The sounds of the user's [sample library](../decisions/0115-sample-library.md) by name. `text` holds words to find in the name or folder and [filters](#library-filters), and may be empty. Each item has `id`, `name`, `source`, `folder`, `format`, `bytes`, the facts of the audio, `peakDbfs`, `tags`, the state of their `analysis`, `copies`, `available` and `inOwnFolder`. The reply lists the library folders without their paths, `scan`, `analysis` with the sounds that remain, and `unknown`. Use a sound with `assets.add-from-library` in a transaction, which needs the same scope. |
 | `library.rescan` | | Requires `library.read`. Starts reading what changed and returns at once, without sounds. Poll `library.list` until `scan.running` is false. |
 | `library.add-asset` | `baseRevision assetId ["name"]` | Requires `library.add` (with `project.read`). Keeps a recording of the project in KJ's own folder. `added` is false when it is there already. The project does not change and undo does not cover it. No method removes a sound. |
+| `library.set-tag` | `soundId kind\|root\|key\|tempo ["value"]` | Requires `library.add`. Corrects a tag: a kind, a MIDI note, a key such as `Am`, or a tempo in BPM. `none` says that the sound has no such thing, and no value returns to the detected one. Returns the sound. |
+| `library.analyze` | `soundId` | Requires `library.read`. Detects the tags of one sound again and returns at once. Poll until its `analysis.state` is `done` or `failed`. |
 | `script.run` | `baseRevision check\|read\|preview\|commit seed\|- ["step"]` plus `KJ-SCRIPT 1` | Read; `preview` and `commit` also write. Starts one [Lua script](scripting.md) on a private candidate and returns `runId` with `state: "running"`. After the signature, one record holds the byte counts of the source and of the JSON arguments. Both texts follow unchanged. Another active run gives `busy` with its `step` and `elapsedMillis`. |
 | `script.status` | `runId` | The grant that started it. `state` is `running` (`progress`, `progressText`), `finished`, `committed`, `failed` (`error` with `code`, `message` and `line`) or `cancelled`. An ended run adds `result`, `printed`, `operations`, `created` by kind, `createdEntities`, `seed`, times, and `candidateRevision` or `revision`. KJ keeps the last four for ten minutes. |
 | `script.commit` | `runId` | Write. Commits a finished preview as it ran, in one undo step. `conflict` when the project changed since. |
@@ -125,6 +127,22 @@ The canonical device mutations use the existing `KJ-EDIT 1` framing. For example
 `session.describe.milliBpm` continues to mean the initial project tempo, also exposed as `initialMilliBpm`. `variableTempo` indicates a map with additional points. Use `transport.status` for the effective tempo at the accepted playhead. Timing queries require `project.read` and mutations require `project.write`. Runtime and render scopes retain their separate requirements.
 
 Preview never advances revision or history. Successful no-ops report `changed: false` and preserve revision and redo. All canonical operations are available through discovery, subject to the live limits and base revision. Commit, undo, redo, `script.run` and `script.commit` share a strictly increasing write request-ID sequence per grant. An exact byte-for-byte retry of the latest admitted write returns its retained receipt while the grant is valid. An older ID or a changed payload with the same ID returns `duplicate_request`. Aborted requests prior to admission and schema/authorization rejections do not consume write IDs. Other admitted write failures retain their receipt. There is no persisted replay ledger. On a lost response after revocation or restart, read the current session and decide what to submit.
+
+## Library filters
+
+A word with a colon in the `text` of `library.list` asks for a [tag](../decisions/0116-detected-tags-of-library-sounds.md). The CLI, MCP and `kj.query.library` take the same words, and all of them must hold.
+
+| Word | Finds |
+| --- | --- |
+| `kind:loop` | `one-shot`, `loop` or `phrase` |
+| `root:36` | One-shots on this MIDI note |
+| `key:Am` | This key and its relative one. `F#m`, `Bb` and `Cmaj` work too |
+| `transpose:2` | With `key`, also sounds that reach it within 0 to 6 semitones. `transpose` in the item is the shift |
+| `tempo:85-95` | BPM in a range, or within 1 BPM of a single number. Also half and double |
+| `length:0.5-2` | Seconds. `-1` and `4-` are open ranges |
+| `confidence:80` | Uses detected tags of at least this percentage. Corrected ones always count |
+
+A sound without a tag that the search needs is left out and counted in `unknown`. In `tags`, `confidence` is the [measured](../verification/sound-tags.md) chance in percent, and `null` with origin `musician`.
 
 ## Response envelope
 

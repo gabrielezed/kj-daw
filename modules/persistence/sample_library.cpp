@@ -1,3 +1,4 @@
+#include "library_tags.hpp"
 #include "storage_files.hpp"
 
 #include <kj/atomic_file.hpp>
@@ -7,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <iomanip>
 #include <ostream>
 #include <set>
@@ -19,10 +21,14 @@ namespace fs = std::filesystem;
 namespace {
 
 using State = LibraryFolder::State;
-constexpr std::string_view seal = "sha256 ", folder_signature = "KJ-LIBRARY-FOLDERS 1", index_signature = "KJ-LIBRARY-INDEX 1";
-constexpr std::size_t max_folder_list_bytes = 1024 * 1024, max_index_bytes = 128 * 1024 * 1024;
+constexpr std::string_view seal = "sha256 ", folder_signature = "KJ-LIBRARY-FOLDERS 1", index_signature = "KJ-LIBRARY-INDEX 1",
+                           analysis_signature = "KJ-LIBRARY-ANALYSIS 1", correction_signature = "KJ-LIBRARY-TAGS 1";
+constexpr std::size_t max_folder_list_bytes = 1024 * 1024, max_index_bytes = 128 * 1024 * 1024,
+                      max_correction_bytes = 64 * 1024 * 1024;
 constexpr unsigned max_depth = 32;
 constexpr std::size_t saved_every = 2000; // Files read between two copies of the index, so that a closed KJ loses little.
+constexpr double silent = -1000; // Stands for no peak.
+constexpr std::size_t analysis_saved_every = 200;
 constexpr std::string_view missing_folder = "Not found. It may be renamed, moved or on a disconnected drive";
 
 std::string text_of(const fs::path& path) {
@@ -216,6 +222,8 @@ std::vector<LibraryFolder> SampleLibrary::folders_locked() const {
 
 void SampleLibrary::read_index() const {
     if (data_.empty()) return;
+    read_analysis();
+    refresh_corrections();
     Files files;
     try {
         auto stream = read_sealed(data_ / "index", index_signature, max_index_bytes);
@@ -266,6 +274,189 @@ void SampleLibrary::write_index() const {
     catch (const fs::filesystem_error&) {}
 }
 
+void SampleLibrary::read_analysis() const {
+    std::map<std::string, Analyzed, std::less<>> analyzed;
+    try {
+        auto stream = read_sealed(data_ / "analysis", analysis_signature, max_index_bytes);
+        for (std::string line; std::getline(stream, line);) {
+            std::istringstream record(line);
+            record.imbue(std::locale::classic());
+            std::string id;
+            unsigned version{};
+            Analyzed sound;
+            double peak{};
+            if (!(record >> id >> version >> peak >> std::quoted(sound.problem)) || !valid_content_digest(id)) return;
+            if (version != sound_tags_version) continue;
+            if (peak > silent) sound.peak_dbfs = peak;
+            sound.tags = library::decode(record);
+            analyzed.emplace(std::move(id), std::move(sound));
+        }
+    } catch (const Error&) { return; } // The sounds are analyzed again.
+    const std::scoped_lock guard(lock_);
+    analyzed_.merge(analyzed);
+}
+
+void SampleLibrary::write_analysis() const {
+    const std::scoped_lock writing(index_lock_);
+    if (data_.empty()) return;
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << analysis_signature << '\n' << std::fixed << std::setprecision(2);
+    {
+        const std::scoped_lock guard(lock_);
+        std::set<std::string_view> listed;
+        for (const auto& [path, file] : files_) listed.insert(file.id);
+        for (const auto& [id, sound] : analyzed_)
+            if (listed.contains(id))
+                out << id << ' ' << sound_tags_version << ' ' << sound.peak_dbfs.value_or(silent) << ' ' << std::quoted(sound.problem) << library::encode(sound.tags) << '\n';
+    }
+    try { write_sealed(data_ / "analysis", std::move(out).str()); }
+    catch (const Error&) {} // Only a cache, as the index.
+    catch (const fs::filesystem_error&) {}
+}
+
+SampleLibrary::Corrections SampleLibrary::read_corrections() const {
+    Corrections result;
+    std::error_code ignored;
+    if (data_.empty() || !fs::exists(data_ / "tags", ignored)) return result;
+    auto stream = read_sealed(data_ / "tags", correction_signature, max_correction_bytes);
+    for (std::string line; std::getline(stream, line);) {
+        std::istringstream record(line);
+        std::string id, field, value;
+        SoundTags checked;
+        if (!(record >> id >> field >> std::quoted(value)) || !valid_content_digest(id)) throw Error(ErrorCode::format, "The file is damaged");
+        library::correct(checked, field, value);
+        result[id][field] = value;
+    }
+    return result;
+}
+
+void SampleLibrary::refresh_corrections() const {
+    try {
+        auto corrections = read_corrections();
+        const std::scoped_lock guard(lock_);
+        corrections_ = std::move(corrections);
+    } catch (const Error&) {} // The next correction reports it, and the file stays for the musician to recover.
+}
+
+LibrarySound SampleLibrary::set_tag(std::string_view id, std::string_view field, std::string_view value) {
+    static_cast<void>(find(id));
+    SoundTags checked;
+    library::correct(checked, field, value.empty() ? "none" : value);
+    if (data_.empty()) throw Error(ErrorCode::io, "The folder of the user's application data is unknown");
+    {
+        const std::scoped_lock editing(edit_lock_);
+        auto corrections = [&] {
+            try { return read_corrections(); } // Another KJ process can have changed it.
+            catch (const Error& error) { throw Error(error.code, std::string("Cannot read the tags that you corrected: ") + error.what()); }
+        }();
+        auto& fields = corrections[std::string(id)];
+        if (value.empty()) fields.erase(std::string(field));
+        else fields[std::string(field)] = value;
+        if (fields.empty()) corrections.erase(corrections.find(id));
+        std::ostringstream out;
+        out << correction_signature << '\n';
+        for (const auto& [sound, values] : corrections)
+            for (const auto& [name, chosen] : values) out << sound << ' ' << name << ' ' << std::quoted(chosen) << '\n';
+        {
+            const std::scoped_lock writing(index_lock_);
+            write_sealed(data_ / "tags", std::move(out).str());
+        }
+        const std::scoped_lock guard(lock_);
+        corrections_ = std::move(corrections);
+    }
+    return find(id);
+}
+
+LibrarySound SampleLibrary::forget_analysis(std::string_view id) {
+    static_cast<void>(find(id));
+    {
+        const std::scoped_lock guard(lock_);
+        if (const auto known = analyzed_.find(id); known != analyzed_.end()) analyzed_.erase(known);
+        if (std::ranges::find(first_, id) == first_.end()) first_.emplace_back(id);
+    }
+    return find(id);
+}
+
+std::optional<std::string> SampleLibrary::next_to_analyze(std::vector<std::string>& queue) {
+    const std::scoped_lock guard(lock_);
+    while (!first_.empty() || !queue.empty()) {
+        auto& from = first_.empty() ? queue : first_;
+        auto id = std::move(from.back());
+        from.pop_back();
+        progress_.waiting = queue.size() + first_.size();
+        if (!analyzed_.contains(id)) return id;
+    }
+    return std::nullopt;
+}
+
+// Empty when the file cannot be read now, so that a later analysis tries again.
+std::optional<SampleLibrary::Analyzed> SampleLibrary::analyze_sound(const std::string& id, const std::stop_token& token) const {
+    Analyzed result;
+    try {
+        std::string name;
+        {
+            const std::scoped_lock guard(lock_);
+            const auto file = std::ranges::find_if(files_, [&](const auto& item) { return item.second.id == id; });
+            if (file == files_.end()) return std::nullopt;
+            name = text_of(path_of(file->second.relative).replace_extension());
+            // Known without reading a long recording.
+            if (const auto& facts = file->second.facts; facts && facts->frames > std::uint64_t{sample_analysis_max_seconds} * facts->rate)
+                throw Error(ErrorCode::limit, "Longer than 10 minutes, so it has no tags");
+        }
+        const auto content = load(id).content;
+        const auto& metadata = content->metadata();
+        double peak = 0;
+        for (const auto value : content->samples()) peak = std::max(peak, std::abs(static_cast<double>(value)));
+        if (peak > 0) result.peak_dbfs = std::max(silent + 1, 20 * std::log10(peak));
+        result.tags = tag_sound({content->samples(), metadata.rate, metadata.channels, {0, metadata.frames}}, name, sample_tempo_hints(name, content->container()), token);
+    } catch (const Error& error) {
+        if (token.stop_requested() || error.code == ErrorCode::missing || error.code == ErrorCode::io) return std::nullopt;
+        result = {error.what()};
+    }
+    return result;
+}
+
+// `background` gives way to a scan that somebody asked for meanwhile.
+void SampleLibrary::run_analysis(const std::stop_token& token, bool background) {
+    std::vector<std::string> queue;
+    {
+        const std::scoped_lock guard(lock_);
+        std::set<std::string_view> seen;
+        for (const auto& [path, file] : files_)
+            if (!file.id.empty() && !analyzed_.contains(file.id) && (file.format == "WAV" || formats_.convert) && seen.insert(file.id).second) queue.push_back(file.id);
+        std::ranges::reverse(queue); // Taken from the end, so folder after folder.
+        progress_.analyzing = true;
+        progress_.waiting = queue.size();
+    }
+    std::size_t since_saved{};
+    while (!token.stop_requested()) {
+        const auto id = next_to_analyze(queue);
+        if (!id) break;
+        auto result = analyze_sound(*id, token);
+        {
+            const std::scoped_lock guard(lock_);
+            if (result) analyzed_.insert_or_assign(*id, std::move(*result));
+            if (background && again_) {
+                since_saved += result ? 1 : 0;
+                break;
+            }
+        }
+        if (!result || ++since_saved < analysis_saved_every) continue;
+        since_saved = 0;
+        write_analysis();
+    }
+    if (since_saved) write_analysis();
+    const std::scoped_lock guard(lock_);
+    progress_.analyzing = false;
+}
+
+void SampleLibrary::analyze(std::stop_token token) {
+    std::call_once(index_read_, [this] { read_index(); });
+    const std::scoped_lock analyzing(analysis_lock_);
+    run_analysis(token, false);
+}
+
 void SampleLibrary::scan(std::stop_token token) {
     const std::scoped_lock scanning(scan_lock_);
     run_scan(std::move(token));
@@ -274,13 +465,26 @@ void SampleLibrary::scan(std::stop_token token) {
 void SampleLibrary::start_scan() {
     const std::scoped_lock guard(lock_);
     again_ = true;
-    if (progress_.running) return;
+    if (working_) {
+        progress_.running = true;
+        return;
+    }
+    working_ = true;
     progress_ = {true, 0};
     worker_ = std::jthread([this](std::stop_token token) {
-        try { scan(std::move(token)); }
-        catch (const std::exception&) { // Out of memory, or a folder that vanished while it was read.
+        for (;;) {
+            try {
+                scan(token);
+                const std::scoped_lock analyzing(analysis_lock_);
+                run_analysis(token, true);
+            } catch (const std::exception&) { // Out of memory, or a folder that vanished while it was read.
+                const std::scoped_lock ending(lock_);
+                again_ = false;
+            }
             const std::scoped_lock ending(lock_);
-            progress_.running = false;
+            if (again_ && !token.stop_requested()) continue;
+            working_ = progress_.running = progress_.analyzing = false;
+            return;
         }
     });
 }
@@ -307,12 +511,14 @@ void SampleLibrary::run_scan(std::stop_token token) {
     std::call_once(index_read_, [this] { read_index(); });
     for (;;) {
         use_folders(read_folder_list());
+        refresh_corrections();
         std::vector<fs::path> paths;
         std::uint64_t number{};
         {
             const std::scoped_lock guard(lock_);
             again_ = false;
-            progress_ = {true, 0};
+            progress_.running = true;
+            progress_.read = 0;
             number = ++scan_number_;
             for (const auto& root : roots_) paths.push_back(root.path);
         }
@@ -446,19 +652,17 @@ void SampleLibrary::scan_root(const fs::path& root, std::uint64_t number, const 
     settle(name, problem.empty() ? State::found : State::incomplete, problem, number, complete);
 }
 
-std::vector<LibrarySound> SampleLibrary::list(const LibraryFilter& filter) const {
+std::vector<LibrarySound> SampleLibrary::list(const LibraryFilter& filter, std::size_t* unknown) const {
     const std::scoped_lock guard(lock_);
-    return list_locked(filter, {});
+    return list_locked(filter, {}, unknown);
 }
 
-std::vector<LibrarySound> SampleLibrary::list_locked(const LibraryFilter& filter, std::string_view id) const {
+std::vector<LibrarySound> SampleLibrary::list_locked(const LibraryFilter& filter, std::string_view id, std::size_t* unknown) const {
     std::map<std::string, LibraryFolder> folders;
     for (auto& folder : folders_locked()) folders.emplace(text_of(folder.path), folder);
     if (!filter.source.empty() && std::ranges::none_of(folders, [&](const auto& item) { return item.second.name == filter.source; }))
         throw Error(ErrorCode::missing, "The library has no folder with this name");
-    std::vector<std::string> words;
-    std::istringstream text(lower(filter.text));
-    for (std::string word; text >> word;) words.push_back(word);
+    const auto search = library::read_search(filter.text);
 
     struct Found { std::size_t copies{}; bool own{}; const File* shown{}; bool available{}; };
     std::map<std::string_view, Found> found;
@@ -469,9 +673,9 @@ std::vector<LibrarySound> SampleLibrary::list_locked(const LibraryFilter& filter
         ++entry.copies;
         entry.own |= folder.own;
         if (!filter.source.empty() && folder.name != filter.source) continue;
-        if (!words.empty()) {
+        if (!search.words.empty()) {
             const auto name = lower(file.relative);
-            if (!std::ranges::all_of(words, [&](const auto& word) { return name.find(word) != std::string::npos; })) continue;
+            if (!std::ranges::all_of(search.words, [&](const auto& word) { return name.find(word) != std::string::npos; })) continue;
         }
         const bool available = folder.state != State::missing;
         if (entry.shown && (entry.available || !available)) continue;
@@ -482,8 +686,19 @@ std::vector<LibrarySound> SampleLibrary::list_locked(const LibraryFilter& filter
     for (const auto& [digest, entry] : found) {
         if (!entry.shown) continue;
         const auto& file = *entry.shown;
-        result.push_back({file.id, sound_name(file.relative), folders.at(file.root).name, text_of(path_of(file.relative).parent_path()), file.format,
-                          file.bytes, file.facts, entry.copies, entry.available, entry.own});
+        LibrarySound sound{file.id, sound_name(file.relative), folders.at(file.root).name, text_of(path_of(file.relative).parent_path()), file.format,
+                           file.bytes, file.facts, entry.copies, entry.available, entry.own};
+        if (const auto known = analyzed_.find(digest); known != analyzed_.end()) {
+            const auto& [problem, peak, tags] = known->second;
+            sound.tags = tags;
+            sound.analysis = {problem.empty() ? SoundAnalysis::State::done : SoundAnalysis::State::failed, problem, peak};
+        }
+        if (const auto known = corrections_.find(digest); known != corrections_.end())
+            for (const auto& [field, value] : known->second) library::correct(sound.tags, field, value);
+        library::agree(sound.tags, sound.facts);
+        const auto match = library::match(sound, search);
+        if (match == library::Match::yes) result.push_back(std::move(sound));
+        else if (match == library::Match::unknown && unknown) ++*unknown;
     }
     std::ranges::sort(result, {}, [](const LibrarySound& sound) { return std::tuple(lower(sound.name), sound.id); });
     return result;
@@ -595,6 +810,16 @@ void write_library_sound(std::ostream& out, const LibrarySound& sound) {
         out << ",\"milliseconds\":" << facts->frames * 1000 / facts->rate << ",\"frames\":" << facts->frames << ",\"sampleRateHz\":" << facts->rate
             << ",\"channels\":" << facts->channels;
     else out << ",\"milliseconds\":null,\"frames\":null,\"sampleRateHz\":null,\"channels\":null";
+    constexpr std::array states{"waiting", "done", "failed"};
+    const auto& analysis = sound.analysis;
+    out << ",\"peakDbfs\":";
+    if (analysis.peak_dbfs) out << std::round(*analysis.peak_dbfs * 100) / 100;
+    else out << "null";
+    out << ",\"tags\":";
+    library::write_tags(out, sound.tags);
+    out << ",\"analysis\":{\"state\":\"" << states[static_cast<std::size_t>(analysis.state)] << "\",\"version\":" << sound_tags_version
+        << ",\"problem\":" << (analysis.problem.empty() ? "null" : json_quote(analysis.problem)) << '}';
+    if (sound.transpose) out << ",\"transpose\":" << *sound.transpose;
     out << ",\"copies\":" << sound.copies << ",\"available\":" << (sound.available ? "true" : "false")
         << ",\"inOwnFolder\":" << (sound.own ? "true" : "false") << '}';
 }
@@ -614,7 +839,8 @@ void write_library_folders(std::ostream& out, const SampleLibrary& library, bool
 }
 
 void write_library_page(std::ostream& out, const SampleLibrary& library, const LibraryFilter& filter, std::uint64_t offset, std::size_t limit) {
-    const auto sounds = library.list(filter);
+    std::size_t unknown{};
+    const auto sounds = library.list(filter, &unknown);
     const auto first = static_cast<std::size_t>(std::min<std::uint64_t>(offset, sounds.size()));
     const auto last = first + std::min(limit, sounds.size() - first);
     out << "{\"items\":[";
@@ -623,9 +849,10 @@ void write_library_page(std::ostream& out, const SampleLibrary& library, const L
         write_library_sound(out, sounds[i]);
     }
     const auto progress = library.progress();
-    out << "],\"total\":" << sounds.size() << ",\"offset\":" << offset << ",\"nextOffset\":" << (last < sounds.size() ? std::to_string(last) : "null") << ",\"folders\":";
+    out << "],\"total\":" << sounds.size() << ",\"offset\":" << offset << ",\"nextOffset\":" << (last < sounds.size() ? std::to_string(last) : "null") << ",\"unknown\":" << unknown << ",\"folders\":";
     write_library_folders(out, library, false);
-    out << ",\"scan\":{\"running\":" << (progress.running ? "true" : "false") << ",\"filesRead\":" << progress.read << "}}";
+    out << ",\"scan\":{\"running\":" << (progress.running ? "true" : "false") << ",\"filesRead\":" << progress.read << "},\"analysis\":{\"running\":" << (progress.analyzing ? "true" : "false")
+        << ",\"remaining\":" << progress.waiting << "}}";
 }
 
 fs::path default_sample_folder() { return user_folder("KJ_SAMPLES", "Samples", false); }

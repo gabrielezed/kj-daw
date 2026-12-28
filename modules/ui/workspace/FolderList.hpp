@@ -22,6 +22,7 @@ struct SearchedFolder {
 struct FolderHost {
     std::function<std::vector<SearchedFolder>()> list;
     std::function<juce::String()> progress; // Empty while no search runs.
+    std::function<juce::String()> background; // Work that a new search does not have to wait for.
     std::function<void(const juce::File&)> add;
     std::function<void(const juce::String& path, const juce::File& to)> change;
     std::function<void(const juce::String& path)> remove;
@@ -86,6 +87,7 @@ public:
         else if (running.isNotEmpty()) display.show(running, theme.colors.accent);
         else if (troubled) display.show(troubled == 1 ? juce::String("1 folder needs attention") :
                                         juce::String(static_cast<int>(troubled)) + " folders need attention", theme.colors.focus);
+        else if (const auto work = host.background ? host.background() : juce::String(); work.isNotEmpty()) display.show(work, theme.colors.accent);
         else display.show(message.isNotEmpty() ? message : juce::String("All folders are searched when KJ starts"), theme.colors.meter);
     }
 
