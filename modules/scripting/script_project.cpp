@@ -127,7 +127,7 @@ private:
                        {"createdAssets", ids(created.assets)}};
         if (!created.missing_sounds.empty()) {
             List names;
-            for (auto& name : created.missing_sounds) names.push_back({std::move(name)});
+            for (auto& sound : created.missing_sounds) names.push_back({std::move(sound)});
             receipt.emplace_back("missingSounds", Value{std::move(names)});
         }
         return {main ? Value{main} : Value{}, {std::move(receipt)}};
