@@ -467,7 +467,7 @@ struct LiveSession::Request {
     ListeningTableRequest table;
     std::vector<TrackId> stem_tracks;
     AudioAssetId asset;
-    std::optional<SamplePage> phrases;
+    std::optional<SamplePage> phrases, cuts;
     FitRequest fit;
     ChannelRenderRequest bounce;
     RenderPlacement placement;
@@ -738,6 +738,14 @@ struct LiveSession::Request {
             item.slices = word == "slices";
             if (!word.empty() && !item.slices) throw Error(ErrorCode::format, "Expected slices");
         }
+        if (method == notes_outside_key) {
+            base = header.integer<Revision>();
+            parent = header.integer<std::uint64_t>();
+            name_arg = header.name();
+            action = header.word();
+            offset = header.integer<std::size_t>();
+            count = header.integer<std::size_t>();
+        }
         if (method == presets_list) {
             base = header.integer<Revision>();
             offset = header.integer<std::size_t>();
@@ -895,10 +903,23 @@ struct LiveSession::Request {
             if (range == "frames")
                 analysis_config.range = FrameRange{header.integer<std::uint64_t>(), header.integer<std::uint64_t>()};
             else if (range != "full") throw Error(ErrorCode::invalid, "Invalid analysis range type");
-            if (header.more()) {
-                if (header.word() != "summary") throw Error(ErrorCode::format, "Expected summary, then a phrase offset");
-                phrases = SamplePage{header.more() ? header.integer<std::size_t>() : 0, sample_phrase_page};
+            auto option_word = header.more() ? header.word() : std::string{};
+            if (option_word == "summary") {
+                std::size_t phrase_offset = 0;
+                option_word = header.more() ? header.word() : std::string{};
+                if (!option_word.empty() && option_word != "cuts") {
+                    Record offset_record(option_word);
+                    phrase_offset = offset_record.integer<std::size_t>();
+                    offset_record.end();
+                    option_word = header.more() ? header.word() : std::string{};
+                }
+                phrases = SamplePage{phrase_offset, sample_phrase_page};
             }
+            if (option_word == "cuts") {
+                cuts = SamplePage{header.more() ? header.integer<std::size_t>() : 0, sample_cut_page};
+                option_word.clear();
+            }
+            if (!option_word.empty()) throw Error(ErrorCode::format, "Expected summary [phraseOffset] or cuts [cutOffset]");
         } else if (method == analysis_fit) {
             base = header.integer<Revision>();
             fit.region = {header.integer<std::uint64_t>()};
@@ -1638,12 +1659,13 @@ juce::String LiveSession::status() const {
         (std::ranges::any_of(grants, &Grant::allow_all) ? ", Allow All is on" : "");
 }
 
-juce::StringArray LiveSession::connections() const {
-    juce::StringArray clients;
+std::vector<LiveSession::Connection> LiveSession::connections() const {
+    std::vector<Connection> clients;
     for (const auto& grant : grants) {
         auto client = grant.client;
         client.scopes = grant.scopes;
-        clients.add(juce::String(client.label) + (grant.allow_all ? " - Allow All" : "") + " (" + client.scope_description().replace("\n", ", ") + ")");
+        clients.push_back({juce::String(client.label) + (grant.allow_all ? " - Allow All" : ""),
+                           client.scope_description().replace("\n", ", ")});
     }
     return clients;
 }
@@ -2251,6 +2273,18 @@ juce::var LiveSession::dispatch(Request& r) {
         result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
         return reply(result);
     }
+    if (r.method == notes_outside_key) {
+        std::ostringstream data;
+        write_notes_outside_key(data, project, state.devices, TrackId{r.parent}, r.name_arg, r.action, r.offset, r.count,
+                                [&](bool reads_audio) {
+                                    if (reads_audio && !(grant.scopes & scope_for("audio.analyze")))
+                                        throw missing_scope("audio.analyze", grant.scopes,
+                                                            "This query reads bound audio and requires audio.analyze");
+                                });
+        auto result = juce::JSON::parse(juce::String::fromUTF8(data.str().c_str()));
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
+    }
     if (r.method == presets_list || (r.method >= preset_save && r.method <= preset_remove)) {
         std::ostringstream data;
         if (r.method == presets_list) {
@@ -2820,7 +2854,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
             } else if (r.method == analysis_asset) {
                 if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
                 admitted = audio.submit_sample(owner, platform::LocalPipe::random_id(), *state.view.project,
-                                              {session_id, r.base, r.asset}, r.analysis_config.range, r.phrases);
+                                              {session_id, r.base, r.asset}, r.analysis_config.range, r.phrases, r.cuts);
             } else if (r.method == analysis_fit) {
                 if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
                 admitted = audio.submit_fit(owner, platform::LocalPipe::random_id(), state.view.project, {session_id, r.base, {}},

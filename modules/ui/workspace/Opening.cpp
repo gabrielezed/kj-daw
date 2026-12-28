@@ -99,6 +99,37 @@ void Workspace::open(const juce::File& file, Startup view) {
     });
 }
 
+void Workspace::open_at_start(Startup view) {
+    const auto path = opens_last() && !recent.projects().isEmpty() ? recent.projects()[0] : juce::String();
+    if (path.isEmpty()) { view.ready(); return; }
+    const juce::File file(path);
+    if (!file.existsAsFile()) {
+        view.ready();
+        open_recent(0); // Says that the file is gone and offers to forget it.
+        return;
+    }
+    // The mark stays when KJ ends while it opens the project, so that a broken one cannot stop every start.
+    const auto begin = [this, file, path](Startup steps) {
+        preferences->setValue("openingAtStart", path);
+        preferences->saveIfNeeded();
+        steps.ready = [this, ready = std::move(steps.ready)] {
+            preferences->removeValue("openingAtStart");
+            preferences->saveIfNeeded();
+            if (ready) ready();
+        };
+        open(file, std::move(steps));
+    };
+    if (preferences->getValue("openingAtStart") != path) { begin(std::move(view)); return; }
+    preferences->removeValue("openingAtStart");
+    view.ready();
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
+        .withTitle("Open " + file.getFileName() + " again?")
+        .withMessage("KJ closed while it was opening this project at the last start, so it started with a new one.")
+        .withButton("Open").withButton("New Project").withAssociatedComponent(this),
+        [guard, begin](int button) { if (guard && button == 1) guard->request_close([begin] { begin({}); }); });
+}
+
 void Workspace::opened(Document document) {
     reading_document = false;
     if (close_after_export) return;

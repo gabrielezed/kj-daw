@@ -328,10 +328,10 @@ public:
                                 [this] { window->workspace().plugins_changed(); });
 #endif
         // An unknown or retired option, such as --demo in an old shortcut, opens an empty project.
+        kj::ui::Workspace::Startup steps{[this](const kj::ui::LoadStep& step) { if (splash) splash->set(step); }, [this] { finish_start(); }};
         if (args.size() == 1 && !args[0].startsWith("--"))
-            window->workspace().open(juce::File::getCurrentWorkingDirectory().getChildFile(args[0]),
-                {[this](const kj::ui::LoadStep& step) { if (splash) splash->set(step); }, [this] { finish_start(); }});
-        else finish_start();
+            window->workspace().open(juce::File::getCurrentWorkingDirectory().getChildFile(args[0]), std::move(steps));
+        else window->workspace().open_at_start(std::move(steps));
     }
     // ADR-115: the sound library reads its folders on its own thread, beside the plug-in scan.
     void start_samples() {
@@ -372,12 +372,14 @@ public:
             const juce::File folder(juce::String(library.own_folder().wstring().c_str()));
             if (folder.createDirectory().wasOk()) folder.startAsProcess();
         };
+        host.library = &library;
         window->workspace().set_sample_host(std::move(host));
         library.start_scan();
     }
     void finish_start() {
         window->present();
         splash.reset();
+        window->workspace().start_live(); // After the first project is open, because another one ends the connections.
     }
 
     void shutdown() override {
