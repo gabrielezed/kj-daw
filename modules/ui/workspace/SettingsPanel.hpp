@@ -199,10 +199,13 @@ private:
     SettingsSwitch typing, previews;
 };
 
-// PERSIST-002: how often KJ keeps a recovery copy of unsaved work. ADR-094: where new projects of an agent go.
-class SavingSettings final : public SettingsSection {
+// What KJ opens when it starts. PERSIST-002: how often KJ keeps a recovery copy of unsaved work. ADR-094: where new
+// projects of an agent go.
+class ProjectSettings final : public SettingsSection {
 public:
     struct Link {
+        std::function<bool()> last; // KJ starts with the project used last.
+        std::function<void(bool)> set_last;
         std::function<int()> minutes; // Zero is off.
         std::function<void(int)> set_minutes;
         std::function<juce::String()> folder;
@@ -210,18 +213,22 @@ public:
         std::function<void()> restore;
     };
 
-    SavingSettings(Theme& appearance, Link owner) : SettingsSection(appearance, "Saving"), link(std::move(owner)) {
+    ProjectSettings(Theme& appearance, Link owner) : SettingsSection(appearance, "Projects"), link(std::move(owner)) {
+        fill(starts, {{"NEW PROJECT", "KJ starts with an empty project"}, {"LAST PROJECT", "KJ starts with the project you used last"}},
+             [this](int index) { link.set_last(index == 1); });
         fill(intervals, {{"OFF", "Keeps no recovery copies"}, {"1 MIN", "One minute after a change"}, {"2 MIN", "Two minutes after a change"},
                          {"5 MIN", "Five minutes after a change"}, {"10 MIN", "Ten minutes after a change"}},
              [this](int index) { link.set_minutes(choices[static_cast<std::size_t>(index)]); });
-        entries = {{"Autosave", "recovery crash copy interval minutes backup unsaved", controls(intervals)},
+        entries = {{"At startup", "start launch open last recent new empty project", controls(starts)},
+                   {"Autosave", "saving recovery crash copy interval minutes backup unsaved", controls(intervals)},
                    {"Projects folder", "new project agent save export location directory documents", {&choose}}};
         choose.onClick = [this] { link.choose_folder(); };
         back.addAndMakeVisible(choose);
-        preferred_height = 134 + gap + 116;
+        preferred_height = 98 + gap + 134 + gap + 116;
         sync();
     }
     void sync() override {
+        light(starts, link.last() ? 1 : 0);
         light(intervals, static_cast<int>(std::ranges::find(choices, link.minutes()) - choices.begin()));
         if (const auto now = link.folder(); now != folder) {
             folder = now;
@@ -233,7 +240,11 @@ public:
         back.setBounds(getLocalBounds());
         back.panels.clear();
         auto area = getLocalBounds();
-        auto inner = panel(area.removeFromTop(134), "Autosave");
+        auto inner = panel(area.removeFromTop(98), "At Startup");
+        row(inner.removeFromTop(29), starts, 140);
+        start_note = inner.withTrimmedTop(4);
+        area.removeFromTop(gap);
+        inner = panel(area.removeFromTop(134), "Autosave");
         row(inner.removeFromTop(29), intervals, 84);
         note = inner.withTrimmedTop(6);
         area.removeFromTop(gap);
@@ -244,6 +255,7 @@ public:
         folder_note = inner.withTrimmedTop(6);
     }
     void paintOverChildren(juce::Graphics& g) override {
+        text(g, "A project that you open from its file always comes first.", start_note, theme.colors.muted, 12);
         auto lines = note;
         for (const auto* line : {"Keeps a recovery copy of unsaved work, so a crash costs a few minutes at most.",
                                  "Your project file changes only when you save. KJ offers the copy at the next start.",
@@ -259,10 +271,107 @@ public:
 private:
     static constexpr std::array choices{0, 1, 2, 5, 10};
     Link link;
-    Bank intervals;
+    Bank starts, intervals;
     juce::TextButton choose{"Choose Folder..."};
     juce::String folder;
-    juce::Rectangle<int> note, folder_text, folder_note;
+    juce::Rectangle<int> start_note, note, folder_text, folder_note;
+};
+
+// Access of local agents to KJ, and the alerts for their requests. Only the musician reaches these controls: no
+// operation or live method changes them.
+class AgentSettings final : public SettingsSection {
+public:
+    struct Client {
+        juce::String name, permissions;
+        bool operator==(const Client&) const = default;
+    };
+    struct Link {
+        std::function<bool()> access, at_start, alerts;
+        std::function<juce::String()> delivery; // What the system did with the last alert.
+        std::function<std::vector<Client>()> clients;
+        std::function<void(bool)> set_access, set_at_start, set_alerts;
+        std::function<void()> revoke;
+        std::function<void()> restore;
+    };
+
+    AgentSettings(Theme& appearance, Link owner)
+        : SettingsSection(appearance, "Agents"), link(std::move(owner)),
+          access(appearance, "Local access", "Agents on this computer can ask to connect to the open project"),
+          at_start(appearance, "Local access when KJ starts", "Turns local access on at each start. You still answer every connection request"),
+          alerts(appearance, "System notifications", "Windows tells you about a request while KJ is behind other windows") {
+        access.lamp.onClick = [this] { link.set_access(access.lamp.getToggleState()); sync(); };
+        at_start.lamp.onClick = [this] { link.set_at_start(at_start.lamp.getToggleState()); sync(); };
+        alerts.lamp.onClick = [this] { link.set_alerts(alerts.lamp.getToggleState()); sync(); };
+        revoke.onClick = [this] { link.revoke(); sync(); };
+        revoke.setTooltip("Disconnects every client. Each one must ask you again");
+        for (auto* child : std::initializer_list<juce::Component*>{&access, &at_start, &alerts, &revoke}) back.addAndMakeVisible(child);
+        entries = {{access.getName(), "agent mcp session enable disable connection", {&access.lamp}},
+                   {at_start.getName(), "agent mcp session startup launch enable automatic", {&at_start.lamp}},
+                   {"Connected clients", "agent mcp authorized revoke disconnect permissions", {&revoke}},
+                   {alerts.getName(), "windows alert toast request message", {&alerts.lamp}}};
+        sync();
+        arrange();
+    }
+    void sync() override {
+        access.lamp.setToggleState(link.access(), juce::dontSendNotification);
+        at_start.lamp.setToggleState(link.at_start(), juce::dontSendNotification);
+        alerts.lamp.setToggleState(link.alerts(), juce::dontSendNotification);
+        if (auto now = link.clients(); now != clients) {
+            clients = std::move(now);
+            arrange();
+        }
+        if (auto now = link.delivery(); now != delivery) {
+            delivery = std::move(now);
+            repaint();
+        }
+    }
+    void restore() override { link.restore(); }
+    void resized() override {
+        back.setBounds(getLocalBounds());
+        back.panels.clear();
+        auto area = getLocalBounds();
+        auto inner = panel(area.removeFromTop(134), "Local Access");
+        access.setBounds(inner.removeFromTop(38));
+        inner.removeFromTop(8);
+        at_start.setBounds(inner.removeFromTop(38));
+        area.removeFromTop(gap);
+        inner = panel(area.removeFromTop(clients_height()), "Connected Clients");
+        revoke.setBounds(inner.removeFromBottom(29).removeFromLeft(130));
+        list = inner;
+        area.removeFromTop(gap);
+        inner = panel(area.removeFromTop(112), "Notifications");
+        alerts.setBounds(inner.removeFromTop(38));
+        delivery_text = inner.withTrimmedTop(6).withTrimmedLeft(42).removeFromTop(18);
+    }
+    void paintOverChildren(juce::Graphics& g) override {
+        auto lines = list;
+        if (clients.empty()) text(g, "No client is connected.", lines.removeFromTop(18), theme.colors.muted, 12);
+        for (const auto& client : clients) {
+            auto line = lines.removeFromTop(client_height);
+            text(g, client.name, line.removeFromTop(18), theme.colors.ink, 13, true);
+            text(g, client.permissions, line.removeFromTop(16), theme.colors.muted, 12);
+        }
+        text(g, delivery, delivery_text, theme.colors.muted, 12);
+    }
+
+private:
+    static constexpr int client_height = 40;
+    int clients_height() const {
+        return ControlPanels::header + 22 + (clients.empty() ? 24 : static_cast<int>(clients.size()) * client_height) + 29;
+    }
+    void arrange() {
+        revoke.setEnabled(!clients.empty());
+        preferred_height = 134 + gap + clients_height() + gap + 112;
+        resized();
+        repaint();
+    }
+
+    Link link;
+    SettingsSwitch access, at_start, alerts;
+    juce::TextButton revoke{"Revoke All"};
+    std::vector<Client> clients;
+    juce::String delivery;
+    juce::Rectangle<int> list, delivery_text;
 };
 
 // The sections on the left, the open one on the right, and a search that lists single settings by name.

@@ -78,7 +78,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless query PROJECT KIND [NAME=VALUE...]`
 - `kj-headless list-assets PROJECT [AFTER_ID LIMIT]`
 - `kj-headless item-levels PROJECT`
-- `kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]]`
+- `kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]] [--cuts [OFFSET LIMIT]]`
 - `kj-headless fit PROJECT REGION_ID [--base TRACK[,TRACK...]] [--bpm BPM]`
 - `kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS`
 - `kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS`

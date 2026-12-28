@@ -40,6 +40,8 @@ private:
     juce::File copies{folder.getChildFile("Autosave")}, work{folder.getChildFile("Work.kj")};
     juce::String before;
     AutosaveInfo never_saved;
+    std::unique_ptr<juce::PropertiesFile> preferences;
+    std::unique_ptr<Workspace> next; // KJ after a restart.
 
     Startup observer() {
         ready = false;
@@ -172,8 +174,57 @@ private:
                     host.message.contains("Save As"), "Work that was never saved did not open as a new project");
             host.autosaver->close(); // As when the musician closes KJ without saving.
             require(copies.getNumberOfChildFiles(juce::File::findDirectories) == 0, "Closing kept work that was given up");
+            const auto settings = folder.getChildFile("start.settings");
+            settings.deleteFile();
+            preferences = std::make_unique<juce::PropertiesFile>(settings, juce::PropertiesFile::Options{});
+            restart();
+            next->recent.add(work);
+            require(starts() && !next->state.opening && next->state.path.empty(), "KJ opened a project that nobody asked for");
+            next->set_opens_last(true);
+            restart();
+            require(!starts() && next->state.opening && preferences->getValue("openingAtStart") == work.getFullPathName(),
+                    "The last project did not open at the start");
+            phase = 9;
+        } else if (phase == 9) {
+            if (!ready) return;
+            require(next->state.refers_to(file_path(work)) && !next->state.dirty() && !preferences->containsKey("openingAtStart"),
+                    "The last project was not ready after the start");
+            // As after a KJ that ended while it was opening the project.
+            restart();
+            preferences->setValue("openingAtStart", work.getFullPathName());
+            require(starts() && !next->state.opening, "A project that stopped the last start opened again");
+            phase = 10;
+        } else if (phase == 10) {
+            if (!dialog) return;
+            require(dialog->getName().contains("Work.kj") && !preferences->containsKey("openingAtStart"), "KJ did not ask about the project");
+            juce::ModalComponentManager::getInstance()->cancelAllModalComponents();
+            phase = 11;
+        } else if (phase == 11) {
+            if (dialog) return;
+            restart();
+            next->recent.add(folder.getChildFile("gone.kj"));
+            require(starts() && !next->state.opening && next->state.path.empty(), "A missing project stopped the start");
+            phase = 12;
+        } else if (phase == 12) {
+            if (!dialog) return;
+            require(dialog->getName() == "Project not found", "The missing project was not named");
+            juce::ModalComponentManager::getInstance()->cancelAllModalComponents();
+            phase = 13;
+        } else if (phase == 13) {
+            if (dialog) return;
+            next.reset();
             finish(true);
         }
+    }
+    void restart() {
+        next.reset();
+        next = std::make_unique<Workspace>(host.state.devices, preferences.get(), true);
+    }
+    // Starts KJ without a file. Returns whether the window could be used at once.
+    bool starts() {
+        ready = false;
+        next->open_at_start({[](const LoadStep&) {}, [this] { ready = true; }});
+        return ready;
     }
     // What two KJ processes leave when they end without closing their projects.
     void leave_unsaved_work() {

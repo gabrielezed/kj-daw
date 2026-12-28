@@ -107,7 +107,8 @@ public:
     // Answers it and stops asking about later requests of that client. A connection also receives every permission.
     void allow_all(const std::string& request);
     juce::String status() const;
-    juce::StringArray connections() const;
+    struct Connection { juce::String client, permissions; };
+    std::vector<Connection> connections() const;
     bool enabled() const { return bool(pipe); }
     // The script that a client runs now, for the footer. The musician can stop any of them.
     std::optional<script::Run> running_script() const { return scripts.active(); }

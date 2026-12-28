@@ -332,6 +332,7 @@ std::optional<std::pair<SamplePulse, SampleTempo>> moving(const Signal& signal, 
     std::ranges::reverse(beats);
     if (beats.size() > sample_analysis_max_beats) beats.resize(sample_analysis_max_beats);
     result.second.first_beat = result.second.first_bar = beats.front();
+    result.second.score = result.second.confidence;
     return result;
 }
 
@@ -537,7 +538,10 @@ void sample::tempo(SampleAnalysis& heard, const Signal& signal, const std::vecto
     }
     std::ranges::stable_sort(found, std::ranges::greater{}, &Candidate::score);
     if (found.size() > 3) found.resize(3);
-    for (const auto& candidate : found) heard.tempos.push_back(candidate.tempo);
+    for (auto& candidate : found) {
+        candidate.tempo.score = 100 * candidate.score;
+        heard.tempos.push_back(candidate.tempo);
+    }
 }
 
 } // namespace kj

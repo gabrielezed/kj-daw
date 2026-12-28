@@ -114,7 +114,8 @@ public:
                               ListeningTableRequest request);
     // Analyzes an asset over a frame range, or the whole asset, without a prior render job.
     AudioJobInfo submit_sample(std::string owner, std::string id, const Project&, SampleSource source,
-                               std::optional<FrameRange> range, std::optional<SamplePage> phrases = {});
+                               std::optional<FrameRange> range, std::optional<SamplePage> phrases = {},
+                               std::optional<SamplePage> cuts = {});
     // Compares an audio item with what plays under it (ADR-063).
     AudioJobInfo submit_fit(std::string owner, std::string id, std::shared_ptr<const Project>, SampleSource source,
                             FitRequest request, ProcessorDomain* domain);

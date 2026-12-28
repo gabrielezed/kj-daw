@@ -322,7 +322,6 @@ SampleNotes sample::notes(const Signal& signal, const std::vector<double>& level
     }
     std::erase_if(merged, [](const Part& part) { return part.first == part.last; });
     result.total = merged.size();
-    if (merged.size() > sample_analysis_max_segments) merged.resize(sample_analysis_max_segments);
     for (const auto& part : merged) {
         auto segment = describe(frames, part);
         segment.frames = {signal.edge(part.first), signal.edge(part.last)};

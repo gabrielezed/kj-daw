@@ -170,7 +170,6 @@ SampleCuts sample::cuts(const Signal& signal, const std::vector<double>& level, 
     const auto repeated = std::ranges::unique(result.cuts, {}, &SampleCut::frame);
     result.cuts.erase(repeated.begin(), repeated.end());
     result.total = result.cuts.size();
-    if (result.cuts.size() > sample_analysis_max_cuts) result.cuts.resize(sample_analysis_max_cuts);
     return result;
 }
 

@@ -63,8 +63,19 @@ func (c *catalog) definitions() map[string]*definition {
 			d.run = d.ranged(c, m)
 			defs["kj_analyze_tracks"] = d
 		case name == "analysis.asset":
-			d := &definition{description: "Analyze an audio asset as recorded, or a frame_range of it, for musical use: the notes of one voice or instrument, scored key candidates and key sections, phrases, proposed cuts, every scale that holds the notes, and tempo candidates with a first beat (" + get(m, "permission") + "). Candidates are estimates, never a certainty: read ambiguous and compare the scores. Once assets.set-tempo confirmed the tempo, phrases and cuts carry bar and beat. summary returns the phrases with their main notes per bar instead of every note, 128 at a time from phrase_offset. Chords and full mixes list no notes (texture unclear). Poll kj_audio_job with kind analysis; the result holds sample", props: obj{}}
-			d.run = d.ranged(c, m)
+			d := &definition{description: "Analyze an audio asset as recorded, or a frame_range of it, for musical use: the notes of one voice or instrument, scored key candidates and key sections, phrases, proposed cuts, every scale that holds the notes, and tempo candidates with a first beat (" + get(m, "permission") + "). Candidates are estimates, never a certainty: read ambiguous and compare the scores. tempo.candidates are ordered best first by score; follow the order, not confidence (which measures attack regularity alone). Once assets.set-tempo confirmed the tempo, phrases and cuts carry bar and beat. summary returns the phrases with their main notes per bar instead of every note, 128 at a time from phrase_offset; cuts pages all proposed cuts 256 at a time from cut_offset (also past 1,024) until cuts.nextOffset is null. Both can be used alone or together. Chords and full mixes list no notes (texture unclear). Poll kj_audio_job with kind analysis; the result holds sample", props: obj{}}
+			submit := d.ranged(c, m)
+			d.run = func(ctx context.Context, a obj) (obj, live.Error) {
+				if a["phrase_offset"] != nil && a["summary"] != true {
+					return nil, argError("arguments", nil, name, "phrase_offset", formatReceived(a["phrase_offset"]),
+						"only with summary: true", `field "phrase_offset" requires "summary": true`)
+				}
+				if a["cut_offset"] != nil && a["cuts"] != true {
+					return nil, argError("arguments", nil, name, "cut_offset", formatReceived(a["cut_offset"]),
+						"only with cuts: true", `field "cut_offset" requires "cuts": true`)
+				}
+				return submit(ctx, a)
+			}
 			defs["kj_analyze_asset"] = d
 		case name == "analysis.fit":
 			d := &definition{description: "Ask whether an audio item sits well over what plays under it, or over chosen tracks (" + get(m, "permission") + "). Compares tempo, tuning, scale, semitone clashes and roughness for the 13 transpositions from -6 to +6 semitones and explains its answer. Advice only: nothing changes until you set the stretch, pitch and start of a proposal. milli_bpm assumes a tempo of the recording that nobody confirmed yet; 0 uses the confirmed one. Poll kj_audio_job with kind analysis; the result holds fit", props: obj{}}
@@ -130,7 +141,7 @@ func (c *catalog) definitions() map[string]*definition {
 		}
 	}
 	if len(queries) > 0 {
-		d := c.group(queries, "kind", "Query one revision. Supply parent for child pages. inserts lists every effect slot with its type, name, bypass and key source, and instruments each instrument with only the parameters that differ from their defaults; prefer both to resources and devices, which list everything. inserts takes an optional channel and a filter on the type or name. instrument_from_item, with an audio item as parent and a type whose discovery has fromAudioItem, shows what tracks.add-from-item would make. Follow nextOffset using the same base. device_values reads what a device shows for its current values, by channel and slot (0 is the instrument). device_value_for_text turns a text such as 120 Hz into the argument that devices.set-parameter and inserts.set-parameter take.")
+		d := c.group(queries, "kind", "Query one revision. Supply parent for child pages. inserts lists every effect slot with its type, name, bypass and key source, and instruments each instrument with only the parameters that differ from their defaults; prefer both to resources and devices, which list everything. inserts takes an optional channel and a filter on the type or name. instrument_from_item, with an audio item as parent and a type whose discovery has fromAudioItem, shows what tracks.add-from-item would make. notes_outside_key, with a track as parent, key (e.g. A, F#) and scale (major, minor, harmonic-minor), lists written notes whose heard pitch lies outside that key, accounting for sample pitch, root, transpose and fine tuning (and reports mapped: false when the instrument has no single fixed pitch mapping). Follow nextOffset using the same base. device_values reads what a device shows for its current values, by channel and slot (0 is the instrument). device_value_for_text turns a text such as 120 Hz into the argument that devices.set-parameter and inserts.set-parameter take.")
 		if c.methods["history.snapshot"] != nil {
 			d.props["checkpoint"] = str()
 		}
