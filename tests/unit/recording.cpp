@@ -228,6 +228,67 @@ TEST_CASE("AUDIO-005 a take starts where the musician heard the music", "[record
     CHECK(late->frames == 10'000 - late->offset);
 }
 
+TEST_CASE("AUDIO-007 a punch keeps only what answers its range", "[recording]") {
+    const Project project("Song", 120'000, 1, {});
+    const TempoIndex timing(project.tempos, 48'000);
+    const Tick from{960}, to{1920};
+    const auto first = timing.frame(from).value, last = timing.frame(to).value;
+    // Recorded from 1000 frames before the range until 500 frames after it, with a round trip of 300.
+    const auto whole = place_take(timing, from, to, first - 700, 300, last - first + 1500);
+    CHECK(whole == TakePlacement{from, 1000, last - first});
+    // Stopped inside the range.
+    CHECK(place_take(timing, from, to, first - 700, 300, 1000 + 2000) == TakePlacement{from, 1000, 2000});
+    // Stopped before it.
+    CHECK_FALSE(place_take(timing, from, to, first - 700, 300, 1000));
+    // At the start of the song nothing was recorded early, and a negative delay loses the first samples.
+    CHECK(place_take(timing, {}, to, 0, 300, 90'000) == TakePlacement{{}, 300, last});
+    const auto late = place_take(timing, {}, to, 0, -30, 90'000);
+    REQUIRE(late);
+    CHECK(timing.frame(late->start).value == 30 + late->offset);
+    CHECK(timing.frame(late->start).value + late->frames == last);
+}
+
+TEST_CASE("AUDIO-007 every whole pass of a loop is a take", "[recording]") {
+    using Offsets = std::vector<std::uint64_t>;
+    auto takes = loop_takes(300, 1000, 3300, 0, 16);
+    CHECK(takes.offsets == Offsets{300, 1300, 2300});
+    CHECK(takes.chosen == 2);
+    // The last one ended early and was completed, so the one before it is chosen.
+    takes = loop_takes(300, 1000, 3300, 400, 16);
+    CHECK(takes.chosen == 1);
+    CHECK(loop_takes(300, 1000, 3299, 0, 16).offsets == Offsets{300, 1300});
+    CHECK(loop_takes(300, 1000, 1299, 0, 16).offsets.empty());
+    CHECK(loop_takes(-200, 1000, 2800, 0, 16).offsets == Offsets{800, 1800});
+    takes = loop_takes(0, 1000, 20'000, 0, 16);
+    CHECK(takes.passes == 20);
+    CHECK(takes.offsets.size() == 16);
+    CHECK(takes.offsets.front() == 4000);
+    CHECK(takes.chosen == 15);
+}
+
+TEST_CASE("AUDIO-007 silence completes the last pass of a loop", "[recording]") {
+    const auto record = [](std::uint64_t frames) {
+        const Folder folder;
+        TakeRecorder::Options options{folder.path, "Take", 48'000, {{7, 0, 1}}};
+        options.passes = {300, 1000, 100};
+        TakeRecorder recorder(std::move(options));
+        std::uint64_t at{};
+        feed(recorder, at, frames);
+        recorder.conclude(0);
+        wait_for(recorder);
+        CHECK(recorder.lost() == 0);
+        const auto content = AssetMedia::import(recorder.takes()[0].file);
+        CHECK(content->metadata().frames == recorder.written());
+        CHECK(content->samples()[frames - 1] == sent(0, frames - 1));
+        if (recorder.completed()) CHECK(content->samples()[frames] == 0.0f);
+        return std::pair{recorder.written(), recorder.completed()};
+    };
+    CHECK(record(2700) == std::pair<std::uint64_t, std::uint64_t>{3300, 600});
+    CHECK(record(2399) == std::pair<std::uint64_t, std::uint64_t>{2399, 0}); // Too short to be meant.
+    CHECK(record(2300) == std::pair<std::uint64_t, std::uint64_t>{2300, 0}); // It ends with a pass.
+    CHECK(record(1200) == std::pair<std::uint64_t, std::uint64_t>{1200, 0}); // The first pass is no loop yet.
+}
+
 TEST_CASE("AUDIO-005 the test sound finds the round trip", "[recording]") {
     constexpr unsigned rate = 48'000;
     std::mt19937 random(5);

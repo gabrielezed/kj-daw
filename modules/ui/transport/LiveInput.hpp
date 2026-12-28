@@ -57,6 +57,14 @@ private:
     std::atomic<Item*> offered_{}, hazard_{};
 };
 
+// What the musician asked a take to cover (ADR-117). `heard` replaces the project in playback until the take ends, so that the
+// items under the range are silent while their replacement is recorded.
+struct RecordingPlan {
+    RecordingMode mode{};
+    Tick from{}, to{};
+    std::shared_ptr<const Project> heard{};
+};
+
 // One recording while it runs. The recorder never belongs to the audio thread, which only fills it.
 struct RunningTake {
     TakeRecorder recorder;
@@ -66,6 +74,11 @@ struct RunningTake {
     std::uint64_t next{};  // Audio thread: the arrangement frame that continues the take.
     unsigned rate{};
     int dropouts{};        // Of the device when the take began, -1 when it does not count them.
+    // ADR-117: the arrangement frames between which the callback records. Music plays before and after them.
+    std::uint64_t from{}, until{~std::uint64_t{}};
+    std::uint64_t loop{};  // Frames of one pass, zero without a loop.
+    std::atomic<std::uint64_t> began{}; // The arrangement frame of the first sample.
+    std::atomic<bool> abandoned{};      // Stopped before the first sample.
 };
 
 // What a take left behind, for the project.
@@ -78,6 +91,8 @@ struct FinishedTake {
     int dropouts{}; // Interruptions that the device reported during the take.
     bool reached_limit{};
     std::string failure;
+    RecordingPlan plan{};
+    std::uint64_t began{}, loop{}, completed{}; // The frame of the first sample, the frames of a pass, and the silence that ends the last one.
 };
 
 // The measurement of the round trip through a cable. The audio thread fills it and a worker reads it afterwards.

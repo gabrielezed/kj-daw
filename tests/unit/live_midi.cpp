@@ -176,10 +176,15 @@ TEST_CASE("Live input sounds on empty prepared and retained tracks through the p
         auto version = session.commit(initial.revision, std::array<Command,1>{AssignInstrument{id, type}}).state;
         LiveMonitor monitor(*version.project, id, 48000, catalog, nullptr);
         auto bus = std::make_unique<LiveInputs>();
+        MidiCapture capture(64);
+        bus->capture = &capture;
+        capture.advance(4800);
         const auto block = [&] {
             std::array<float, 512> l{}, r{};
             begin_allocation_count();
+            capture.begin(100000, 48000, 0);
             monitor.render(*bus, 100000, *scratch, l, r);
+            capture.advance(512);
             const auto allocations = end_allocation_count();
             REQUIRE(allocations == 0);
             return std::ranges::any_of(l, [](float v) { return std::abs(v) > 0.00001f; });
@@ -197,6 +202,7 @@ TEST_CASE("Live input sounds on empty prepared and retained tracks through the p
         for (int i = 0; i < 50; ++i) REQUIRE(block());
         port.reset();
         for (int i = 0; i < 300; ++i) block();
+        CHECK_FALSE(capture.events().empty());
         CHECK_FALSE(block());
     }
 }

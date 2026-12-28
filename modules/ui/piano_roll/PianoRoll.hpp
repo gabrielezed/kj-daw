@@ -17,7 +17,7 @@ public:
                        "Shift-drag to select in a rectangle. Click the name of the strip below the notes to edit velocity, "
                        "pitch bend or a controller there. In instrument mode (Ctrl+K) the computer keyboard plays notes: "
                        "Z to / is the lower octave, Q to P the upper one, Page Up and Page Down change octave. "
-                       "Ctrl+E records the keys you play.");
+                       "Ctrl+E toggles step input.");
         setWantsKeyboardFocus(true);
         setMouseClickGrabsKeyboardFocus(true);
     }
@@ -27,8 +27,6 @@ public:
     std::function<void(unsigned, unsigned)> audition;
     std::function<void(juce::Point<int>)> properties;
     std::function<void(const juce::String&)> report;
-    // True while the transport plays, so recorded keys follow the play cursor instead of the step cursor.
-    std::function<bool()> playing;
     // Called when the typing keyboard, recording or octave state changes, so the toolbar can follow.
     std::function<void()> modes_changed;
     Timeline timeline{0, 94, 18};
@@ -184,7 +182,7 @@ public:
                 g.fillRoundedRectangle(static_cast<float>(x), static_cast<float>(notes_bottom() + 4), 40.0f, 19.0f, 3.0f);
                 text(g, juce::String(value), {x + 5, notes_bottom() + 4, 38, 19}, p.accent, 12, true);
             }
-            if (recording && !(playing && playing()) && step_cursor <= v.source->length.value) {
+            if (recording && step_cursor <= v.source->length.value) {
                 const auto x = timeline.x(step_cursor);
                 g.setColour(p.danger.withAlpha(0.9f));
                 g.fillRect(x, static_cast<float>(ruler_height), 1.5f, static_cast<float>(notes_bottom() - ruler_height));
@@ -491,17 +489,22 @@ public:
         if (held_keys.contains(code)) return true; // keyboard auto-repeat
         const auto v = state.selection.editing(*state.view.project);
         const auto pitch = keyboard_base + offset;
-        if (pitch > 127) return true;
-        Held held{static_cast<unsigned>(pitch), v.source ? v.source->id : SourceId{}, std::nullopt};
+        if (pitch > 127) {
+            if (report) report("Key above the MIDI range. Lower the octave.");
+            return true;
+        }
+        Held held{static_cast<unsigned>(pitch)};
         if (live_key) live_key(held.pitch, velocity);
         if (recording && (!v.source || !isVisible())) {
-            if (report) report("Not recorded. Open a clip in the Piano Roll to record keys.");
+            if (report) report("Not recorded. Open a clip in the Piano Roll to enter steps.");
         } else if (recording) {
-            if (playing && playing()) {
-                held.start = live_tick(*v.source);
-            } else if (step_insert(*v.source, held.pitch)) {
-                step_chord = true;
+            const auto now = juce::Time::getMillisecondCounterHiRes();
+            if (step_chord && now - chord_start > 75.0) {
+                step_cursor += step_length();
+                step_chord = false;
             }
+            if (!step_chord) chord_start = now;
+            if (step_insert(*v.source, held.pitch)) step_chord = true;
         }
         held_keys[code] = held;
         reveal(pitch);
@@ -509,7 +512,7 @@ public:
         return true;
     }
 
-    // Releases one computer key. Recorded live notes end here and step input advances after the last key of a chord.
+    // Releases one computer key. The audio thread times live notes. Step input advances after the last key of a chord.
     void release_key(int code) {
         code = static_cast<int>(juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(code)));
         const auto found = held_keys.find(code);
@@ -517,7 +520,6 @@ public:
         const auto held = found->second;
         if (live_key) live_key(held.pitch, 0);
         held_keys.erase(found);
-        if (recording && held.start) commit_live(held);
         if (held_keys.empty() && step_chord) {
             step_chord = false;
             step_cursor += step_length();
@@ -555,11 +557,10 @@ private:
     std::optional<Gesture> gesture;
     struct Held {
         unsigned pitch{};
-        SourceId source;
-        std::optional<std::int64_t> start;
     };
     std::map<int, Held> held_keys;
     bool step_chord{};
+    double chord_start{};
 
     bool sounding(int pitch) const {
         return std::ranges::any_of(held_keys, [pitch](const auto& item) { return static_cast<int>(item.second.pitch) == pitch; });
@@ -594,17 +595,6 @@ private:
 
     std::int64_t step_length() const { return snap > 0 ? snap : last_duration; }
 
-    // The play cursor inside the edited source, or nothing while it is outside the clip.
-    std::optional<std::int64_t> live_tick(const MidiSource& source) const {
-        const auto v = state.selection.editing(*state.view.project);
-        std::int64_t relative = 0;
-        if (v.clip && arrangement_context) relative = playhead.value - v.clip->start.value;
-        else if (state.selection.editing_pattern_lane && pattern_playhead) relative = pattern_playhead->value;
-        else return std::nullopt;
-        if (relative < 0 || relative >= source.length.value) return std::nullopt;
-        return relative;
-    }
-
     bool step_insert(const MidiSource& source, unsigned pitch) {
         if (step_cursor >= source.length.value) {
             if (report) report("Step recording reached the end of the clip. Click the ruler to move the step cursor.");
@@ -612,17 +602,6 @@ private:
         }
         const auto duration = std::min(step_length(), source.length.value - step_cursor);
         return add_note(source.id, {{step_cursor}, {duration}, pitch, velocity});
-    }
-
-    void commit_live(const Held& held) {
-        const auto* source = find_source(*state.view.project, held.source);
-        if (!source || !held.start) return;
-        const auto start = *held.start;
-        const auto now = live_tick(*source);
-        // A cursor that wrapped around a pattern loop or left the clip ends the note at the source end.
-        const auto end = now && *now > start ? *now : source->length.value;
-        add_note(source->id, {{start}, {std::clamp<std::int64_t>(end - start, 1, source->length.value - start)},
-                              held.pitch, velocity});
     }
 
     bool add_note(SourceId source, NoteData note) {

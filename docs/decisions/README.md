@@ -105,8 +105,10 @@
 | [ADR-103](0103-cpu-load-of-devices.md) | CPU load of each device in live playback, renders refused before a plug-in starts | Proposed, implemented, #156 |
 | [ADR-104](0104-one-switch-for-a-whole-chain.md) | One switch for all the effects of a track, group or the master, format 32 | Proposed, implemented, #252 |
 | [ADR-105](0105-device-labels.md) | Labels for settings that KJ cannot read, with a mark when they may be old, format 34 | Proposed, implemented, #244 |
+| [ADR-106](0106-midi-recording.md) | MIDI recording on the audio clock | Proposed, #170 and #253 |
 | [ADR-115](0115-sample-library.md) | A library of the user's sounds, in their own folders, with one permission for agents | Proposed, first part implemented, #249 |
 | [ADR-116](0116-detected-tags-of-library-sounds.md) | Kind, root, key and tempo of library sounds with measured confidence, corrections and filters | Proposed, implemented, #249 |
+| [ADR-117](0117-punch-and-loop-recording.md) | Punch and loop recording in the time selection, every pass a take of one item | Proposed, implemented, #197 |
 | [ADR-118](0118-variants-of-parts.md) | Variants of parts, tracks and sections stored in the project, active content where it is today | Proposed, VARIANT-001 |
 | [ADR-119](0119-compact-history.md) | History as patches in one append-only file, with thinning and migration | Proposed, HISTORY-005 |
 

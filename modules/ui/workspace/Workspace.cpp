@@ -72,7 +72,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     setWantsKeyboardFocus(true);
     setLookAndFeel(&theme);
     for (juce::Component* component : std::initializer_list<juce::Component*>{
-         &menu, &arrangement, &roll, &splitter, &start_button, &end_button, &play_button, &stop_button, &take_button, &click_button, &add_button,
+         &menu, &arrangement, &roll, &splitter, &start_button, &end_button, &play_button, &stop_button, &take_button, &click_button, &punch_button, &loop_button, &add_button,
          &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out, &keys_button, &record_button,
          &piano_button, &patterns_button, &assets_button, &library_button, &conductor_button, &audio_button, &snap, &tool, &lane_height,
          &position, &elapsed, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
@@ -124,6 +124,13 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     click_button.setComponentID("transport-click");
     take_button.onClick = [this] { dispatch(record_audio); };
     click_button.onClick = [this] { dispatch(metronome_click); };
+    punch_button.setComponentID("transport-punch");
+    loop_button.setComponentID("transport-loop");
+    punch_button.onClick = [this] { dispatch(punch_recording); };
+    loop_button.onClick = [this] { dispatch(loop_recording); };
+    punch_button.setTitle("Punch recording");
+    loop_button.setTitle("Loop recording");
+    punch_button.warns = loop_button.warns = true;
     click_button.setTitle("Metronome");
     click_button.setTooltip("Metronome. It is not recorded and not exported");
     arrangement.arm_track = [this](TrackId track, bool list, juce::Component& at) { arm_track(track, list, at); };
@@ -201,8 +208,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     roll_zoom_out.onClick = [this] { roll.zoom_at_cursor(1 / 1.3); };
     keys_button.onClick = [this] { dispatch(typing_keys); };
     record_button.onClick = [this] { dispatch(record_keys); };
-    record_button.setTitle("Record keys");
-    record_button.setTooltip("Record played keys (Ctrl+E): step input while stopped, live input while playing");
+    record_button.setTitle("Step input");
+    record_button.setTooltip("Step input (Ctrl+E). For live notes use Audio > Record MIDI");
     record_button.setWantsKeyboardFocus(false);
 
     arrange_zoom_out.setTitle("Zoom arrangement out"); arrange_zoom_in.setTitle("Zoom arrangement in");
@@ -393,13 +400,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&arrangement, p)); };
     roll.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&roll, p)); };
     inspector.dismiss = [this] { if (properties_popup) properties_popup->dismiss(); };
-    roll.playing = [this] { return transport.running(); };
     roll.modes_changed = [this] {
         const bool switched = keys_button.getToggleState() != roll.typing_keyboard;
         record_button.setToggleState(roll.recording, juce::dontSendNotification);
         show_keys();
         if (roll.typing_keyboard) transport.arm_typing();
-        if (roll.recording) report("Recording keys from " + pitch_name(roll.keyboard_base), false);
+        if (roll.recording) report("Step input from " + pitch_name(roll.keyboard_base), false);
         else if (switched) report(roll.typing_keyboard ? "Instrument mode on: the computer keyboard plays the selected track"
                                                        : "Instrument mode off", false);
     };
@@ -414,6 +420,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                                          : juce::String(found->name) + " has no instrument to play", false);
             return;
         }
+        if (velocity && transport.midi_pass() && (!transport.running() || transport.counting()))
+            report("Key not recorded. Wait for MIDI REC.");
         transport.play_key(pitch, velocity, state.view.project, state.selection.track);
     };
     roll.audition = [this](unsigned pitch, unsigned velocity) {
@@ -605,6 +613,15 @@ void Workspace::resized() {
     // The elapsed time gives way first.
     const bool tight = getWidth() < 1000;
     for (auto* button : {&start_button, &end_button, &play_button, &stop_button, &take_button, &click_button}) place(*button, transport_row, tight ? 40 : 44);
+    // Narrow windows offer both modes in the Audio menu alone.
+    const bool modes = getWidth() >= 1180;
+    punch_button.setVisible(modes);
+    loop_button.setVisible(modes);
+    if (modes) {
+        auto lamps = transport_row.removeFromLeft(142).reduced(2, 6);
+        punch_button.setBounds(lamps.removeFromLeft(72).reduced(1, 0));
+        loop_button.setBounds(lamps.reduced(1, 0));
+    }
     transport_row.removeFromLeft(tight ? 4 : 10);
     const int space = getWidth() >= 1050 ? 20 : 0;
     transport_row.removeFromLeft(space);
@@ -998,7 +1015,9 @@ void Workspace::timerCallback() {
     const auto now = transport.position();
     const auto preview = transport.pattern_context();
     const auto in_arrangement = preview.value == 0;
-    playback_target.setText(transport.recording() ? "REC" : in_arrangement ? "SONG" : "PATTERN", juce::dontSendNotification);
+    playback_target.setText(transport.counting() ? "COUNT" : transport.midi_pass() ? "MIDI REC" :
+                            transport.recording_pass() ? "TAKE " + juce::String(static_cast<juce::int64>(transport.recording_pass())) :
+                            transport.recording() ? "REC" : in_arrangement ? "SONG" : "PATTERN", juce::dontSendNotification);
     if (arrangement.show_arrangement_playhead != in_arrangement || (in_arrangement && arrangement.playhead != now)) {
         arrangement.show_arrangement_playhead = in_arrangement;
         if (in_arrangement) arrangement.playhead = now;
@@ -1139,7 +1158,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(typing_keys, "Instrument Mode    Ctrl+K", true, roll.typing_keyboard);
         m.addItem(preview_automation, "Previews Follow Automation", true, transport.auditions_follow_automation());
-        m.addItem(record_keys, "Record Keys    Ctrl+E", show_piano && roll.isVisible(), roll.recording);
+        m.addItem(record_keys, "Step Input    Ctrl+E", show_piano && roll.isVisible() && !transport.midi_pass(), roll.recording);
         m.addItem(delete_selection, "Delete    Del");
         m.addSeparator();
         m.addItem(settings_view, "Settings...    Ctrl+,");
@@ -1191,6 +1210,13 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(stop, "Stop");
         m.addSeparator();
         m.addItem(record_audio, transport.recording() ? "Stop Recording    R" : "Record Armed Tracks    R");
+        m.addItem(record_midi, transport.midi_pass() ? "Stop MIDI Recording" : "Record MIDI on Selected Track",
+                  !pending_midi && (!transport.recording() || transport.midi_pass()));
+        m.addItem(replace_midi, "Replace MIDI in Recorded Range", !transport.recording() && !pending_midi, replace_input);
+        if (pending_midi) m.addItem(recover_midi, "Recover MIDI as New Clip on Selected Track");
+        m.addItem(punch_recording, "Punch In and Out at Time Selection", !transport.recording(), transport.recording_mode == RecordingMode::punch);
+        m.addItem(loop_recording, "Loop Time Selection into Takes", !transport.recording(), transport.recording_mode == RecordingMode::loop);
+        m.addItem(count_recording, "Count One Bar Before Recording", !transport.recording(), transport.count_in);
         m.addItem(metronome_click, "Metronome", true, transport.metronome.load());
         m.addSeparator();
         m.addItem(devices, "Audio Settings...");
@@ -1455,6 +1481,12 @@ void Workspace::dispatch(int action) {
             // Playback continues from the new position when it is running.
             if (arrangement.seek) arrangement.seek(action == go_start ? Tick{} : playback_extent(*state.view.project));
         }
+        else if (action == record_midi) toggle_midi();
+        else if (action == replace_midi && !transport.recording() && !pending_midi) replace_input = !replace_input;
+        else if (action == recover_midi) finish_midi(true);
+        else if (action == count_recording && !transport.recording()) transport.count_in = !transport.count_in;
+        else if (action == punch_recording) set_recording_mode(RecordingMode::punch);
+        else if (action == loop_recording) set_recording_mode(RecordingMode::loop);
         else if (action == record_audio) toggle_recording();
         else if (action == metronome_click) set_metronome(!transport.metronome.load());
         else if (action == devices) show_settings("Audio");
@@ -1596,7 +1628,8 @@ void Workspace::dispatch(int action) {
         } else if (action == typing_keys) {
             roll.set_typing_keyboard(!roll.typing_keyboard);
         } else if (action == record_keys) {
-            roll.set_recording(!roll.recording);
+            if (transport.midi_pass()) report("Stop the MIDI take before entering steps.");
+            else roll.set_recording(!roll.recording);
             if (roll.isVisible()) {
                 state.selection.piano = true;
                 roll.grabKeyboardFocus();
@@ -1997,6 +2030,30 @@ void Workspace::decide_file(const std::string& id, bool allow, const std::filesy
 #endif
 
 void Workspace::request_close(std::function<void()> continuation) {
+    if (transport.midi_pass()) {
+        transport.pause();
+        finish_midi();
+        if (transport.midi_pass()) {
+            juce::Timer::callAfterDelay(20, [guard = juce::Component::SafePointer<Workspace>(this), next = std::move(continuation)]() mutable {
+                if (guard) guard->request_close(std::move(next));
+            });
+            return;
+        }
+    }
+    if (pending_midi) {
+        const auto guard = juce::Component::SafePointer<Workspace>(this);
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions()
+            .withIconType(juce::MessageBoxIconType::WarningIcon)
+            .withTitle("Uncommitted MIDI take")
+            .withMessage("Return to the project and choose Audio > Recover MIDI as New Clip, or discard the take.")
+            .withButton("Discard Take").withButton("Return to Project"), [guard, next = std::move(continuation)](int answer) mutable {
+                if (guard && answer == 1) {
+                    guard->pending_midi.reset();
+                    guard->request_close(std::move(next));
+                }
+            });
+        return;
+    }
     settle_takes();
     if (!synchronize_device(true)) {
         const auto stalled = [](const EditorSession& editor) {
@@ -2027,6 +2084,7 @@ void Workspace::request_close(std::function<void()> continuation) {
 }
 
 void Workspace::request_replace(std::function<void()> continuation) {
+    if (transport.midi_pass() || pending_midi) { request_close(std::move(continuation)); return; }
     settle_takes();
     // A pending editor checkpoint may itself be the first unsaved change.
     if (!synchronize_device(true)) return;

@@ -9,7 +9,7 @@ Preserve projects, listening archives and builds.
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and track table ([ADR-056](../decisions/0056-track-table.md)): VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md): owner listening, recorded voices.
 - **AUTO-002, MIDI-004** [ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md) listening, MIDI files in live and MCP.
-- **MIDI-IO-001** (#170): A in main. [Check hardware](../verification/windows-midi-input.md), then B, recording into clips. **UX-009** #254: owner check.
+- **MIDI-IO-001** B PR #270, astra/midi-recording. C after merge. **UX-009** owner check.
 - **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)).
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)): listening, tempo-following lengths.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
@@ -21,7 +21,7 @@ Preserve projects, listening archives and builds.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 - **ENGINE-002** [CPU load](../decisions/0103-cpu-load-of-devices.md) (#156): owner check.
 
-- **AUDIO-005** [recording](../verification/recording.md) (#197): real interfaces, then AUDIO-007.
+- **AUDIO-005** [recording](../verification/recording.md) and **AUDIO-007** [punch, loop](../decisions/0117-punch-and-loop-recording.md) (#197): real interfaces.
 - **AUDIO-006** [large sessions](../decisions/0090-one-copy-of-each-recording.md) (#230): real session.
 - **ROUTE-004** [parent tracks](../decisions/0091-a-parent-track-carries-its-children.md) (#232), **MIX-010** [polarity](../decisions/0092-track-polarity.md), **MIX-012** [chain bypass](../decisions/0104-one-switch-for-a-whole-chain.md), **ROUTE-005** [relations](../decisions/0093-roles-and-relations.md) (#233): owner check.
 

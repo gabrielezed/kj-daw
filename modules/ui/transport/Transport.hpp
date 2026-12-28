@@ -44,7 +44,11 @@ public:
     void play_key(unsigned pitch, unsigned velocity, const std::shared_ptr<const Project>& project, TrackId selected) {
         typing_active = true;
         service_midi(project, selected);
-        if (!midi.inputs.queues[0].push({midi_time(), 1, {0, pitch, velocity, 0, velocity != 0}}))
+        auto stamp = midi_time();
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+        if (verify_stamp) stamp = verify_stamp;
+#endif
+        if (!midi.inputs.queues[0].push({stamp, 1, {0, pitch, velocity, 0, velocity != 0}}))
             midi.inputs.overload.store(true);
     }
 
@@ -291,19 +295,86 @@ public:
                juce::String(active->getCurrentSampleRate(), 0) + "|" + juce::String(active->getCurrentBufferSizeSamples());
     }
 
+    struct MidiPass {
+        MidiCapture capture;
+        TrackId track;
+        PatternId pattern;
+        Tick start, length;
+        TempoIndex timing;
+        std::uint64_t epoch;
+        bool started{};
+        std::atomic<std::uint64_t> cutoff{};
+        std::atomic<bool> drained{};
+    };
+    bool count_in{};
+    RecordingMode recording_mode{}; // Of the next audio take.
+    bool counting() const { return lead.current() && !lead.current()->done.load(); }
+    const MidiPass* midi_pass() const { return pass.get(); }
+
+    void record_midi(const std::shared_ptr<const Project>& project, TrackId selected) {
+        if (closing || recording()) return;
+        const auto track = std::ranges::find(project->tracks, selected, &Track::id);
+        if (track == project->tracks.end() || audio_only(track->instrument))
+            throw Error(ErrorCode::invalid, "Select a track with a playable instrument to record MIDI");
+        if (!open()) throw Error(ErrorCode::io, "No audio output for MIDI recording");
+        pause();
+        cancel_audition();
+        typing_active = true;
+        service_midi(project, selected);
+        const auto rate = device_rate.load();
+        const auto* pattern = find_pattern(*project, preview_pattern);
+        if (pattern) seek({});
+        const auto start = position();
+        const TempoPoint tempo{{1}, {}, loop ? loop->milli_bpm : 120000};
+        auto timing = pattern ? TempoIndex({&tempo, 1}, rate) : TempoIndex(project->tempos, rate);
+        pass.reset(new MidiPass{MidiCapture{}, selected, preview_pattern, start, pattern ? pattern->length : Tick{},
+                                std::move(timing), device_epoch.load()});
+        if (!pattern) extension = pass->timing.tick({pass->timing.frame(start).value + longest_take_frames(1)});
+        observed_project.reset();
+        prepared.reset();
+        update(project);
+    }
+
+    std::shared_ptr<MidiPass> finished_midi() {
+        if (!pass || !pass->started || running()) return {};
+        if (pass->cutoff.load() && !pass->drained.load()) {
+            if (pass->epoch == device_epoch.load() && midi_time() < drain_deadline) return {};
+            midi.inputs.reset();
+        }
+        if (writing.current()) writing.publish({});
+        writing.collect();
+        if (writing.busy()) return {};
+        lead.publish({});
+        drop_request();
+        return std::exchange(pass, {});
+    }
+
     enum class RecordingState { idle, preparing, recording, finishing };
     RecordingState recording_state() const {
+        if (pass) return !pass->started ? RecordingState::preparing :
+            running() ? RecordingState::recording : RecordingState::finishing;
         if (recording_request) return RecordingState::preparing;
         if (!take.current()) return RecordingState::idle;
         return running() ? RecordingState::recording : RecordingState::finishing;
     }
     bool recording() const { return recording_state() != RecordingState::idle; }
-    std::uint64_t recorded_frames() const { return take.current() ? take.current()->recorder.frames() : 0; }
-    Tick recording_origin() const { return take.current() ? take.current()->origin : recording_request ? recording_request->origin : Tick{}; }
+    // Of the take that runs or waits for playback.
+    RecordingPlan recording_plan() const { return take.current() || recording_request ? recording_scope : RecordingPlan{}; }
+    // Which pass of a loop the musician plays now, from 1. Zero without one.
+    std::uint64_t recording_pass() const {
+        const auto* running_take = take.current();
+        if (!running_take || !running_take->loop || !running_take->recorder.started()) return 0;
+        const auto played = static_cast<std::int64_t>(running_take->recorder.frames()) - running_take->delay;
+        return 1 + static_cast<std::uint64_t>(std::max<std::int64_t>(0, played)) / running_take->loop;
+    }
+    std::uint64_t recorded_frames() const { return pass ? pass->capture.end.load() : take.current() ? take.current()->recorder.frames() : 0; }
+    Tick recording_origin() const { return pass ? pass->start : take.current() ? take.current()->origin : recording_request ? recording_request->origin : Tick{}; }
 
-    // Records every armed track from the playhead while the arrangement plays. Throws when it cannot start. The take begins
-    // with the first sound of the arrangement, as soon as playback is prepared.
-    void record(const std::shared_ptr<const Project>& project, const std::filesystem::path& folder, const std::string& stem) {
+    // Records every armed track while the arrangement plays. Throws when it cannot start. A free take begins at the playhead with
+    // the first sound of the arrangement, as soon as playback is prepared. A punch plays up to one bar before its range and one
+    // second after it. A loop repeats its range until the musician stops.
+    void record(const std::shared_ptr<const Project>& project, const std::filesystem::path& folder, const std::string& stem,
+                RecordingPlan scope = {}) {
         if (closing || recording()) return;
         TakeRecorder::Options options{folder, stem, 0, {}};
         unsigned widest = 1;
@@ -322,10 +393,29 @@ public:
         else pause();
         cancel_audition();
         options.rate = device_rate.load();
-        const auto start = position();
+        auto start = position();
         const TempoIndex timing(project->tempos, options.rate);
-        // Playback goes on for as long as the longest take, over the end of the arrangement.
-        extension = timing.tick({timing.frame(start).value + longest_take_frames(widest)});
+        if (scope.mode == RecordingMode::free) {
+            // Playback goes on for as long as the longest take, over the end of the arrangement.
+            extension = timing.tick({timing.frame(start).value + longest_take_frames(widest)});
+        } else {
+            const auto first = timing.frame(scope.from).value, last = timing.frame(scope.to).value;
+            if (scope.mode == RecordingMode::loop) {
+                if (last - first < options.rate / 2) throw Error(ErrorCode::invalid, "A loop needs at least half a second. Select more on the ruler");
+                extension = scope.to;
+                start = scope.from;
+            } else {
+                if (last - first > longest_take_frames(widest)) throw Error(ErrorCode::invalid, "The range is longer than the longest take");
+                const auto late = static_cast<std::uint64_t>(std::max<std::int64_t>(0, round_trip() + recording_offset));
+                extension = timing.tick({last + late + 2 * std::uint64_t{options.rate}});
+                if (start >= scope.from) start = {std::max<std::int64_t>(0, scope.from.value - MeterIndex(project->meters).position(scope.from).meter.bar_ticks())};
+            }
+        }
+        // Playback may begin where the arrangement ends.
+        extent = std::max(extent, *extension);
+        seek(start);
+        recording_scope = std::move(scope);
+        heard_source = project;
         recording_request = std::make_unique<Request>(Request{std::move(options), start, device_epoch.load()});
         prepared.reset();
         ++requested;
@@ -342,9 +432,11 @@ public:
     std::optional<FinishedTake> finished_take() {
         auto* running_take = take.current();
         if (!running_take || !running_take->recorder.ready()) return {};
+        if (running()) pause();
         const auto& recorder = running_take->recorder;
         FinishedTake result{recorder.takes(), running_take->origin, running_take->delay, running_take->rate, recorder.written(), recorder.lost(),
-                            0, recorder.reached_limit(), recorder.failure()};
+                            0, recorder.reached_limit(), recorder.failure(), recording_scope, running_take->began.load(), running_take->loop,
+                            recorder.completed()};
         if (const auto now = device_dropouts(); now >= 0 && running_take->dropouts >= 0) result.dropouts = std::max(0, now - running_take->dropouts);
         take.publish({});
         drop_request();
@@ -669,6 +761,8 @@ public:
             timing_halt.store(false, std::memory_order_release);
         }
         const auto epoch = device_epoch.load();
+        if (pass && (pass->epoch != epoch || played != pass->track || discard_midi.load() ||
+                     pass->capture.full.load() || (pass->started && prepared != project))) pause();
         if (recording_request && recording_request->epoch != epoch) drop_request();
         if (auto* running_take = take.current(); running_take && running() && (running_take->recorder.ended() || running_take->recorder.failed()))
             pause();
@@ -702,7 +796,7 @@ public:
         }
         set_audition_level();
         const auto rate = device_rate.load();
-        if (pending && (pending->generation != requested || pending->source != project ||
+        if (pending && (pending->generation != requested || pending->project != project ||
                         pending->pattern != preview_pattern || pending->rate != rate))
             pending->worker.request_stop();
         if (pending && pending->worker.get_stop_token().stop_requested() && pending->done.load())
@@ -716,7 +810,11 @@ public:
         try {
             const auto same_output = current && !timing_rebuild && rate == prepared_rate && prepared;
             if (same_output) hosts.settle(*project, *current->schedule, current->mix, devices);
+            // Another version of the project can sound while a take replaces some of its items. The take keeps the one it began with.
+            const auto audible = recording_scope.heard && heard_source == project ? recording_scope.heard : project;
+            const auto substitute = audible == project ? nullptr : audible;
             const auto reuse = same_output && current->loop == loop && planned_extension == extension &&
+                (take.current() || prepared_substitute == substitute) &&
                 std::ranges::equal(prepared->tracks, project->tracks, [&](const Track& a, const Track& b) {
                     // Automation of the instrument shapes prepared notes, so it belongs to the schedule.
                     return a.id == b.id && a.clips == b.clips && a.parent == b.parent && plays_into_parent(a) == plays_into_parent(b) &&
@@ -734,6 +832,7 @@ public:
             // A take needs one unbroken schedule. Edits that would replace it are heard once the take has ended.
             if (take.current() && !reuse) return;
             if (!reuse && previewing) cancel_parameter_preview();
+            const auto recording_track = pass ? pass->track : TrackId{};
             std::shared_ptr<const PlaybackPlan> schedule;
             if (reuse) schedule = current->schedule;
             else if (uses_processor_effects(*project, devices) || std::ranges::any_of(project->tracks, [this](const Track& track) {
@@ -750,8 +849,9 @@ public:
                         publish({});
                         prepared.reset();
                     }
-                    pending = std::make_unique<Preparation>(project, preview_pattern, loop, rate, devices, processors, requested,
-                                                            std::move(bindings), extension);
+                    pending = std::make_unique<Preparation>(audible, preview_pattern, loop, rate, devices, processors, requested,
+                                                            std::move(bindings), extension, false, recording_track);
+                    pending->project = project;
                     last_error = "Preparing instrument playback";
                     plan_failed = false;
                     return;
@@ -762,14 +862,18 @@ public:
                 schedule = std::move(ready->result);
             } else {
                 schedule = std::make_shared<const PlaybackPlan>(pattern ?
-                    prepare_pattern_playback(*project, pattern->id, *loop, rate, devices) : prepare_playback(*project, rate, devices, {}, false, nullptr, {}, {}, extension));
+                    prepare_pattern_playback(*project, pattern->id, *loop, rate, devices, {}, nullptr, {}, recording_track) :
+                    prepare_playback(*audible, rate, devices, {}, false, nullptr, {}, {}, extension, recording_track));
             }
             if (device_epoch.load() != epoch) return;
-            const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value : 0;
+            const bool repeats = !pattern && recording_scope.mode == RecordingMode::loop && extension;
+            const auto loop_start = repeats ? schedule->timing.frame(recording_scope.from).value : 0;
+            const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value :
+                repeats ? schedule->timing.frame(recording_scope.to).value - loop_start : 0;
             if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
             auto mix = prepare_mix(*project, *schedule, pattern != nullptr, &live_compensation_pool());
             // ADR-065: a schedule with the same clock that keeps an instrument edited in place takes over without a restart.
-            const auto continues = reuse || (same_output && current->loop_frames == loop_frames && current->pattern == preview_pattern && current->loop == loop &&
+            const auto continues = reuse || (same_output && current->loop_frames == loop_frames && current->loop_start == loop_start && current->pattern == preview_pattern && current->loop == loop &&
                 prepared->tempos == project->tempos && prepared->meters == project->meters &&
                 std::ranges::any_of(schedule->processors, [&](const ProcessorTrack& track) {
                     return track.lane->in_place && std::ranges::find(current->schedule->processors, track.lane, &ProcessorTrack::lane) !=
@@ -779,12 +883,14 @@ public:
             if (continues && mix.compensation && schedule->tracks == current->schedule->tracks && same_compensation(current->mix, mix))
                 mix.compensation = current->mix.compensation;
             else if (take.current() && (mix.latency || current->mix.latency)) return; // Another delay would break the take.
-            auto clicks = reuse ? current->clicks : pattern ? nullptr :
-                std::make_shared<const std::vector<Click>>(metronome_clicks(schedule->timing, MeterIndex(project->meters), schedule->length));
+            const MeterPoint loop_meter{{1}, {}, loop ? loop->meter : Meter{}};
+            auto clicks = reuse ? current->clicks :
+                std::make_shared<const std::vector<Click>>(metronome_clicks(schedule->timing, pattern ? MeterIndex({&loop_meter, 1}) : MeterIndex(project->meters), schedule->length));
             auto next = std::make_unique<LivePlan>(LivePlan{std::move(schedule), std::move(mix),
                 reuse ? current->schedule_id : ++schedule_generation, loop_frames, requested, epoch, source_revision,
-                continues ? current->clock : ++clock_generation, preview_pattern, loop, 0, std::move(clicks)});
+                continues ? current->clock : ++clock_generation, preview_pattern, loop, 0, std::move(clicks), loop_start});
             planned_extension = extension;
+            if (!reuse) prepared_substitute = substitute;
             if (device_epoch.load() != epoch || observed_project != project || next->generation != requested) return;
             hosts.measure(next->mix, *next->schedule, *project);
             editing = false;
@@ -793,7 +899,7 @@ public:
                 ? "A plug-in changed its latency. Playback stopped and delay compensation was rebuilt." : "";
             plan_failed = false;
         } catch (const std::exception& e) {
-            const bool awaited = recording_request != nullptr;
+            const bool awaited = recording_request != nullptr || pass != nullptr;
             pause();
             publish({});
             last_error = error_text(e);
@@ -892,14 +998,14 @@ public:
     }
 
     void pause() {
-        midi.inputs.reset();
+        end_input();
         cancel_intent();
         if (recording_request) drop_request();
         cursor.control([](auto& p) { if (p.mode == TransportMode::playing) p.mode = TransportMode::paused; });
     }
 
     void stop() {
-        midi.inputs.reset();
+        end_input();
         cancel_intent();
         if (recording_request) drop_request();
         cursor.control([](auto& p) { p.mode = TransportMode::stopped; p.tick = {}; p.processed = false; });
@@ -1105,6 +1211,7 @@ public:
 
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     // Deterministic device fakes: start an output at a rate and drive the callback directly.
+    std::uint64_t verify_stamp{};
     void verify_device(unsigned rate, unsigned block, unsigned inputs = 0, int latency = 0) {
         device_epoch.fetch_add(1);
         device_rate.store(rate);
@@ -1121,15 +1228,62 @@ public:
 #endif
 
 private:
+    struct Lead {
+        std::vector<Click> clicks;
+        std::uint64_t length{}, frame{};
+        std::atomic<bool> done{};
+    };
+    Handover<Lead> lead;
+    std::shared_ptr<MidiPass> pass;
+    Handover<std::shared_ptr<MidiPass>> writing;
+    std::atomic<unsigned> output_delay{};
+
+    std::uint64_t drain_deadline{};
+    void end_input() {
+        if (pass && pass->started && running() && !counting() && !pass->cutoff.load()) {
+            auto stop_time = midi_time();
+            drain_deadline = stop_time + 500000;
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+            if (verify_stamp) stop_time = verify_stamp;
+#endif
+            pass->cutoff.store(stop_time);
+        } else if (!pass || !pass->cutoff.load()) midi.inputs.reset();
+        if (pass) pass->started = true;
+        // Without a first sample nothing in the callback would end the take.
+        if (auto* running_take = take.current(); running_take && !running_take->recorder.started()) running_take->abandoned.store(true);
+        if (lead.current()) lead.publish({});
+    }
+
+    void prepare_lead(Tick start) {
+        if (!count_in) return;
+        const auto meter = loop ? loop->meter : MeterIndex(prepared->meters).position(start).meter;
+        const TempoPoint tempo{{1}, {}, current->schedule->timing.tempo_at(start)};
+        const MeterPoint signature{{1}, {}, meter};
+        const TempoIndex timing({&tempo, 1}, device_rate.load());
+        const Tick length{meter.bar_ticks()};
+        auto item = std::make_unique<Lead>();
+        item->clicks = metronome_clicks(timing, MeterIndex({&signature, 1}), length);
+        const auto block = std::max(1u, device_status().block);
+        const auto duration = timing.frame(length).value;
+        // Put the padding before the first beat so the downbeat lands on a block boundary.
+        item->length = (duration + block - 1) / block * block;
+        for (auto& beat : item->clicks) beat.frame += item->length - duration;
+        lead.publish(std::move(item));
+    }
+
     struct Request { TakeRecorder::Options options; Tick origin; std::uint64_t epoch; };
     std::unique_ptr<Request> recording_request; // Waits for the plan that the take plays along with.
     std::optional<Tick> extension, planned_extension;
+    RecordingPlan recording_scope; // Holds until the take has ended.
+    std::shared_ptr<const Project> heard_source, prepared_substitute; // The project that `heard` stands for, and what the plan plays in its place.
     bool want_inputs{};
 
     void drop_request() {
         recording_request.reset();
         if (!extension || take.current()) return;
         extension.reset();
+        recording_scope = {};
+        heard_source.reset();
         // The next update prepares the arrangement at its own length again.
         observed_project.reset();
         prepared.reset();
@@ -1140,15 +1294,36 @@ private:
         return active ? active->getXRunCount() : -1;
     }
     void begin_requested_take() {
+        if (pass && !pass->started && plan_ready() && planned_extension == extension && offered_live_monitor.load()) {
+            prepare_lead(pass->start);
+            writing.publish(std::make_unique<std::shared_ptr<MidiPass>>(pass));
+            pass->started = true;
+            if (start_playback() != TransportError::none) recording_failure = "Audio device stopped";
+        }
         if (!recording_request || !plan_ready() || planned_extension != extension) return;
         auto request = std::move(recording_request);
         const auto rate = request->options.rate;
         try {
             const auto delay = round_trip() + recording_offset;
+            const auto placed = delay + static_cast<std::int64_t>(current->mix.latency);
+            std::uint64_t from{}, until = ~std::uint64_t{}, repeat{};
+            if (recording_scope.mode == RecordingMode::loop) {
+                repeat = current->loop_frames;
+                request->options.passes = {placed, repeat, std::min<std::uint64_t>(rate, repeat / 2)};
+            } else if (recording_scope.mode == RecordingMode::punch) {
+                // One second more on both sides stays in the recording, so that the edges of the item can move later.
+                const auto& timing = current->schedule->timing;
+                const auto frame_of = [&](Tick at, std::int64_t margin) {
+                    return static_cast<std::uint64_t>(std::max<std::int64_t>(0, static_cast<std::int64_t>(timing.frame(at).value) + placed + margin));
+                };
+                from = frame_of(recording_scope.from, -static_cast<std::int64_t>(rate));
+                until = frame_of(recording_scope.to, rate);
+            }
             auto next = std::unique_ptr<RunningTake>(new RunningTake{
-                .recorder = TakeRecorder(std::move(request->options)), .origin = request->origin,
-                .delay = delay + static_cast<std::int64_t>(current->mix.latency),
-                .tail = static_cast<std::uint64_t>(std::max<std::int64_t>(0, delay)), .rate = rate, .dropouts = device_dropouts()});
+                .recorder = TakeRecorder(std::move(request->options)), .origin = request->origin, .delay = placed,
+                .tail = static_cast<std::uint64_t>(std::max<std::int64_t>(0, delay)), .rate = rate, .dropouts = device_dropouts(),
+                .from = from, .until = until, .loop = repeat});
+            prepare_lead(request->origin);
             take.publish(std::move(next));
             if (start_playback() != TransportError::none) throw Error(ErrorCode::io, "The audio device stopped");
             last_error.clear();
@@ -1241,7 +1416,7 @@ private:
     std::vector<StereoLevel> monitor_levels = std::vector<StereoLevel>(max_recording_input);
     std::vector<float> monitor_effects = std::vector<float>(max_recording_input); // As MixRamp::effects_from.
     std::vector<TrackId> monitor_tracks = std::vector<TrackId>(max_recording_input);
-    struct Rendered { bool advanced{}; std::uint64_t first{}; } rendered_block;
+    struct Rendered { bool advanced{}; std::uint64_t first{}, next{}; } rendered_block;
     ClickSound click_sound;
 
     void reset_audio_state(unsigned rate) {
@@ -1258,12 +1433,19 @@ private:
         if (take_paused.load()) { take_used.store(false); return; }
         if (auto* item = take.acquire()) {
             auto& recorder = item->recorder;
-            const auto [advanced, first] = rendered_block;
+            const auto [advanced, first, next] = rendered_block;
             // The take needs a sound to begin with. It ends when the arrangement stops or jumps, and then keeps the answer to
             // what was already on its way.
-            if (recorder.started() ? !advanced || first != item->next : false) recorder.conclude(item->tail);
-            if (recorder.started() || advanced) recorder.capture(inputs, count, frames);
-            item->next = first + frames;
+            if (recorder.started()) {
+                if (!advanced || first != item->next) recorder.conclude(item->tail);
+            }
+            else if (item->abandoned.load()) recorder.conclude(0);
+            if (!recorder.started() && advanced && first + frames > item->from) {
+                item->began.store(first);
+                recorder.capture(inputs, count, frames);
+            } else if (recorder.started()) recorder.capture(inputs, count, frames);
+            if (advanced && first + frames >= item->until) recorder.conclude(0);
+            item->next = next;
             take.release();
         }
         take_used.store(false);
@@ -1407,6 +1589,7 @@ private:
     // One in-flight snapshot. The message timer polls completion and coalesces newer requests.
     struct Preparation {
         std::shared_ptr<const Project> source;
+        std::shared_ptr<const Project> project{}; // The one that `source` stands for in arrangement playback.
         PatternId pattern;
         std::optional<LoopTempo> loop;
         unsigned rate;
@@ -1420,14 +1603,14 @@ private:
 
         Preparation(std::shared_ptr<const Project> snapshot, PatternId id, std::optional<LoopTempo> tempo, unsigned hz,
                     const DeviceCatalog& catalog, ProcessorDomain& domain, std::uint64_t serial, std::vector<ProcessorBinding> bindings = {},
-                    std::optional<Tick> until = {}, bool inputs = false)
+                    std::optional<Tick> until = {}, bool inputs = false, TrackId recording_track = {})
             : source(std::move(snapshot)), pattern(id), loop(tempo), rate(hz), generation(serial), at_least(until), live(inputs),
-              worker([this, catalog, &domain, bindings = std::move(bindings)](std::stop_token token) {
+              worker([this, catalog, &domain, recording_track, bindings = std::move(bindings)](std::stop_token token) {
                 try {
                     result = std::make_shared<const PlaybackPlan>(live ? prepare_live_inputs(*source, rate, catalog, token, &domain, bindings) :
                         pattern.value ?
-                        prepare_pattern_playback(*source, pattern, *loop, rate, catalog, token, &domain, bindings) :
-                        prepare_playback(*source, rate, catalog, token, false, &domain, bindings, {}, at_least));
+                        prepare_pattern_playback(*source, pattern, *loop, rate, catalog, token, &domain, bindings, recording_track) :
+                        prepare_playback(*source, rate, catalog, token, false, &domain, bindings, {}, at_least, recording_track));
                 } catch (...) { failure = std::current_exception(); }
                 done.store(true);
             }) {}
@@ -1443,7 +1626,8 @@ private:
         PatternId pattern;
         std::optional<LoopTempo> loop{};
         std::uint64_t serial{}; // Of the publication, set before it is offered.
-        std::shared_ptr<const std::vector<Click>> clicks{}; // Of the metronome. None in a loop.
+        std::shared_ptr<const std::vector<Click>> clicks{}; // Of the metronome.
+        std::uint64_t loop_start{};
     };
     struct Audition {
         PreparedNote note;
@@ -1638,6 +1822,7 @@ private:
         device_info.store((std::uint64_t(device->getActiveOutputChannels().countNumberOfSetBits()) << 40) |
             (std::uint64_t(device->getCurrentBufferSizeSamples()) << 20) | rate);
         device_inputs.store(static_cast<unsigned>(device->getActiveInputChannels().countNumberOfSetBits()));
+        output_delay.store(static_cast<unsigned>(std::max(0, device->getOutputLatencyInSamples())));
         device_round_trip.store(device->getInputLatencyInSamples() + device->getOutputLatencyInSamples());
         reset_audio_state(rate);
     }
@@ -1707,8 +1892,29 @@ private:
             hazard.store(plan);
             for (int attempt = 0; attempt < 8 && offered.load() != plan; ++attempt) hazard.store(plan = offered.load());
             if (plan && offered.load() == plan && plan->epoch == device_epoch.load() && plan->schedule->rate == device_rate.load()) {
-                midi_done = render_midi(midi_time(started), callback_rate, output, right, plan->schedule.get());
-                render_block(*plan, output, right, plan->serial, position);
+                auto* count_down = lead.acquire();
+                if (count_down && !count_down->done.load()) {
+                    continuous = false;
+                    if (!count_down->frame) click_sound.stop();
+                    click_sound.render(count_down->clicks, count_down->frame, output, right);
+                    count_down->frame += frames;
+                    if (count_down->frame >= count_down->length) count_down->done.store(true);
+                } else {
+                    auto* holder = writing.acquire();
+                    auto* recorded = holder ? &(*holder)->capture : nullptr;
+                    auto now = midi_time(started);
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+                    if (verify_stamp) now = verify_stamp;
+#endif
+                    if (recorded) recorded->begin(now, callback_rate, output_delay.load() + plan->mix.latency);
+                    midi.inputs.capture = recorded;
+                    midi_done = render_midi(now, callback_rate, output, right, plan->schedule.get());
+                    midi.inputs.capture = nullptr;
+                    render_block(*plan, output, right, plan->serial, position);
+                    if (recorded && rendered_block.advanced) recorded->advance(frames);
+                    writing.release();
+                }
+                lead.release();
                 rendered = true;
             }
             hazard.store(nullptr);
@@ -1719,7 +1925,25 @@ private:
             compensation_state.store(0, std::memory_order_relaxed);
             click_sound.stop();
         }
-        if (!midi_done) render_midi(midi_time(started), callback_rate, output, right);
+        if (!midi_done) {
+            auto now = midi_time(started);
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+            if (verify_stamp) now = verify_stamp;
+#endif
+            auto* holder = writing.acquire();
+            auto* final_pass = holder ? holder->get() : nullptr;
+            const auto cutoff = final_pass ? final_pass->cutoff.load() : 0;
+            if (cutoff && !final_pass->drained.load()) {
+                final_pass->capture.finish(now, cutoff);
+                midi.inputs.capture = &final_pass->capture;
+                render_midi(now, callback_rate, output, right);
+                midi.inputs.capture = nullptr;
+                final_pass->capture.advance(0);
+                midi.inputs.reset();
+                final_pass->drained.store(true);
+            } else render_midi(now, callback_rate, output, right);
+            writing.release();
+        }
         capture_take(inputs, heard, frames);
         render_monitor(inputs, heard, output, right);
         render_audition(output, right);
@@ -1892,13 +2116,18 @@ private:
         std::ranges::fill(peaks, StereoLevel{});
         std::array<float, playback_block> mono_right{};
         auto next_frame = frame;
+        const auto loop_end = live.loop_start + live.loop_frames;
+        // The place in the loop that is heard when `at` is processed, behind the compensation.
+        const auto behind = [&](std::uint64_t at) {
+            return live.loop_start + (at - live.loop_start + live.loop_frames - latency % live.loop_frames) % live.loop_frames;
+        };
         const auto block_start = frame;
         const bool click = live.clicks && metronome.load(std::memory_order_relaxed);
         if (!click) click_sound.stop();
         for (std::size_t offset = 0; offset < output.size();) {
-            if (live.loop_frames && next_frame >= live.loop_frames) next_frame = 0;
+            if (live.loop_frames && next_frame >= loop_end) next_frame = live.loop_start;
             auto count = std::min(playback_block, output.size() - offset);
-            if (live.loop_frames) count = static_cast<std::size_t>(std::min<std::uint64_t>(count, live.loop_frames - next_frame));
+            if (live.loop_frames) count = static_cast<std::size_t>(std::min<std::uint64_t>(count, loop_end - next_frame));
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
             if (work.shared_input) {
@@ -1938,17 +2167,23 @@ private:
                 if (right.empty()) l[i] = (l[i] + r[i]) * 0.5f;
             }
             // After the meters, so that they show the music alone. The clicks sit where the music does, behind the compensation.
-            if (click && held < count)
-                click_sound.render(*live.clicks, next_frame + held - latency, l.subspan(held),
-                              right.empty() ? std::span<float>{} : r.subspan(held));
+            if (click && held < count) {
+                auto from = live.loop_frames ? behind(next_frame + held) : next_frame + held - latency;
+                for (auto place = held; place < count; from = live.loop_start) {
+                    const auto size = live.loop_frames ? std::min<std::size_t>(count - place, loop_end - from) : count - place;
+                    click_sound.render(*live.clicks, from, l.subspan(place, size),
+                                       right.empty() ? std::span<float>{} : r.subspan(place, size));
+                    place += size;
+                }
+            }
             offset += count;
             next_frame += count;
         }
         const auto end = plan.frames + latency;
-        next_frame = live.loop_frames ? next_frame % live.loop_frames : std::min(end, next_frame);
+        next_frame = live.loop_frames ? (next_frame >= loop_end ? live.loop_start : next_frame) : std::min(end, next_frame);
         // The presented position trails the processed sources by D and holds during warm-up.
         const auto presented = warmup ? origin : live.loop_frames
-            ? (next_frame + live.loop_frames - latency % live.loop_frames) % live.loop_frames
+            ? behind(next_frame)
             : std::max(origin, next_frame - std::min(next_frame, latency));
         if (!live.loop_frames && next_frame == end) midi.inputs.reset();
         if (!cursor.publish(position, playback_tick(plan, presented), !live.loop_frames && next_frame == end)) {
@@ -1960,7 +2195,7 @@ private:
             return;
         }
         frame = next_frame;
-        rendered_block = {true, block_start};
+        rendered_block = {true, block_start, next_frame};
         meter_serial.fetch_add(1);
         const auto same_reading = meter_plan.load() == serial && meter_generation.load() == request;
         const auto decay = same_reading ?

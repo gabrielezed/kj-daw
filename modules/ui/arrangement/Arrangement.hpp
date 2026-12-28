@@ -84,6 +84,8 @@ public:
             if (tracks[static_cast<std::size_t>(i)].input.first) repaint(35, row(i) + 42, header_width - 70, 5);
     }
     std::optional<Tick> take_start; // Of the recording that runs, drawn up to the playhead.
+    std::optional<Tick> take_end;   // Where a punch or a loop ends.
+    bool record_range{};            // The time selection is where the next take goes.
     Timeline timeline;
     std::int64_t snap{ticks_per_quarter / 4};
     Tick playhead{};
@@ -373,9 +375,10 @@ public:
                 const auto a = timeline.x(time_selection->first.value), b = timeline.x(time_selection->second.value);
                 g.setColour(p.accent.withAlpha(0.12f));
                 g.fillRect(a, static_cast<float>(lane_top()), b - a, static_cast<float>(getHeight() - lane_top()));
-                g.setColour(p.accent.withAlpha(0.45f));
+                const auto colour = record_range ? p.danger : p.accent;
+                g.setColour(colour.withAlpha(record_range ? 0.8f : 0.45f));
                 g.fillRect(a, static_cast<float>(ruler_height - 6), b - a, 6.0f);
-                g.setColour(p.accent);
+                g.setColour(colour);
                 g.drawVerticalLine(static_cast<int>(a), 0.0f, static_cast<float>(getHeight()));
                 g.drawVerticalLine(static_cast<int>(b), 0.0f, static_cast<float>(getHeight()));
             }
@@ -453,9 +456,9 @@ public:
         {
             juce::Graphics::ScopedSaveState guard(g);
             g.reduceClipRegion(header_width, 0, getWidth() - header_width, getHeight());
-            if (take_start) {
+            if (take_start && playhead > *take_start) {
                 // The take that runs. Its items appear when the files are complete.
-                const auto from = header_width + timeline.x(take_start->value), to = header_width + timeline.x(playhead.value);
+                const auto from = header_width + timeline.x(take_start->value), to = header_width + timeline.x(take_end ? std::min(playhead, *take_end).value : playhead.value);
                 juce::Graphics::ScopedSaveState lanes(g);
                 g.reduceClipRegion(header_width, lane_top(), getWidth() - header_width, getHeight() - lane_top());
                 for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {

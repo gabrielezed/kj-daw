@@ -2,6 +2,8 @@
 
 On Windows the arrangement ruler, Space, Play/Pause, Stop, live IPC and MCP control the same workspace transport. Requests execute on the desktop control thread. The callback consumes prepared playback plans and publishes state without accessing the project or IPC.
 
+[MIDI recording](../decisions/0106-midi-recording.md) shares the transport recording states and optional count-in with audio. Only the musician starts a take. The MIDI origin is the punch tick and frames count the compensated performance. The temporary notes become readable as project data when the batch commits. The metronome also follows a pattern loop.
+
 ## Permission and lifecycle
 
 Legacy `session.request` still offers **Read Only** and **Read and Edit**. For exact capabilities use `session.request-scopes "<client label>" <comma-separated-scopes>`. The new dialog lists each requested capability and lets the musician approve that list or deny it. `project.write` requires `project.read` and `transport.control` requires `transport.read`. `device.read` is independent. A runtime-only grant can read `session.permissions` and runtime discovery. Project names, notes, selection and history require project scope. MIDI port identifiers and names require `device.read` for enumeration. Saved input routing belongs to project reads and edits. Only the musician can enable a port.
@@ -16,7 +18,7 @@ All methods use the [live v1 envelope](live-protocol.md) and exact session ID. `
 | --- | --- | --- | --- |
 | `session.permissions` | None | Any valid grant | Session, API/runtime versions and granted scope names. |
 | `runtime.discover` | None | Any valid grant | Runtime version and method descriptors. |
-| `transport.status` | None | `transport.read` | Current transport snapshot. `recording` holds `state` (`idle`, `preparing`, `recording`, `finishing`), `originTicks`, `frames` and `metronome`. Seek and loops answer `recording` during a take, while pause and stop end it. |
+| `transport.status` | None | `transport.read` | Current transport snapshot. `recording` holds `state` (`idle`, `preparing`, `recording`, `finishing`), `originTicks`, `frames`, `metronome`, `countIn`, `mode` (`free`, `punch`, `loop`), the range of a running punch or loop in `startTicks` and `endTicks`, and `pass`, which counts the passes of a loop from 1. Seek and loops answer `recording` during a take, while pause and stop end it. |
 | `transport.meters` | `revision offset limit` | `transport.read` and `project.read` | Page of track peaks, master peak and clipping at the observed transport generation. |
 | `transport.latency` | None | `transport.read` and `project.read` | Plug-in delay compensation of the published plan: `latencyFrames` (D), `maximumFrames`, `sampleRateHz`, `state`, `historyClears`, `timingChanges` (latency changes reported by running plug-ins, each of which stopped playback and rebuilt the compensation), `poolBytes` and `poolCapacityBytes` (delay ring memory of all live graphs against the shared 48 MiB budget), master input and chain frames, per-track `inputFrames` (the longest delay among its children), `chainFrames`, `outputDelayFrames` and `sends` with the `delayFrames` of each send ID (`sendDelayFrames` repeats the first), per-group `inputFrames`, `chainFrames` and `outputDelayFrames`, and per-insert `latencyFrames`. Frame counts are decimal strings. `available` is false without a ready plan. |
 | `midi.inputs` | None | `device.read` | Version 1 with `inputs` containing id, name, connected, enabled, opened and active. Disconnected enabled devices remain listed. |

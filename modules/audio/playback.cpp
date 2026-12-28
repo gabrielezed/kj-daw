@@ -280,6 +280,9 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
                 throw RenderLimitError("tracks", std::to_string(channel + 1), std::to_string(playback_max_tracks));
             plan.tracks.push_back(track.id);
         }
+        // A MIDI take needs a stereo channel before its first clip or pattern lane exists.
+        if (track.id == monitored && (plan.stereo_channels.empty() || plan.stereo_channels.back() != channel))
+            plan.stereo_channels.push_back(static_cast<std::uint16_t>(channel));
         const auto effects = [&] {
             if (plan.tracks.empty() || plan.tracks.back() != track.id) return;
             std::uint64_t chain{};
@@ -398,7 +401,6 @@ LiveMonitor::LiveMonitor(const Project& project, TrackId id, unsigned rate, cons
     if (!provider) throw Error(ErrorCode::missing, "Instrument unavailable");
     const auto state = devices.effective(found->instrument);
     channel = static_cast<std::uint16_t>(std::ranges::find(plan.tracks, id) - plan.tracks.begin());
-    plan.stereo_channels.push_back(channel);
     if (provider->create_processor) {
         const auto audio = resolve_device_audio(project, *provider, state);
         processor = activate_lane(id.value, {}, *provider, state, {rate, playback_block, 2, false, audio}, domain, stop, {});
@@ -501,10 +503,11 @@ void LiveMonitor::render(LiveInputs& inputs, std::uint64_t us, MixScratch& work,
 
 PlaybackPlan prepare_playback(const Project& project, unsigned rate, const DeviceCatalog& devices,
                               std::stop_token stop, bool offline, ProcessorDomain* domain,
-                              std::span<const ProcessorBinding> bindings, std::optional<Tick> until, std::optional<Tick> at_least) {
+                              std::span<const ProcessorBinding> bindings, std::optional<Tick> until, std::optional<Tick> at_least,
+                              TrackId monitored) {
     validate(project);
     return prepare_schedule(project, rate, devices, stop, nullptr, playback_max_occurrences, offline, domain, {}, bindings,
-                            until, {}, at_least);
+                            until, {}, at_least, false, monitored);
 }
 
 PlaybackPlan prepare_live_inputs(const Project& project, unsigned rate, const DeviceCatalog& devices, std::stop_token stop,
@@ -523,11 +526,11 @@ PlaybackPlan prepare_retained_render(const Project& project, unsigned rate, cons
 
 PlaybackPlan prepare_pattern_playback(const Project& project, PatternId id, const LoopTempo& loop, unsigned rate,
                                       const DeviceCatalog& devices, std::stop_token stop, ProcessorDomain* domain,
-                                      std::span<const ProcessorBinding> bindings) {
+                                      std::span<const ProcessorBinding> bindings, TrackId monitored) {
     validate(project);
     const auto* pattern = find_pattern(project, id);
     if (!pattern) throw Error(ErrorCode::missing, "Pattern no longer exists");
-    return prepare_schedule(project, rate, devices, stop, pattern, playback_max_occurrences, false, domain, {}, bindings, {}, loop);
+    return prepare_schedule(project, rate, devices, stop, pattern, playback_max_occurrences, false, domain, {}, bindings, {}, loop, {}, false, monitored);
 }
 
 PreparedNote prepare_audition(const DeviceCatalog& devices, const DeviceState& state,

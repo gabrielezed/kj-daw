@@ -2,6 +2,7 @@
 #include "AudioImport.hpp"
 #include "../core/Preferences.hpp"
 
+#include <kj/midi_edit.hpp>
 #include <algorithm>
 
 namespace kj::ui {
@@ -26,7 +27,120 @@ std::string take_name(const Project& project, const std::string& track, std::siz
     return stem + std::to_string(number);
 }
 
+// Splits and mutes what lies between two places on a track, and never removes it. With `edge` milliseconds the cut ends of its
+// neighbours fade, so that nothing clicks where a take takes over.
+void clear_range(const WorkspaceState& state, std::span<const std::size_t> rows, Tick from, Tick to, unsigned edge, std::vector<Command>& edits) {
+    const auto& project = *state.view.project;
+    const auto base = state.view.revision;
+    for (const auto row : rows)
+        for (const auto& region : project.tracks[row].regions) {
+            const auto end = region_end(project, region);
+            if (region.muted || region.start >= to || end <= from) continue;
+            for (const auto at : {to, from})
+                if (region.start < at && at < end) edits.emplace_back(SplitAudioRegion{region.id, at});
+        }
+    const auto pieces = edits.empty() ? state.view.project
+                                      : state.preview(edits, base, std::numeric_limits<std::size_t>::max()).state.project;
+    for (const auto row : rows) {
+        const auto& earlier = project.tracks[row].regions;
+        for (const auto& region : pieces->tracks[row].regions) {
+            if (region.muted) continue;
+            if (region.start >= from && region.start < to) {
+                edits.emplace_back(SetRegionProperties{region.id, region.gain, true, region.reversed, region.colour});
+                continue;
+            }
+            const auto before = std::ranges::find(earlier, region.id, &AudioRegion::id);
+            const bool cut_end = before != earlier.end() && before->frames != region.frames, cut_start = before == earlier.end();
+            if (!edge || (!cut_end && !cut_start)) continue;
+            const auto short_fade = std::uint64_t{find_asset(*pieces, region.asset)->metadata.rate} * edge / 1000;
+            const auto room = played_frames(region) - region.fade_in - region.fade_out;
+            edits.emplace_back(SetRegionFades{region.id, region.fade_in + (cut_start ? std::min(room, short_fade) : 0),
+                                              region.fade_out + (cut_end ? std::min(room, short_fade) : 0)});
+        }
+    }
+}
+
+constexpr unsigned edge_milliseconds = 1; // Short enough to leave an attack on the first beat alone.
+
 } // namespace
+
+void Workspace::toggle_midi() {
+    if (transport.midi_pass()) { transport.pause(); return; }
+    if (state.opening || transport.recording() || pending_midi) return;
+    roll.set_recording(false);
+    midi_base = state.view.revision;
+    transport.record_midi(state.view.project, state.selection.track);
+    report(replace_input ? "MIDI - Replace the recorded range. Space stops." : "MIDI - Add notes. Space stops.", false);
+    timerCallback();
+}
+
+void Workspace::finish_midi(bool recover) {
+    if (!recover) {
+        if (pending_midi) return;
+        pending_midi = transport.finished_midi();
+    }
+    if (!pending_midi) return;
+    repaint(status.getBounds());
+    const auto& pass = *pending_midi;
+    try {
+        const auto take = kj::finish_midi(pass.capture, pass.timing, pass.start, pass.length);
+        if (take.notes.empty() && take.controls.empty()) {
+            pending_midi.reset();
+            report("No MIDI recorded. Play after the count on a track with an instrument.");
+            return;
+        }
+        const auto destination = recover ? MidiDestination{state.selection.track, pass.start, {}, false, true}
+                                         : MidiDestination{pass.track, pass.start, pass.pattern, replace_input};
+        const auto edit = midi_edit(*state.view.project, destination, take);
+        if (take.notes.size() == edit.skipped_notes && take.controls.size() && edit.skipped_points &&
+            std::ranges::all_of(edit.commands, [](const auto& command) { return !std::holds_alternative<SetSourceControl>(command); }))
+            throw Error(ErrorCode::limit, "No room for MIDI control points");
+        state.commit(edit.commands, recover ? state.view.revision : midi_base, max_bulk_notes);
+        pending_midi.reset();
+        const auto count = static_cast<int>(take.notes.size() - edit.skipped_notes);
+        auto message = "MIDI recorded - " + juce::String(count) + " notes";
+        if (take.limited) message += " - Capture full, stopped early";
+        if (edit.skipped_notes || edit.skipped_points)
+            message += " - Limit reached, omitted " + juce::String(static_cast<int>(edit.skipped_notes)) + " notes and " +
+                       juce::String(static_cast<int>(edit.skipped_points)) + " control points";
+        report(message, take.limited || edit.skipped_notes || edit.skipped_points);
+    } catch (const std::exception& error) {
+        report("Take kept. Audio > Recover MIDI as New Clip. " + error_text(error));
+    }
+}
+
+// A rolling note strip in the status bar works even before a first clip exists.
+void Workspace::paintOverChildren(juce::Graphics& g) {
+    const auto* pass = transport.midi_pass();
+    if (!pass || !pass->started || transport.counting()) return;
+    auto strip = status.getBounds().reduced(1, 2);
+    strip.removeFromLeft(strip.getWidth() * 2 / 3);
+    g.setColour(theme.colors.well);
+    g.fillRect(strip);
+    const auto end = pass->capture.end.load();
+    const auto window = std::max(1u, transport.output_rate() * 4);
+    const auto x = [&](std::uint64_t frame) {
+        return strip.getRight() - static_cast<int>(std::min<std::uint64_t>(window, end - std::min(frame, end)) *
+                                                   static_cast<unsigned>(strip.getWidth()) / window);
+    };
+    g.setColour(theme.colors.danger);
+    auto events = pass->capture.events();
+    std::map<std::uint64_t, std::uint64_t> releases;
+    for (auto i = events.size(); i > 0; --i) {
+        const auto& key = events[i - 1];
+        if (key.kind != ProcessorEventKind::note) continue;
+        if (!key.on) {
+            releases[key.token] = key.frame;
+            continue;
+        }
+        const auto off = releases.find(key.token);
+        const auto until = off == releases.end() ? end : off->second;
+        if (off != releases.end()) releases.erase(off);
+        if (until + window <= end) continue;
+        const auto y = strip.getCentreY() + (60 - static_cast<int>(key.pitch)) / 2;
+        g.fillRect(x(key.frame), std::clamp(y, strip.getY(), strip.getBottom() - 2), std::max(2, x(until) - x(key.frame)), 2);
+    }
+}
 
 void Workspace::toggle_recording() {
     if (state.opening) return;
@@ -39,8 +153,33 @@ void Workspace::toggle_recording() {
     if (!recordings) recordings = std::make_unique<RecordingStore>(recordings_folder);
     // A take that waits for its file must not hold the next one back, so the names never repeat.
     const auto stem = "take-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + "-" + juce::String(++take_number);
-    transport.record(state.view.project, recordings->folder(), stem.toStdString());
-    report("Recording. Press R to stop", false);
+    RecordingPlan plan{transport.recording_mode};
+    if (plan.mode != RecordingMode::free) {
+        if (!arrangement.time_selection)
+            throw Error(ErrorCode::invalid, juce::String("Drag on the ruler to select ").toStdString() +
+                        (plan.mode == RecordingMode::loop ? "what to repeat" : "where to punch in and out"));
+        std::tie(plan.from, plan.to) = *arrangement.time_selection;
+        std::vector<std::size_t> rows;
+        const auto& tracks = state.view.project->tracks;
+        for (std::size_t row = 0; row < tracks.size(); ++row)
+            if (tracks[row].input.first && tracks[row].input.armed) rows.push_back(row);
+        std::vector<Command> edits;
+        clear_range(state, rows, plan.from, plan.to, edge_milliseconds, edits);
+        if (!edits.empty()) plan.heard = state.preview(edits, state.view.revision, std::numeric_limits<std::size_t>::max()).state.project;
+    }
+    const auto mode = plan.mode;
+    transport.record(state.view.project, recordings->folder(), stem.toStdString(), std::move(plan));
+    report(mode == RecordingMode::loop ? "Recording in a loop. Every pass becomes a take. Press R to stop"
+           : mode == RecordingMode::punch ? "Punch recording. It stops by itself after the selection" : "Recording. Press R to stop", false);
+    timerCallback();
+}
+
+void Workspace::set_recording_mode(RecordingMode mode) {
+    if (transport.recording()) return;
+    transport.recording_mode = transport.recording_mode == mode ? RecordingMode::free : mode;
+    if (transport.recording_mode != RecordingMode::free && !arrangement.time_selection)
+        report(mode == RecordingMode::loop ? "Loop recording is on. Drag on the ruler to select what to repeat"
+                                           : "Punch is on. Drag on the ruler to select where to punch in and out", false);
     timerCallback();
 }
 
@@ -119,6 +258,8 @@ void Workspace::set_recordings(std::filesystem::path folder) {
 }
 
 void Workspace::tick_recording() {
+    finish_midi();
+    if (transport.midi_pass()) repaint(status.getBounds());
     load_input_timing();
     if (auto take = transport.finished_take()) pending_takes.push_back({std::move(*take), state.generation});
     if (transport.recording_failure.isNotEmpty())
@@ -158,7 +299,18 @@ void Workspace::tick_recording() {
     take_button.setTitle(active ? "Stop recording" : "Record armed tracks");
     take_button.setTooltip(take_button.getTitle() + "  (R)");
     click_button.setToggleState(transport.metronome.load(), juce::dontSendNotification);
-    const auto start = phase == Transport::RecordingState::recording ? std::optional(transport.recording_origin()) : std::nullopt;
+    const auto scope = transport.recording_plan();
+    punch_button.setToggleState(transport.recording_mode == RecordingMode::punch, juce::dontSendNotification);
+    loop_button.setToggleState(transport.recording_mode == RecordingMode::loop, juce::dontSendNotification);
+    punch_button.setEnabled(!active);
+    loop_button.setEnabled(!active);
+    if (arrangement.record_range != (transport.recording_mode != RecordingMode::free)) {
+        arrangement.record_range = transport.recording_mode != RecordingMode::free;
+        arrangement.repaint();
+    }
+    arrangement.take_end = scope.mode == RecordingMode::free ? std::nullopt : std::optional(scope.to);
+    auto start = !transport.midi_pass() && !transport.counting() && phase == Transport::RecordingState::recording ? std::optional(transport.recording_origin()) : std::nullopt;
+    if (start && scope.mode == RecordingMode::punch) start = scope.from;
     if (arrangement.take_start != start) {
         arrangement.take_start = start;
         arrangement.repaint();
@@ -212,8 +364,12 @@ void Workspace::commit_take(PendingTake& work) {
         return;
     }
     const TempoIndex timing(project.tempos, work.recovered ? 48'000 : take.rate); // A recovered take has no place in the song.
-    const auto place = work.recovered ? std::nullopt
-                                      : place_take(timing, take.origin, take.delay, take.frames);
+    auto place = work.recovered ? std::nullopt
+                     : take.plan.mode == RecordingMode::free ? place_take(timing, take.origin, take.delay, take.frames)
+                     : place_take(timing, take.plan.from, take.plan.to, take.began, take.delay, take.frames);
+    const auto passes = work.recovered ? LoopTakes{} : loop_takes(take.delay, take.loop, take.frames, take.completed, max_audio_takes);
+    // The first pass of a loop makes the item, and the others are takes of it in the same recording.
+    if (!passes.offsets.empty()) place = TakePlacement{take.plan.from, passes.offsets.front(), take.loop};
     try {
         const auto base = state.view.revision;
         const auto most = std::numeric_limits<std::size_t>::max();
@@ -222,26 +378,27 @@ void Workspace::commit_take(PendingTake& work) {
             // What lies under the take is split at its edges and muted, never removed.
             const Tick from = place->start, to = timing.tick({timing.frame(from).value + place->frames});
             std::vector<Command> edits;
-            for (const auto row : placed) {
-                if (!row) continue;
-                for (const auto& region : project.tracks[*row].regions) {
-                    const auto end = region_end(project, region);
-                    if (region.muted || region.start >= to || end <= from) continue;
-                    for (const auto at : {to, from})
-                        if (region.start < at && at < end) edits.emplace_back(SplitAudioRegion{region.id, at});
-                }
-            }
-            const auto pieces = edits.empty() ? state.view.project : state.preview(edits, base, most).state.project;
-            for (const auto row : placed) {
-                if (!row) continue;
-                for (const auto& region : pieces->tracks[*row].regions)
-                    if (!region.muted && region.start >= from && region.start < to)
-                        edits.emplace_back(SetRegionProperties{region.id, region.gain, true, region.reversed, region.colour});
-            }
+            std::vector<std::size_t> rows;
+            for (const auto row : placed) if (row) rows.push_back(*row);
+            const bool ranged = take.plan.mode != RecordingMode::free;
+            clear_range(state, rows, from, to, ranged ? edge_milliseconds : 0, edits);
             for (std::size_t i = 0; i < placed.size(); ++i)
                 if (placed[i]) commands.emplace_back(AddAudioRegion{project.tracks[*placed[i]].id, ids[i], place->start, place->offset, place->frames});
             // Assets count their IDs apart from items, so these edits may come first and keep the IDs of the preview.
             commands.insert(commands.begin(), edits.begin(), edits.end());
+            if (ranged) {
+                const auto created = state.preview(commands, base, most).created;
+                const auto fade = std::min<std::uint64_t>(place->frames / 2, std::uint64_t{take.rate} * edge_milliseconds / 1000);
+                auto item = created.size() - rows.size();
+                for (std::size_t i = 0; i < placed.size(); ++i) {
+                    if (!placed[i]) continue;
+                    const AudioRegionId region{created[item++]};
+                    commands.emplace_back(SetRegionFades{region, fade, fade});
+                    for (std::size_t pass = 1; pass < passes.offsets.size(); ++pass)
+                        commands.emplace_back(AddTake{region, ids[i], passes.offsets[pass], false});
+                    if (passes.chosen) commands.emplace_back(SelectTake{region, passes.chosen});
+                }
+            }
         }
         const auto result = state.commit_result(commands, base);
         for (std::size_t i = 0; i < files.size(); ++i) kept_takes.push_back({files[i], state.generation, result.created_assets.at(i)});
@@ -259,10 +416,20 @@ void Workspace::commit_take(PendingTake& work) {
     if (take.lost) problems.add(seconds(take.lost, take.rate) + " were lost because the disk was too slow");
     if (take.dropouts) problems.add("the audio device dropped sound " + juce::String(take.dropouts) + " time(s). A larger buffer helps");
     if (take.reached_limit) problems.add("the take reached the longest possible length");
-    if (!place) problems.add("it is shorter than the round trip, so it is only in the audio assets");
+    if (!place) problems.add(take.plan.mode == RecordingMode::punch ? "it ended before the punch, so it is only in the audio assets"
+                                                                    : "it is shorter than the round trip, so it is only in the audio assets");
+    if (passes.passes > passes.offsets.size())
+        problems.add("an item holds " + juce::String(static_cast<int>(max_audio_takes)) + " takes, so the first " +
+                     juce::String(static_cast<int>(passes.passes - passes.offsets.size())) + " passes are only in the audio asset");
     if (std::ranges::any_of(placed, [](const auto& row) { return !row; })) problems.add("a track is gone, so its take is only in the audio assets");
-    const auto summary = "Recorded " + seconds(take.frames, take.rate) + ", moved back by " +
+    const auto summary = "Recorded " + (passes.offsets.size() > 1 ? juce::String(static_cast<int>(passes.offsets.size())) + " takes (T for the next one)"
+                                                                 : seconds(place && take.plan.mode != RecordingMode::free ? place->frames : take.frames, take.rate)) + ", moved back by " +
                          juce::String(1000.0 * static_cast<double>(take.delay) / take.rate, 1) + " ms";
+    // The next try, or Play, starts where this one did.
+    if (take.plan.mode != RecordingMode::free && !transport.running() && !transport.recording()) {
+        transport.update(state.view.project);
+        transport.seek(take.origin);
+    }
     report(problems.isEmpty() ? summary : summary + "  /  " + problems.joinIntoString("  /  "), !problems.isEmpty());
 }
 
