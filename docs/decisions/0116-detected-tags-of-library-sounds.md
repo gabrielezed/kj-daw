@@ -1,6 +1,6 @@
 # ADR-116 | Detected tags of library sounds
 
-Status: proposed, implemented for `kind`, `root`, `key` and `tempo`, [#249](https://github.com/gabrielezed/kj-daw/issues/249), LIBRARY-001. Whether agents may correct tags is with the owner. Until the answer, `library.add` allows it.
+Status: proposed, implemented for `kind`, `root`, `key` and `tempo`, [#249](https://github.com/gabrielezed/kj-daw/issues/249), LIBRARY-001. The owner decided that agents with `library.add` may correct tags.
 
 **Context.** A collection of sounds is searched by what the sounds are, and their names often do not say it. [Sample analysis](0062-sample-analysis.md) knows notes, keys and tempo, but answers with candidates and scores for one recording. A search needs one value and the chance that it is right.
 
