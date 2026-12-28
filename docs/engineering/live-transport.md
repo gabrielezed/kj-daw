@@ -2,6 +2,8 @@
 
 On Windows the arrangement ruler, Space, Play/Pause, Stop, live IPC and MCP control the same workspace transport. Requests execute on the desktop control thread. The callback consumes prepared playback plans and publishes state without accessing the project or IPC.
 
+[MIDI recording](../decisions/0106-midi-recording.md) shares the transport recording states and optional count-in with audio. Only the musician starts a take. The MIDI origin is the punch tick and frames count the compensated performance. The temporary notes become readable as project data when the batch commits. The metronome also follows a pattern loop.
+
 ## Permission and lifecycle
 
 Legacy `session.request` still offers **Read Only** and **Read and Edit**. For exact capabilities use `session.request-scopes "<client label>" <comma-separated-scopes>`. The new dialog lists each requested capability and lets the musician approve that list or deny it. `project.write` requires `project.read` and `transport.control` requires `transport.read`. `device.read` is independent. A runtime-only grant can read `session.permissions` and runtime discovery. Project names, notes, selection and history require project scope. MIDI port identifiers and names require `device.read` for enumeration. Saved input routing belongs to project reads and edits. Only the musician can enable a port.
