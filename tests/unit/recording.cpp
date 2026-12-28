@@ -281,6 +281,18 @@ TEST_CASE("AUDIO-005 the metronome follows tempo and meter", "[recording]") {
     CHECK(*std::ranges::max_element(audio) > 0.2f);
     CHECK(audio[23'999] == 0.0f);
     CHECK(audio[24'010] != 0.0f);
+
+    // A started device replaces the sound object. The copy must not use the one that it came from.
+    ClickSound source(48'000), copy(8000);
+    copy = source;
+    source = ClickSound(8000);
+    std::vector<float> copied(60'000);
+    copy.render(clicks, 0, copied, {});
+    CHECK(copied == audio);
+    copy = ClickSound(48'000);
+    std::vector<float> rest(480);
+    copy.render(clicks, 1, rest, {}); // Before the first click, which reads the sound that is not playing.
+    CHECK(std::ranges::all_of(rest, [](float sample) { return sample == 0.0f; }));
 }
 
 TEST_CASE("AUDIO-005 monitoring stays within its delay", "[recording]") {

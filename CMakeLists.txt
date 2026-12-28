@@ -103,7 +103,7 @@ target_link_libraries(kj_convolver PRIVATE Threads::Threads)
 target_sources(kj_wave_synth PRIVATE providers/native/wave_synth/parameters.cpp providers/native/wave_synth/tables.cpp
     providers/native/wave_synth/control.cpp providers/native/wave_synth/engine.cpp providers/native/wave_synth/user_waves.cpp
     providers/native/wave_synth/patches.cpp)
-target_sources(kj_drum PRIVATE providers/native/drum/engine.cpp providers/native/drum/sounds.cpp)
+target_sources(kj_drum PRIVATE providers/native/drum/engine.cpp providers/native/drum/sounds.cpp providers/native/drum/tuning.cpp)
 target_sources(kj_multiband PRIVATE providers/native/multiband/engine.cpp)
 add_library(kj_application_devices STATIC apps/composition/devices.cpp)
 target_include_directories(kj_application_devices PUBLIC apps/composition/include)
