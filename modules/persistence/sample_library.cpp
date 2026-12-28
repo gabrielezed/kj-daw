@@ -410,6 +410,8 @@ std::optional<SampleLibrary::Analyzed> SampleLibrary::analyze_sound(const std::s
         for (const auto value : content->samples()) peak = std::max(peak, std::abs(static_cast<double>(value)));
         if (peak > 0) result.peak_dbfs = std::max(silent + 1, 20 * std::log10(peak));
         result.tags = tag_sound({content->samples(), metadata.rate, metadata.channels, {0, metadata.frames}}, name, sample_tempo_hints(name, content->container()), token);
+    } catch (const AudioCancelled&) { // KJ is closing. It is no std::exception, so the thread of the library would end the process.
+        return std::nullopt;
     } catch (const Error& error) {
         if (token.stop_requested() || error.code == ErrorCode::missing || error.code == ErrorCode::io) return std::nullopt;
         result = {error.what()};
