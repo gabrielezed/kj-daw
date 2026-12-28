@@ -1726,6 +1726,7 @@ bool Workspace::verify_production(const juce::File& folder) {
                 const auto name = juce::String(state.view.project->tracks.front().name);
                 const auto kept = state.view.project->tracks.front().inserts;
                 const auto off = [&] { return state.view.project->tracks.front().effects_bypass; };
+                if (arrangement.item_panel) arrangement.item_panel->getParentComponent()->setVisible(false); // It covers the track headers.
                 show_fx(drums.value);
                 auto* chain = control<LampButton>(fx_chain, "Effects of the whole chain");
                 require(chain && chain->getToggleState(), "The FX panel has no lamp for the whole chain");
@@ -1749,7 +1750,12 @@ bool Workspace::verify_production(const juce::File& folder) {
                 show_fx(0);
                 chain->onClick();
                 require(state.view.project->master_effects_bypass, "The master chain has no switch");
-                while (*state.view.project != *before && state.session->can_undo()) dispatch(undo);
+                const auto restored = [&] { // Undo keeps the IDs that were given out.
+                    return state.view.project->tracks == before->tracks && !state.view.project->master_effects_bypass;
+                };
+                for (int i = 0; i < 16 && !restored(); ++i) dispatch(undo);
+                require(restored(), "Undo did not restore the chains");
+                if (arrangement.item_panel) arrangement.item_panel->getParentComponent()->setVisible(true);
                 show_fx(drums.value);
             }
             {

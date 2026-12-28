@@ -4,7 +4,7 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 
 ## In flight
 
-- **PLUGIN-002** [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) cover editor crashes, hangs, checkpoints and audio continuity. Check editors, WebView2 under the job limit, physical input, mixed DPI, samplers over 768 MiB.
+- **PLUGIN-002** [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) cover crashes, hangs, checkpoints and audio continuity. Check editors, WebView2 under the job limit, physical input, mixed DPI, samplers over 768 MiB.
 
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and track table ([ADR-056](../decisions/0056-track-table.md)): VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md): owner listening, recorded voices.
