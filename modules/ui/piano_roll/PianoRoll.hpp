@@ -15,8 +15,9 @@ public:
         setTitle("Piano roll, velocity and MIDI control editor");
         setDescription("Click the grid to create a note, or the keys to audition a pitch. Drag notes or their right edges. "
                        "Shift-drag to select in a rectangle. Click the name of the strip below the notes to edit velocity, "
-                       "pitch bend or a controller there. The computer keyboard plays notes: Z to / is the lower octave, "
-                       "Q to P the upper one, Page Up and Page Down change octave and Ctrl+E toggles step input.");
+                       "pitch bend or a controller there. In instrument mode (Ctrl+K) the computer keyboard plays notes: "
+                       "Z to / is the lower octave, Q to P the upper one, Page Up and Page Down change octave. "
+                       "Ctrl+E toggles step input.");
         setWantsKeyboardFocus(true);
         setMouseClickGrabsKeyboardFocus(true);
     }
@@ -420,15 +421,13 @@ public:
         return false;
     }
 
-    bool keyStateChanged(bool) override {
+    // Ends the notes whose keys are up. The workspace calls it, because the keys play wherever the focus is.
+    void release_lifted_keys() {
         std::vector<int> released;
         for (const auto& item : held_keys)
             if (!juce::KeyPress::isKeyCurrentlyDown(item.first)) released.push_back(item.first);
         for (const auto code : released) release_key(code);
-        return false;
     }
-
-    void focusLost(FocusChangeType) override { release_all_keys(true); repaint(); }
 
     // The computer keyboard as a piano, as in FL Studio. Z S X D C V G B H N J M , L . ; / play the lower octave
     // from the keyboard base, Q 2 W 3 E R 5 T 6 Y 7 U I 9 O 0 P the octave above it.
@@ -446,7 +445,7 @@ public:
         }
     }
 
-    bool typing_keyboard{true};
+    bool typing_keyboard{}; // Instrument mode, for the whole window.
     bool recording{false};
     int keyboard_base{48};
     std::int64_t step_cursor{};
@@ -496,8 +495,8 @@ public:
         }
         Held held{static_cast<unsigned>(pitch)};
         if (live_key) live_key(held.pitch, velocity);
-        if (recording && !v.source) {
-            if (report) report("Choose a clip before entering steps.");
+        if (recording && (!v.source || !isVisible())) {
+            if (report) report("Not recorded. Open a clip in the Piano Roll to enter steps.");
         } else if (recording) {
             const auto now = juce::Time::getMillisecondCounterHiRes();
             if (step_chord && now - chord_start > 75.0) {
@@ -575,13 +574,14 @@ private:
     bool typing_key(const juce::KeyPress& key) {
         if (!typing_keyboard) return false;
         const auto mods = key.getModifiers();
-        if (mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown() || mods.isShiftDown()) return false;
+        if (mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown()) return false;
         const auto code = key.getKeyCode();
         if (code == juce::KeyPress::pageUpKey || code == juce::KeyPress::pageDownKey) {
             shift_octave(code == juce::KeyPress::pageUpKey ? 1 : -1);
             return true;
         }
-        return press_key(code);
+        // A letter or digit between the notes, such as A, must not change the project or the layout either.
+        return press_key(code) || (code < 128 && juce::CharacterFunctions::isLetterOrDigit(static_cast<char>(code)));
     }
 
     void release_all_keys(bool commit) {

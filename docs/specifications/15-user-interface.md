@@ -23,7 +23,7 @@ Edit > Settings (Ctrl+,) opens one window for the preferences of this computer. 
 | Audio | System, device, channels, rate and buffer, also from Audio > Audio Settings. Choices wait for Apply, because opening a device stops playback. If the device does not open, KJ returns to the previous one and shows the reason. The defaults follow the system's default device. |
 | Plug-ins | Folders searched for VST3 plug-ins, with their state, rescan and scan report, also from Track > Plug-ins. It has no defaults to restore. |
 | Appearance | Theme and workspace layout. Its defaults are the dark theme and the panels of the first start. |
-| Editing | Snap, typing keyboard and previews that follow automation. |
+| Editing | Snap, instrument mode (off at each start) and previews that follow automation. |
 | Saving | Autosave interval, or off. The folder where KJ creates one folder for each project that an agent saves first. |
 
 Other settings apply at once. The menus and the toolbar stay, and the window reads the same values from their owner, so the two cannot differ. A damaged value in the settings file gives its default and leaves the others alone. A section appears only when its settings work. Agents have no access to these settings. A new section derives from `SettingsSection` in `modules/ui/workspace/SettingsPanel.hpp`.

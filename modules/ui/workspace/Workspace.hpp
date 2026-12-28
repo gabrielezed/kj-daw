@@ -11,6 +11,8 @@
 #include "Mixer.hpp"
 #include "FxChain.hpp"
 #include "../components/PanelFrame.hpp"
+#include "../components/KeyWatch.hpp"
+#include "../components/KeysLamp.hpp"
 #include "AssetLibrary.hpp"
 #include "AudioRenderPanel.hpp"
 #include "FolderList.hpp"
@@ -58,6 +60,7 @@ public:
     void resized() override;
     void paint(juce::Graphics&) override;
     bool keyPressed(const juce::KeyPress&) override;
+    bool keyStateChanged(bool) override;
 
     bool isInterestedInFileDrag(const juce::StringArray&) override;
     void filesDropped(const juce::StringArray&, int, int) override;
@@ -84,6 +87,7 @@ public:
     bool capture(const juce::File& folder);
     void verify_project_files(const juce::File& run);
     void verify_settings(const juce::File& run);
+    void verify_instrument_mode(const juce::File& run);
     void verify_audio_settings(const juce::File& run);
     int verify_recording(const juce::File& folder);
     int verify_recording_device(const juce::File& folder);
@@ -394,9 +398,12 @@ private:
     juce::TextButton start_button{"Start"}, end_button{"End"};
     juce::TextButton play_button{"Play"}, stop_button{"Stop"}, take_button{"Record"}, click_button{"Click"}, add_button{"+ Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
-        keys_button{"Keys"}, record_button{"Step"},
+        record_button{"Step"},
         piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},
         conductor_button{"Conductor"}, audio_button{"Audio"};
+    KeysLamp keys_button{theme};
+    KeyWatch key_watch{*this};
+    TrackId keys_track{};
     TempoPoint tempo_point{};
     PatternId tempo_edit_loop{};
     juce::ComboBox snap, tool, lane_height;
@@ -553,6 +560,9 @@ private:
     void show_instrument(TrackId);
     void show_channel_rack();
     void audition_note(unsigned pitch, unsigned velocity, TrackId);
+    // Instrument mode: the track that the computer keyboard plays, or nothing when it has no instrument.
+    const Track* played_track() const;
+    void show_keys();
     void edit_selection(int action);
     void split_at_playhead();
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION

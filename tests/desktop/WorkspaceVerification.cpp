@@ -62,6 +62,15 @@ Type* control(juce::Component& parent, const juce::String& name) {
     }
     return nullptr;
 }
+
+template<class Type>
+Type* first_child(juce::Component& parent) {
+    for (auto* child : parent.getChildren()) {
+        if (auto* found = dynamic_cast<Type*>(child); found && found->isVisible()) return found;
+        if (auto* found = first_child<Type>(*child)) return found;
+    }
+    return nullptr;
+}
 } // namespace
 
 bool Workspace::verify_channel_rack(const juce::File& folder) {
@@ -2131,11 +2140,11 @@ void Workspace::verify_settings(const juce::File& run) {
         require(lit(*host, "PRODUCER") && !lit(*host, "SOUND ENGINEER"), "The window missed a layout change in the menu");
 
         panel.show("Editing");
-        require(host->settings_section == "Editing" && lit(*host, "1/16") && lit(*host, "Typing keyboard to piano") &&
+        require(host->settings_section == "Editing" && lit(*host, "1/16") && !lit(*host, "Instrument mode") &&
                     !lit(*host, "Previews follow automation"), "Editing shows wrong values");
-        for (const auto* name : {"1/8T", "Typing keyboard to piano", "Previews follow automation"}) click(*host, name);
-        require(host->snap.getSelectedId() == 7 && host->arrangement.snap == ticks_per_quarter / 3 && !host->roll.typing_keyboard &&
-                    !host->keys_button.getToggleState() && host->transport.auditions_follow_automation(), "Editing was not applied");
+        for (const auto* name : {"1/8T", "Instrument mode", "Previews follow automation"}) click(*host, name);
+        require(host->snap.getSelectedId() == 7 && host->arrangement.snap == ticks_per_quarter / 3 && host->roll.typing_keyboard &&
+                    host->keys_button.getToggleState() && host->transport.auditions_follow_automation(), "Editing was not applied");
         host->dispatch(toggle_snap);
         panel.sync();
         require(lit(*host, "OFF") && !lit(*host, "1/8T"), "The window missed a snap change");
@@ -2147,7 +2156,7 @@ void Workspace::verify_settings(const juce::File& run) {
 
         // Restoring one section leaves the others unchanged.
         click(*host, "Restore Defaults");
-        require(host->snap.getSelectedId() == 1 && host->roll.typing_keyboard && !host->transport.auditions_follow_automation() &&
+        require(host->snap.getSelectedId() == 1 && !host->roll.typing_keyboard && !host->transport.auditions_follow_automation() &&
                     host->layout_choice.getSelectedId() == 1 && host->show_rack, "Restoring Editing went wrong");
         host->dispatch(dark_theme);
         click(*host, "BAR");
@@ -2182,7 +2191,7 @@ void Workspace::verify_settings(const juce::File& run) {
         for (const auto* name : {"LIGHT", "SOUND ENGINEER"}) { panel.show("Appearance"); click(*host, name); }
         require(image(panel, run.getChildFile("settings-light.png"), 2.0f), "Cannot capture the light theme");
         panel.show("Editing");
-        for (const auto* name : {"1/4", "Typing keyboard to piano", "Previews follow automation"}) click(*host, name);
+        for (const auto* name : {"1/4", "Instrument mode", "Previews follow automation"}) click(*host, name);
         require(image(panel, run.getChildFile("settings-editing.png"), 2.0f), "Cannot capture Editing");
         panel.show("Saving");
         require(lit(*host, "2 MIN") && host->autosave_minutes == 2, "Autosave does not start at two minutes");
@@ -2201,16 +2210,16 @@ void Workspace::verify_settings(const juce::File& run) {
                     !host->roll.typing_keyboard && host->transport.auditions_follow_automation() && host->autosave_minutes == 5 &&
                     host->projects_folder() == run.getChildFile("Songs"),
                 "A restart lost the settings");
-        for (const auto* key : {"darkTheme", "typingKeyboard", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
+        for (const auto* key : {"darkTheme", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
         prefs.setValue("snapRestore", 99);
     }
     {
         // The destructor above wrote its own values, so damage the file once more before the start.
         juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
-        for (const auto* key : {"darkTheme", "typingKeyboard", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
+        for (const auto* key : {"darkTheme", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
         prefs.setValue("snap", 99);
         const auto host = start(prefs);
-        require(host->dark && host->roll.typing_keyboard && host->layout_choice.getSelectedId() == 0 &&
+        require(host->dark && host->layout_choice.getSelectedId() == 0 &&
                     host->browser_width == default_browser_width && host->snap.getSelectedId() == 1, "A damaged value did not fall back");
         require(host->dock_mixer && host->transport.auditions_follow_automation(), "A damaged value changed a sound one");
     }
@@ -2218,6 +2227,133 @@ void Workspace::verify_settings(const juce::File& run) {
     juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
     const auto host = start(prefs);
     require(host->dark && host->snap.getSelectedId() == 1, "KJ did not start with a damaged settings file");
+}
+
+// #254: with the instrument mode on, the note keys play the selected track wherever the focus is.
+void Workspace::verify_instrument_mode(const juce::File& run) {
+    Workspace host(state.devices, nullptr, true);
+    host.setSize(1280, 800);
+    auto& model = host.state;
+    const auto made = model.commit({AddTrack{"Lead"}, AddTrack{"Bass"}, AddTrack{"Voice"}});
+    const TrackId lead{made[0]}, bass{made[1]}, voice{made[2]};
+    model.commit({RemoveInstrument{voice}, AssignInstrument{lead, "kj.poly-synth"}});
+    const ClipId clip{model.commit({AddClip{lead, "Riff", {}, {4 * 960}}}).front()};
+    model.commit({AddSourceNote{locate(*model.view.project, clip).source->id, {{100}, {240}, 60, 100}}}); // Off the grid, so Quantize would move it.
+
+    // Sends a key the way a window does: its first reader, then the focused component and its parents.
+    const auto send = [&](juce::Component& focused, const juce::KeyPress& key) {
+        host.key_watch.follow(&focused);
+        for (juce::Component* target = &focused; target; target = target->getParentComponent()) {
+            if (host.key_watch.watches(target) && host.key_watch.keyPressed(key, target)) return true;
+            if (target->keyPressed(key)) return true;
+        }
+        return false;
+    };
+    const auto letter = [](char key) { return juce::KeyPress(key, juce::ModifierKeys(), key); };
+    std::vector<unsigned> heard, ended;
+    const auto real_key = host.roll.live_key;
+    host.roll.live_key = [&](unsigned pitch, unsigned velocity) { (velocity ? heard : ended).push_back(pitch); };
+
+    // Everything that a shortcut on a note key could change.
+    const auto layout = [&] {
+        return std::tuple{host.show_mixer, host.dock_mixer, host.show_rack, host.show_patterns, host.show_piano, host.arrangement.automation,
+                          host.properties_popup != nullptr, model.view.revision};
+    };
+    const auto plays_everywhere = [&](juce::Component& focused, const char* place) {
+        const auto before = layout();
+        for (const auto& [key, pitch] : {std::pair{'z', 48u}, {'s', 49u}, {'i', 72u}, {'t', 67u}, {'q', 60u}, {'r', 65u}}) {
+            heard.clear();
+            ended.clear();
+            require(send(focused, letter(key)) && heard == std::vector{pitch}, place);
+            host.roll.release_key(key);
+            require(ended == heard, place);
+        }
+        heard.clear();
+        require(send(focused, letter('a')) && heard.empty() && layout() == before, place);
+        require(send(focused, juce::KeyPress(juce::KeyPress::pageUpKey)) && host.roll.keyboard_base == 60 &&
+                send(focused, juce::KeyPress(juce::KeyPress::pageDownKey)) && host.roll.keyboard_base == 48, place);
+    };
+
+    model.selection.choose(lead, clip, false);
+    model.publish();
+    require(!host.roll.typing_keyboard && !host.keys_button.getToggleState(), "Instrument mode was on at the start");
+    require(send(host.arrangement, letter('i')) && host.properties_popup && heard.empty(), "I did not open the inspector with the mode off");
+    host.close_properties();
+    require(send(host.arrangement, juce::KeyPress('k', juce::ModifierKeys::ctrlModifier, 0)) && host.roll.typing_keyboard &&
+            host.keys_button.getToggleState(), "Ctrl+K did not turn the instrument mode on");
+    require(host.keys_button.getTooltip().contains("Playing Lead from C3"), "The lamp does not name the track and the octave");
+    model.selection.notes = {find_source(*model.view.project, locate(*model.view.project, clip).source->id)->notes.front().id};
+    model.selection.piano = true;
+    plays_everywhere(host.roll, "The Piano Roll");
+    plays_everywhere(host.arrangement, "The arrangement");
+    plays_everywhere(host.play_button, "The transport");
+    host.dispatch(piano_view);
+    require(!host.roll.isVisible(), "The Piano Roll did not close");
+    plays_everywhere(host.arrangement, "The arrangement without the Piano Roll");
+    host.show_instrument(lead);
+    auto* knob = first_child<DeviceKnob>(host.instrument_editor);
+    require(knob, "The instrument panel has no knob");
+    plays_everywhere(*knob, "The instrument panel");
+    require(image(host, run.getChildFile("instrument-mode.png"), 2.0f), "Cannot capture the instrument mode");
+    host.setSize(900, 600);
+    require(host.keys_button.getWidth() >= 60 && !host.keys_button.getBounds().intersects(host.click_button.getBounds()),
+            "The transport has no room for the lamp in a narrow window");
+    require(image(host, run.getChildFile("instrument-mode-narrow.png"), 1.0f), "Cannot capture the narrow transport");
+    host.setSize(1280, 800);
+    host.close_properties();
+    host.show_fx(lead.value);
+    plays_everywhere(host.fx_chain, "The FX chain");
+    host.close_chain();
+    host.dispatch(mixer_view);
+    require(host.keys_button.isVisible(), "The mixer hides the lamp");
+    plays_everywhere(host.mixer, "The mixer");
+    host.dispatch(mixer_view);
+
+    // Shortcuts that are not on note keys keep working.
+    require(send(host.arrangement, juce::KeyPress('b', juce::ModifierKeys::ctrlModifier, 0)) && host.show_patterns && heard.empty(),
+            "Ctrl shortcuts stopped working");
+    host.dispatch(pattern_library);
+
+    // A field for text writes, and ends what is held.
+    heard.clear();
+    ended.clear();
+    require(send(host.arrangement, letter('z')) && heard.size() == 1, "Z did not play");
+    host.name_track({}, 0);
+    host.track_name.selectAll();
+    require(send(host.track_name, letter('z')) && send(host.track_name, letter('s')), "The text field refused a letter");
+    require(host.track_name.getText() == "zs" && heard.size() == 1, "A name was played instead of written");
+    require(ended == heard, "A text field left a note hanging");
+    host.track_name.onEscapeKey();
+    require(send(host.arrangement, letter('z')) && heard.size() == 2, "The mode did not resume after the text field");
+
+    // The next track ends the held note and takes the keyboard.
+    model.selection.choose(bass, {}, false);
+    model.publish();
+    require(ended == heard && host.keys_button.getTooltip().contains("Playing Bass"), "Another track left a note hanging");
+    host.key_watch.follow(nullptr);
+    require(send(host.arrangement, letter('z')) && heard.size() == 3, "The new track does not play");
+    host.key_watch.follow(nullptr);
+    require(ended == heard, "Leaving the window left a note hanging");
+
+    host.roll.live_key = real_key;
+    model.selection.choose(voice, {}, false);
+    model.publish();
+    const auto silent = layout();
+    require(send(host.arrangement, letter('s')) && host.message == "Voice has no instrument to play" && layout() == silent,
+            "A track without an instrument gave no message or a shortcut");
+    host.roll.release_key('s');
+    require(send(host.arrangement, juce::KeyPress('k', juce::ModifierKeys::ctrlModifier, 0)) && !host.roll.typing_keyboard &&
+            send(host.arrangement, letter('a')) && host.arrangement.automation, "Ctrl+K did not turn the instrument mode off");
+    host.dispatch(automation_view);
+
+    // The narrowest window keeps the lamp clear of its neighbours.
+    for (const int width : {850, 999, 1000, 1050, 1280, 1920}) {
+        host.setSize(width, 600);
+        require(host.keys_button.getWidth() >= KeysLamp::least_width && host.keys_button.getX() >= host.playback_target.getRight() &&
+                host.keys_button.getRight() <= host.effective_tempo.getX() && host.snap.getRight() <= host.audio_button.getX() &&
+                host.audio_button.getWidth() >= 60 && host.elapsed.isVisible() == (width >= 1000),
+                "The lamp does not fit the transport");
+    }
 }
 
 // Audio choices wait for Apply, and a device that fails leaves the previous one in use.
@@ -2300,6 +2436,7 @@ bool Workspace::verify(const juce::File& folder) {
             const auto prior = model.view.revision;
             engine.count_in = true;
             engine.verify_stamp = 1000000;
+            studio->dispatch(typing_keys);
             studio->dispatch(record_midi);
             for (int attempt = 0; attempt < 4000 && !engine.running(); ++attempt) {
                 studio->timerCallback();
@@ -2316,7 +2453,7 @@ bool Workspace::verify(const juce::File& folder) {
             for (int i = 0; i < 2000 && engine.counting(); ++i) advance(1);
             require(!engine.counting() && engine.position().value == 0, "Count-in moved the playhead");
             advance(10);
-            require(studio->roll.press_key('Z'), "Typing on an empty track failed");
+            require(studio->roll.typing_key(juce::KeyPress('Z')), "Typing on an empty track failed");
             advance(50);
             require(model.view.revision == prior && !engine.midi_pass()->capture.events().empty(), "Held note was lost or committed early");
             studio->roll.release_key('Z');
@@ -2330,6 +2467,8 @@ bool Workspace::verify(const juce::File& folder) {
                     (clock.tick({28800}).value - clock.tick({4800}).value)) <= 1, "Typing release missed the held length");
             model.selection.choose(destination, model.view.project->tracks.front().clips.front().id, false);
             model.publish();
+            studio->show_piano = true;
+            studio->resized();
             studio->roll.set_recording(true);
             studio->roll.step_cursor = 0;
             studio->roll.snap = 120;
@@ -2361,6 +2500,7 @@ bool Workspace::verify(const juce::File& folder) {
         }
         verify_project_files(run);
         verify_settings(run);
+        verify_instrument_mode(run);
         verify_audio_settings(run);
         dispatch(pattern_library);
         show_channel_rack();
@@ -2631,6 +2771,8 @@ bool Workspace::verify(const juce::File& folder) {
             std::vector<unsigned> ended;
             roll.live_key = [&](unsigned value, unsigned strength) { (strength ? heard : ended).push_back(value); };
             const auto typed_base = state.view.revision;
+            require(!roll.typing_keyboard && !roll.keyPressed(juce::KeyPress('z')) && heard.empty(), "Instrument mode was not off at first");
+            dispatch(typing_keys);
             require(roll.typing_keyboard && roll.keyPressed(juce::KeyPress('z')) && heard == std::vector<unsigned>{48} &&
                     state.view.revision == typed_base, "Typing Z did not play C3 without editing");
             require(roll.press_key('Z') && heard.size() == 1, "Keyboard auto-repeat replayed a held key");
@@ -2641,7 +2783,7 @@ bool Workspace::verify(const juce::File& folder) {
             require(!roll.keyPressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)) && heard.size() == 2,
                     "Ctrl shortcuts were captured as notes");
             require(roll.press_key('Z') && roll.press_key('C'), "Typing chord unavailable");
-            roll.focusLost(juce::Component::focusChangedDirectly);
+            key_watch.follow(nullptr);
             require(ended.size() == heard.size(), "Focus loss left typing keys held");
             require(roll.press_key('Z'), "Typing did not resume after focus loss");
             require(roll.keyPressed(juce::KeyPress(juce::KeyPress::pageUpKey)) && roll.keyboard_base == 60,
@@ -2672,6 +2814,7 @@ bool Workspace::verify(const juce::File& folder) {
             }
             api(recorded);
             dispatch(record_keys);
+            dispatch(typing_keys);
             roll.live_key = std::move(previous_live_key);
             require(!roll.recording, "Record Keys did not disarm");
             roll.audition = [&](unsigned value, unsigned) { preview_pitch = value; };

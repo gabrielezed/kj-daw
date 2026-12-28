@@ -127,7 +127,7 @@ private:
     static bool passes(const juce::KeyPress& key) {
         const auto code = key.getKeyCode();
         if (key.getModifiers().isCommandDown() || key.getModifiers().isCtrlDown())
-            return juce::String("zysnormb,").containsChar(juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(code)));
+            return juce::String("zysnormbk,").containsChar(juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(code)));
         return code == juce::KeyPress::tabKey || code == juce::KeyPress::spaceKey || code == juce::KeyPress::homeKey ||
                code == juce::KeyPress::endKey || code == juce::KeyPress::F4Key;
     }
