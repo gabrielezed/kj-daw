@@ -201,9 +201,20 @@ public:
     DeviceState capture() const override { return {}; }
 };
 
-// The devices of the project, where those that run in a process of their own are replaced by silent ones without delay or
-// tail. Empty when the project has none. Must not outlive `devices`.
-std::unique_ptr<const DeviceCatalog> without_processes(const Project& project, const DeviceCatalog& devices) {
+// Plug-ins run in a process of their own or need the thread of their host. Counting has neither.
+bool hosted(const InstrumentProvider& provider) {
+    const auto& owner = provider.affinity;
+    return provider.isolated_processing || owner.construct || owner.activate || owner.deactivate || owner.destroy || owner.capture || owner.clear;
+}
+
+struct CountingDevices {
+    std::vector<std::shared_ptr<const InstrumentProvider>> instruments; // The catalog borrows them.
+    DeviceCatalog catalog;
+};
+
+// The devices of the project, where plug-ins are replaced by silent ones without delay or tail. Empty when the project has
+// none. Must not outlive `devices`.
+std::unique_ptr<const CountingDevices> without_processes(const Project& project, const DeviceCatalog& devices) {
     std::map<std::string_view, const InstrumentProvider*> instruments, effects;
     const auto use = [](auto& into, const InstrumentProvider* provider) { if (provider) into.emplace(provider->id, provider); };
     const auto inserts = [&](const std::vector<Insert>& chain) {
@@ -215,24 +226,25 @@ std::unique_ptr<const DeviceCatalog> without_processes(const Project& project, c
     }
     for (const auto& group : project.groups) inserts(group.inserts);
     inserts(project.master_inserts);
-    const auto isolated = [](const auto& entry) { return entry.second->isolated_processing; };
-    if (std::ranges::none_of(instruments, isolated) && std::ranges::none_of(effects, isolated)) return {};
+    const auto is_hosted = [](const auto& entry) { return hosted(*entry.second); };
+    if (std::ranges::none_of(instruments, is_hosted) && std::ranges::none_of(effects, is_hosted)) return {};
     use(instruments, devices.find(devices.default_type()));
     use(instruments, devices.find(devices.historical().type));
     const auto counted = [](const InstrumentProvider& provider) {
-        if (!provider.isolated_processing) return std::shared_ptr<const InstrumentProvider>(std::shared_ptr<const void>{}, &provider);
+        if (!hosted(provider)) return std::shared_ptr<const InstrumentProvider>(std::shared_ptr<const void>{}, &provider);
         auto copy = std::make_shared<InstrumentProvider>(provider);
         copy->affinity = {};
         copy->create_processor = [](const DeviceState&, ProcessorSetup) { return std::make_unique<StandIn>(); };
         return std::shared_ptr<const InstrumentProvider>(std::move(copy));
     };
-    std::vector<const InstrumentProvider*> native;
-    for (const auto& [id, provider] : instruments) if (!provider->isolated_processing) native.push_back(provider);
-    auto catalog = std::make_unique<DeviceCatalog>(native, devices.default_type(), devices.historical());
-    for (const auto& [id, provider] : instruments) if (provider->isolated_processing) catalog->admit(counted(*provider));
-    for (const auto* effect : devices.effects()) catalog->register_effect(*effect);
-    for (const auto& [id, provider] : effects) catalog->admit_effect(counted(*provider));
-    return catalog;
+    // The default instrument may be a plug-in too, so the catalog starts with all of them.
+    std::vector<std::shared_ptr<const InstrumentProvider>> owned;
+    std::vector<const InstrumentProvider*> known;
+    for (const auto& [id, provider] : instruments) known.push_back(owned.emplace_back(counted(*provider)).get());
+    auto counting = std::make_unique<CountingDevices>(std::move(owned), DeviceCatalog(known, devices.default_type(), devices.historical()));
+    for (const auto* effect : devices.effects()) counting->catalog.register_effect(*effect);
+    for (const auto& [id, provider] : effects) counting->catalog.admit_effect(counted(*provider));
+    return counting;
 }
 
 // With `counting`, plug-ins are stand-ins: the work is the least that the render can need, and a range offered instead must
@@ -383,7 +395,7 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     if (const auto counted = without_processes(project, devices)) {
         auto alone = config;
         alone.domain = nullptr;
-        (void)prepare_render(project, alone, *counted, retain_pcm, stop, true);
+        (void)prepare_render(project, alone, counted->catalog, retain_pcm, stop, true);
     }
     return prepare_render(project, config, devices, retain_pcm, stop, false);
 }

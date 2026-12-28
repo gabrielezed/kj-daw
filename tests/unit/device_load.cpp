@@ -164,16 +164,21 @@ TEST_CASE("A slow device shows a higher load than its neighbors", "[unit][audio]
 TEST_CASE("An oversized render is refused before any plug-in process starts", "[unit][audio][load]") {
     DeviceCatalog catalog{{&kj::test::pulse_fixture()}, "test.pulse"};
     catalog.admit_effect(busy("test.hosted", 0, true, 2'000));
+    // Runs in this process, but on the terms of the host, like a plug-in that is not isolated.
+    auto owned = std::make_shared<InstrumentProvider>(*busy("test.owned", 0));
+    owned->affinity.clear = true;
+    catalog.admit_effect(std::move(owned));
     constexpr std::int64_t length = 60 * bar; // 120 seconds.
     auto project = song(catalog, length);
     for (std::uint64_t i = 0; i < 8; ++i) {
-        insert(catalog, project.tracks[0].inserts, 10 + i, "test.hosted");
+        insert(catalog, project.tracks[0].inserts, 10 + i, i ? "test.hosted" : "test.owned");
         insert(catalog, project.master_inserts, 20 + i, "test.hosted");
     }
     validate(project);
+    ProcessorDomain domain;
     constexpr unsigned rate = 192'000;
     const auto prepare = [&](std::int64_t first, std::int64_t last) {
-        return prepare_production_render(project, {rate, TickRange{{first}, {last}}, true}, catalog, true, {});
+        return prepare_production_render(project, {rate, TickRange{{first}, {last}}, true, &domain}, catalog, true, {});
     };
     for (const auto first : {std::int64_t{0}, 20 * bar}) {
         CAPTURE(first);
