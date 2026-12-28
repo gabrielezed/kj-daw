@@ -55,24 +55,18 @@ private:
     struct Port final : juce::MidiInputCallback {
         LiveInputs* bus{};
         unsigned index{};
-        std::atomic<unsigned> filter{17};
-        std::atomic<std::uint64_t> last{};
+        MidiReceiver receiver;
         std::unique_ptr<juce::MidiInput> device;
         void handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& data) override {
-            const auto time = midi_time();
-            const auto event = parse_midi_input({data.getRawData(), static_cast<std::size_t>(data.getRawDataSize())}, time);
-            if (!event) return;
-            last.store(time);
-            const auto channel = filter.load();
-            if ((!channel || channel == event->channel) && !bus->queues[index].push(*event))
+            if (!receiver.receive(bus->queues[index], {data.getRawData(), static_cast<std::size_t>(data.getRawDataSize())},
+                                  midi_time()))
                 bus->overload.store(true);
         }
         void close() {
-            filter.store(17);
             if (device) {
                 device->stop();
                 device.reset();
-                bus->queues[index].reset();
+                receiver.disconnect(bus->queues[index]);
             }
         }
     };
@@ -88,8 +82,7 @@ private:
     void route_ports() {
         for (std::size_t i = 0; i < ports.size(); ++i) {
             const auto& id = owners[i];
-            const auto wanted = enabled.contains(id) && (route.input.empty() || route.input == id) ? route.channel : 17u;
-            if (ports[i].filter.exchange(wanted) != wanted) inputs.queues[i+1].reset();
+            ports[i].receiver.route(inputs.queues[i+1], route, id, enabled.contains(id));
         }
     }
     void poll(std::stop_token stop) {
@@ -126,7 +119,7 @@ private:
                     guard.lock();
                 }
                 row.opened = port.device != nullptr;
-                row.active = midi_time() - port.last.load() < 250000;
+                row.active = port.receiver.active(midi_time());
             }
             inventory = std::move(list);
             route_ports();

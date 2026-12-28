@@ -2528,8 +2528,13 @@ bool Workspace::verify(const juce::File& folder) {
             require(ended == heard, "Typing releases did not reach the live instrument");
             require(!roll.keyPressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)) && heard.size() == 2,
                     "Ctrl shortcuts were captured as notes");
+            require(roll.press_key('Z') && roll.press_key('C'), "Typing chord unavailable");
+            roll.focusLost(juce::Component::focusChangedDirectly);
+            require(ended.size() == heard.size(), "Focus loss left typing keys held");
+            require(roll.press_key('Z'), "Typing did not resume after focus loss");
             require(roll.keyPressed(juce::KeyPress(juce::KeyPress::pageUpKey)) && roll.keyboard_base == 60,
                     "Page Up did not raise the typing keyboard octave");
+            require(ended.size() == heard.size(), "Octave change left a key held");
             require(roll.keyPressed(juce::KeyPress(juce::KeyPress::pageDownKey)) && roll.keyboard_base == 48,
                     "Page Down did not lower the typing keyboard octave");
             dispatch(record_keys);

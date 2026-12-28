@@ -440,7 +440,7 @@ void LiveMonitor::play(std::span<const ProcessorEvent> events, std::span<float> 
 }
 
 void LiveMonitor::render(LiveInputs& inputs, std::uint64_t us, MixScratch& work, std::span<float> left,
-                         std::span<float> right, bool closing) noexcept {
+                         std::span<float> right, bool closing, bool dry_only) noexcept {
     const auto events = performance.collect(inputs, us, plan.rate, static_cast<unsigned>(left.size()), closing);
     if (!events.empty() || performance.held()) remaining = tail;
     if (!remaining) return;
@@ -462,6 +462,13 @@ void LiveMonitor::render(LiveInputs& inputs, std::uint64_t us, MixScratch& work,
                 processor->instance->process({frame, plan.timing.tick({frame}), plan.timing.tempo_at(plan.timing.tick({frame})),
                     4, 4, false, work.deadline}, block, l, r);
         } else play(block, l, r);
+        if (dry_only) {
+            std::ranges::copy(l, left.subspan(at, n).begin());
+            std::ranges::copy(r, right.subspan(at, n).begin());
+            at += n;
+            frame += n;
+            continue;
+        }
         work.live_left = l;
         work.live_right = r;
         work.live_channel = channel;
@@ -1134,7 +1141,6 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         std::fill_n(work.buses[i].right.begin(), right.size(), 0.0f);
         if constexpr (Profiled) record(profile->group_node[i], g_clear_t0, false);
     }
-    if (!work.live_left.empty()) work.active[channels++] = work.live_channel;
     for (const auto& track : plan.processors) work.active[channels++] = track.channel;
     // Regions are grouped by channel in track order. Admit each region-only channel once.
     auto admitted = none;
@@ -1144,6 +1150,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             work.active[channels++] = item.channel;
         admitted = item.channel;
     }
+    if (!work.live_left.empty() && channels < work.active.size()) work.active[channels++] = work.live_channel;
     for (const auto channel : plan.effect_channels)
         if (channels < work.active.size()) work.active[channels++] = channel;
     for (const auto channel : mix.compensated_channels)
@@ -1268,10 +1275,6 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         std::ranges::fill(mono, 0.0f);
         auto other = stereo || folder ? std::span(work.right).first(left.size()) : mono;
         if (wide) std::ranges::fill(other, 0.0f);
-        if (!work.live_left.empty() && channel == work.live_channel) {
-            std::ranges::copy(work.live_left, mono.begin());
-            std::ranges::copy(work.live_right, other.begin());
-        }
         for (auto index = work.first[channel]; index != none; index = work.next[index]) {
             const auto& voice = plan.voices[work.voice[index]];
             const auto start = std::max(first, voice.begin);
@@ -1319,6 +1322,13 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                     mono[frame - first] += sample(0) * level;
                     other[frame - first] += sample(meta.channels - 1) * level;
                 }
+            }
+        }
+        // Scheduled sources and live voices drive the same inserts, sidechains and sends.
+        if (!work.live_left.empty() && channel == work.live_channel) {
+            for (std::size_t i = 0; i < mono.size(); ++i) {
+                mono[i] += work.live_left[i];
+                if (stereo) other[i] += work.live_right[i];
             }
         }
         if (folder) {

@@ -80,14 +80,16 @@ public:
     // Any thread. The consumer must issue releases before accepting new notes.
     void reset() noexcept { epoch.fetch_add(1, std::memory_order_release); }
 
-    bool push(MidiInputEvent event) noexcept {
-        const auto generation = epoch.load(std::memory_order_acquire);
+    unsigned generation() const noexcept { return epoch.load(std::memory_order_acquire); }
+
+    bool push(MidiInputEvent event) noexcept { return push(event, generation()); }
+    bool push(MidiInputEvent event, unsigned captured) noexcept {
         const auto next = write.load(std::memory_order_relaxed);
         if (next - read.load(std::memory_order_acquire) == Capacity) {
             reset();
             return false;
         }
-        entries[next % Capacity] = {event, generation};
+        entries[next % Capacity] = {event, captured};
         write.store(next + 1, std::memory_order_release);
         return true;
     }
@@ -98,15 +100,15 @@ public:
     void drain(std::uint64_t block_us, unsigned rate, unsigned frames, Release release, Accept accept) noexcept {
         auto cursor = read.load(std::memory_order_relaxed);
         const auto end = write.load(std::memory_order_acquire);
-        const auto generation = epoch.load(std::memory_order_acquire);
-        if (observed != generation) {
+        const auto current = generation();
+        if (observed != current) {
             release();
-            observed = generation;
+            observed = current;
         }
         unsigned previous{};
         for (; cursor != end; ++cursor) {
             auto entry = entries[cursor % Capacity];
-            if (entry.epoch != generation) continue;
+            if (entry.epoch != current) continue;
             auto& offset = entry.event.message.offset;
             offset = midi_offset(entry.event.arrival_us, block_us, rate, frames);
             if (offset >= frames) break;

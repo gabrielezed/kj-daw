@@ -14,6 +14,37 @@ struct LiveInputs {
     void reset() noexcept { for (auto& queue : queues) queue.reset(); }
 };
 
+// Adapter boundary for a single physical or simulated port. A change to the
+// filter invalidates bytes received under its predecessor, even in flight.
+class MidiReceiver {
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+    static constexpr unsigned disconnected = 17;
+    std::atomic<unsigned> filter{disconnected};
+    std::atomic<std::uint64_t> last{};
+public:
+    void route(MidiInputQueue<>& queue, const MidiRoute& selected, std::string_view id, bool enabled) noexcept {
+        const auto next = enabled && (selected.input.empty() || selected.input == id) ? selected.channel : disconnected;
+        if (filter.exchange(next) != next) queue.reset();
+    }
+    void disconnect(MidiInputQueue<>& queue) noexcept {
+        filter.store(disconnected);
+        last.store(0);
+        queue.reset();
+    }
+    bool active(std::uint64_t time) const noexcept {
+        const auto stamp = last.load();
+        return stamp && time >= stamp && time - stamp < 250000;
+    }
+    bool receive(MidiInputQueue<>& queue, std::span<const std::uint8_t> bytes, std::uint64_t time) noexcept {
+        const auto captured = queue.generation();
+        const auto message = parse_midi_input(bytes, time);
+        if (!message) return true;
+        last.store(time);
+        const auto channel = filter.load();
+        return (channel && channel != message->channel) || queue.push(*message, captured);
+    }
+};
+
 // Bound to one destination, mutated only by the audio consumer. One block of
 // messages is shared by all sources. Reserve room for every possible release.
 class LivePerformance {
@@ -82,10 +113,12 @@ class LiveMonitor {
     std::shared_ptr<ProcessorLane> processor;
     void play(std::span<const ProcessorEvent>, std::span<float>, std::span<float>) noexcept;
 public:
+    TrackId target() const noexcept { return plan.tracks[channel]; }
     bool held() const noexcept { return performance.held(); }
     PlaybackPlan plan;
     MixPlan mix;
     LiveMonitor(const Project&, TrackId, unsigned, const DeviceCatalog&, ProcessorDomain*, std::stop_token = {});
-    void render(LiveInputs&, std::uint64_t, MixScratch&, std::span<float>, std::span<float>, bool closing = false) noexcept;
+    void render(LiveInputs&, std::uint64_t, MixScratch&, std::span<float>, std::span<float>, bool closing = false,
+                bool dry_only = false) noexcept;
 };
 }

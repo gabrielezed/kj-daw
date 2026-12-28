@@ -910,13 +910,27 @@ private:
     std::atomic<MonitorJob*> offered_monitor{}, monitor_hazard{};
     std::atomic<bool> discard_midi{};
 
-    void render_midi(std::uint64_t time, unsigned rate, std::span<float> left, std::span<float> right) noexcept {
+    bool render_midi(std::uint64_t time, unsigned rate, std::span<float> left, std::span<float> right,
+                     const PlaybackPlan* schedule = nullptr) noexcept {
         auto* job = offered_monitor.load();
         monitor_hazard.store(job);
         if (job && offered_monitor.load() == job && job->epoch == device_epoch.load()) {
+            if (schedule) {
+                const auto found = std::ranges::find(schedule->tracks, job->result->target());
+                if (found == schedule->tracks.end() || left.size() > mixer->live_l.size()) {
+                    monitor_hazard.store(nullptr);
+                    return false;
+                }
+                mixer->scratch.live_channel = static_cast<std::uint16_t>(found - schedule->tracks.begin());
+                left = std::span(mixer->live_l).first(left.size());
+                right = std::span(mixer->live_r).first(left.size());
+                std::ranges::fill(left, 0.f);
+                std::ranges::fill(right, 0.f);
+                mixer->shared_input = true;
+            }
             if (job->refresh.load() && !job->result->held()) job->retire.store(true);
             const bool retire = job->retire.load();
-            job->result->render(midi.inputs, time, mixer->scratch, left, right, retire);
+            job->result->render(midi.inputs, time, mixer->scratch, left, right, retire, schedule != nullptr);
             if (retire) offered_monitor.store(nullptr);
         } else if (!job && discard_midi.load()) {
             for (auto& queue : midi.inputs.queues)
@@ -926,6 +940,7 @@ private:
                 });
         }
         monitor_hazard.store(nullptr);
+        return true;
     }
 
     DeviceHosting hosts;
@@ -1062,6 +1077,8 @@ private:
     }
 
     struct MixerRuntime {
+        std::array<float, 8192> live_l{}, live_r{};
+        bool shared_input{};
         MixScratch scratch;
         std::array<StereoLevel, playback_max_tracks + max_groups + 1> peaks{};
         std::array<StereoLevel, playback_max_tracks> from{}, target{};
@@ -1168,6 +1185,18 @@ private:
     }
 
     void audioDeviceStopped() override {
+        // JUCE serializes this with the last I/O callback, including on removal.
+        // Consume a final panic before invalidating the old rate and instance.
+        auto* job = offered_monitor.load();
+        monitor_hazard.store(job);
+        if (job && offered_monitor.load() == job && job->epoch == device_epoch.load()) {
+            std::array<float, 1> l{}, r{};
+            mixer->scratch.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+            job->result->render(midi.inputs, midi_time(), mixer->scratch, l, r, true, true);
+            job->retire.store(true);
+            offered_monitor.store(nullptr);
+        }
+        monitor_hazard.store(nullptr);
         midi.inputs.reset();
         device_epoch.fetch_add(1);
         device_rate.store(0);
@@ -1193,6 +1222,8 @@ private:
         while (second < channels && outputs[second] == nullptr) ++second;
         std::span<float> right = second < channels ? std::span(outputs[second], output.size()) : std::span<float>{};
         const auto position = cursor.read();
+        bool midi_done = false;
+        mixer->shared_input = false;
         bool rendered = false;
         if (position.mode == TransportMode::playing) {
             // The hazard protects the plan once it is still offered afterwards. Each new attempt means a new publication.
@@ -1200,6 +1231,7 @@ private:
             hazard.store(plan);
             for (int attempt = 0; attempt < 8 && offered.load() != plan; ++attempt) hazard.store(plan = offered.load());
             if (plan && offered.load() == plan && plan->epoch == device_epoch.load() && plan->schedule->rate == device_rate.load()) {
+                midi_done = render_midi(midi_time(started), callback_rate, output, right, plan->schedule.get());
                 render_block(*plan, output, right, plan->serial, position);
                 rendered = true;
             }
@@ -1210,7 +1242,7 @@ private:
             continuous = false;
             compensation_state.store(0, std::memory_order_relaxed);
         }
-        render_midi(midi_time(started), callback_rate, output, right);
+        if (!midi_done) render_midi(midi_time(started), callback_rate, output, right);
         render_audition(output, right);
         for (auto channel : {output, right})
             for (auto& sample : channel) sample = silent ? 0.0f : std::clamp(sample, -1.0f, 1.0f);
@@ -1381,11 +1413,18 @@ private:
             if (live.loop_frames) count = static_cast<std::size_t>(std::min<std::uint64_t>(count, live.loop_frames - next_frame));
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
-            if (!mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
+            if (work.shared_input) {
+                work.scratch.live_left = std::span(work.live_l).subspan(offset, count);
+                work.scratch.live_right = std::span(work.live_r).subspan(offset, count);
+            }
+            const bool valid_timing = mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
                     {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames,
                      std::span<const SendLevel>(work.sends_from).first(channels * max_sends),
                      std::span(work.groups_from).first(live.mix.groups.size()), level, work.item,
-                     std::span<const float>(work.polarity_from).first(channels)}, tap.get())) {
+                     std::span<const float>(work.polarity_from).first(channels)}, tap.get());
+            work.scratch.live_left = {};
+            work.scratch.live_right = {};
+            if (!valid_timing) {
                 // The compensation no longer matches the processors. Suppress the callback, hold the
                 // cursor and invalidate the epoch.
                 continuous = false;

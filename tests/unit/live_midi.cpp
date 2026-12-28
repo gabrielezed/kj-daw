@@ -208,3 +208,72 @@ TEST_CASE("Live capacity reserves all releases across input ports", "[unit][live
     CHECK(std::ranges::count(events, true, &ProcessorEvent::on) == 64);
     CHECK(std::ranges::count_if(events, [](auto e){ return !e.on && e.kind == ProcessorEventKind::note; }) == 64);
 }
+
+TEST_CASE("A port reconnects without carrying notes across a channel or input change", "[unit][live-midi]") {
+    MidiReceiver receiver;
+    LivePerformance live;
+    auto bus = std::make_unique<LiveInputs>();
+    auto& port = bus->queues[1];
+    const MidiRoute route{"x", "y", 3};
+    const std::uint8_t on[]{0x92, 48, 96}, other[]{0x91, 48, 96}, clock[]{0xf8};
+    unsigned starts{}, ends{};
+    const auto drain = [&] {
+        for (auto event : live.collect(*bus, 100000, 48000, 256))
+            if (event.kind == ProcessorEventKind::note) ++(event.on ? starts : ends);
+    };
+    receiver.route(port, route, "x", true);
+    for (int i = 0; i < 500; ++i) REQUIRE(receiver.receive(port, clock, 1));
+    CHECK_FALSE(receiver.active(100));
+    REQUIRE(receiver.receive(port, other, 1));
+    CHECK(receiver.active(100));
+    drain();
+    CHECK(starts == 0);
+    for (unsigned reason = 0; reason < 4; ++reason) {
+        receiver.route(port, route, "x", true);
+        REQUIRE(receiver.receive(port, on, 1));
+        drain();
+        CHECK(starts == reason + 1);
+        const auto stale = port.generation();
+        if (!reason) receiver.disconnect(port);
+        if (reason == 1) receiver.route(port, route, "x", false);
+        if (reason == 2) receiver.route(port, route, "z", true);
+        if (reason == 3) receiver.route(port, {"x", "y", 4}, "x", true);
+        REQUIRE(port.push(message({0x92, 48, 96}), stale));
+        drain();
+        CHECK(starts == ends);
+        CHECK_FALSE(live.held());
+    }
+}
+
+TEST_CASE("Live voices enter the scheduled channel before polarity, mute and routing across wraps", "[audio][live-midi]") {
+    const auto catalog = make_application_devices();
+    Project song{"Play", 120000, 4, {{{1}, "Keys", {{{2}, "Rest first", {}, {1920}, {1}}}}},
+                 {{{1}, "Line", {1920}, {{{3}, {{960}, {480}, 68, 96}}}}}, 2};
+    const auto plan = prepare_playback(song, 48000, catalog);
+    const auto normal = prepare_mix(song, plan, true);
+    auto& track = song.tracks.front();
+    LiveMonitor monitor(song, track.id, 48000, catalog, nullptr);
+    track.mix.inverted = true;
+    const auto inverted = prepare_mix(song, plan, true);
+    track.mix.mute = true;
+    const auto muted = prepare_mix(song, plan, true);
+    auto bus = std::make_unique<LiveInputs>();
+    auto scratch = std::make_unique<MixScratch>();
+    REQUIRE(bus->queues[1].push(message({0x90, 60, 110})));
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        std::array<float, 256> dry_l{}, dry_r{}, l{}, r{};
+        monitor.render(*bus, 100000, *scratch, dry_l, dry_r, false, true);
+        scratch->live_left = dry_l;
+        scratch->live_right = dry_r;
+        scratch->live_channel = 0;
+        REQUIRE(mix_stereo(plan, normal, 0, l, r, *scratch));
+        REQUIRE(std::ranges::any_of(l, [](float sample) { return sample != 0; }));
+        const auto heard = l;
+        REQUIRE(mix_stereo(plan, inverted, 0, l, r, *scratch));
+        CHECK(std::ranges::equal(l, heard, [](float x, float y) { return x == -y; }));
+        REQUIRE(mix_stereo(plan, muted, 0, l, r, *scratch));
+        CHECK(std::ranges::all_of(l, [](float sample) { return sample == 0; }));
+        scratch->live_left = {};
+        scratch->live_right = {};
+    }
+}
