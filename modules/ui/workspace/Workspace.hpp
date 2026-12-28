@@ -303,12 +303,11 @@ private:
     // HISTORY-001 versions. The panel lives in versions_window while it is open.
     VersionsPanel* versions_panel{};
     RelationsPanel* relations_panel{}; // Lives in relations_window while it is open.
-    bool keep_track_layout{};
     void show_versions();
     void show_relations();
     void refresh_versions();
     bool version_action(const std::function<void(ProjectStorage&)>& action);
-    void open_version(ProjectStorage&, const std::string& id);
+    void change_music(ProjectStorage&, const std::string& checkpoint, MusicOrigin to, const std::string& reason, const std::string& step);
     EditorSession fx_session;
     std::uint64_t fx_owner{}, fx_editor_id{}, fx_generation{};
     SlotId fx_slot{};

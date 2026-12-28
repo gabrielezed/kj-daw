@@ -1859,9 +1859,9 @@ std::shared_ptr<const Project> Session::past(Revision revision) const {
     return past_[past_.size() - static_cast<std::size_t>(state_.revision - revision)].project;
 }
 
-void Session::remember(Steps& steps, std::shared_ptr<const Project> project, std::string name) {
+void Session::remember(Steps& steps, std::shared_ptr<const Project> project, std::string name, std::optional<MusicOrigin> origin) {
     const auto bytes = estimated_bytes(*project);
-    steps.push_back({std::move(project), std::move(name), bytes});
+    steps.push_back({std::move(project), std::move(name), bytes, std::move(origin)});
     std::size_t total = 0;
     for (const auto& entry : steps) total += entry.bytes;
     while (steps.size() > history_capacity || (steps.size() > history_floor && total > history_budget_bytes)) {
@@ -1911,7 +1911,50 @@ EditResult Session::amend(Revision base, std::span<const Command> commands, Batc
     return result;
 }
 
-Snapshot Session::restore(Revision base, Steps& source, Steps& destination) {
+EditResult Session::replace(Revision base, Project music, const MusicOrigin& here, const std::string& name) {
+    if (name.size() > max_step_name_bytes || !valid_name(name)) throw Error(ErrorCode::invalid, "A step name needs 1 to 64 UTF-8 bytes without control characters");
+    const std::scoped_lock lock(mutex_);
+    check_base(base);
+    const auto& current = *state_.project;
+    carry_solo(music, current); // Solo belongs to who is listening, not to the version.
+    music.next_id = std::max(music.next_id, current.next_id);
+    music.next_source_id = std::max(music.next_source_id, current.next_source_id);
+    music.next_timing_id = std::max(music.next_timing_id, current.next_timing_id);
+    music.next_asset_id = std::max(music.next_asset_id, current.next_asset_id);
+    // Recordings that both hold stay in memory once.
+    for (auto& asset : music.assets)
+        for (const auto& held : current.assets)
+            if (held.content && held.metadata == asset.metadata) { asset.content = held.content; break; }
+    upgrade_effects(music, devices_);
+    auto result = conclude(state_, std::make_shared<Project>(std::move(music)), {}, {}, {}, {});
+    // The step is kept even when the music is equal, because it also changes the variant.
+    result.state.revision = state_.revision + 1;
+    remember(undo_, state_.project, name, here);
+    redo_.clear();
+    advance(result.state);
+    return result;
+}
+
+std::optional<MusicOrigin> Session::step_origin(bool redo) const {
+    const std::scoped_lock lock(mutex_);
+    const auto& steps = redo ? redo_ : undo_;
+    return steps.empty() ? std::nullopt : steps.back().origin;
+}
+
+void Session::rename_origin(const std::string& variant, const std::string& to) {
+    const std::scoped_lock lock(mutex_);
+    for (auto* steps : {&undo_, &redo_})
+        for (auto& entry : *steps)
+            if (entry.origin && entry.origin->variant == variant) entry.origin->variant = to;
+}
+
+void Session::forget_origins() {
+    const std::scoped_lock lock(mutex_);
+    for (auto* steps : {&undo_, &redo_})
+        for (auto& entry : *steps) entry.origin.reset();
+}
+
+Snapshot Session::restore(Revision base, Steps& source, Steps& destination, const MusicOrigin& here) {
     check_base(base);
     if (source.empty()) throw Error(ErrorCode::history, "No history entry available");
     auto candidate = std::make_shared<Project>(*source.back().project);
@@ -1921,7 +1964,7 @@ Snapshot Session::restore(Revision base, Steps& source, Steps& destination) {
     candidate->next_timing_id = state_.project->next_timing_id;
     candidate->next_asset_id = state_.project->next_asset_id;
     upgrade_effects(*candidate, devices_);
-    remember(destination, state_.project, source.back().name);
+    remember(destination, state_.project, source.back().name, source.back().origin ? std::optional(here) : std::nullopt);
     source.pop_back();
     advance({state_.revision + 1, std::move(candidate)});
     return state_;
@@ -1930,8 +1973,14 @@ Snapshot Session::restore(Revision base, Steps& source, Steps& destination) {
 SessionHistory Session::history() const {
     const std::scoped_lock lock(mutex_);
     SessionHistory result;
-    for (const auto& entry : undo_) result.undo.push_back(entry.project);
-    for (const auto& entry : redo_) result.redo.push_back(entry.project);
+    const auto keep = [](const Steps& steps, std::vector<std::shared_ptr<const Project>>& kept) {
+        for (const auto& entry : steps) {
+            if (entry.origin) kept.clear(); // The step itself and those behind it.
+            else kept.push_back(entry.project);
+        }
+    };
+    keep(undo_, result.undo);
+    keep(redo_, result.redo);
     return result;
 }
 
@@ -1948,14 +1997,14 @@ void Session::restore_history(const SessionHistory& history) {
     for (const auto& entry : history.redo) remember(redo_, entry);
 }
 
-Snapshot Session::undo(Revision base) {
+Snapshot Session::undo(Revision base, const MusicOrigin& here) {
     const std::scoped_lock lock(mutex_);
-    return restore(base, undo_, redo_);
+    return restore(base, undo_, redo_, here);
 }
 
-Snapshot Session::redo(Revision base) {
+Snapshot Session::redo(Revision base, const MusicOrigin& here) {
     const std::scoped_lock lock(mutex_);
-    return restore(base, redo_, undo_);
+    return restore(base, redo_, undo_, here);
 }
 
 } // namespace kj

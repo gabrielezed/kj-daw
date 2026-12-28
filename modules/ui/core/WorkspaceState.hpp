@@ -231,6 +231,22 @@ public:
         publish();
     }
 
+    // Where the working music comes from. Empty without a file to keep versions in.
+    MusicOrigin origin() const {
+        if (!storage) return {};
+        const auto versions = storage->versions();
+        const auto current = std::ranges::find(versions.variants, versions.current, &Variant::name);
+        return {versions.current, current == versions.variants.end() ? std::string{} : current->head, version_base};
+    }
+    // HISTORY-006: other music takes the place of the working music in the open session. It is one undo step, which also
+    // returns to the variant. Playback, selection and undo go on. The caller has checkpointed the working state.
+    void switch_music(Project project, const MusicOrigin& to, const std::string& step) {
+        require_synchronized();
+        const auto here = origin();
+        move_to(to, here, [&] { view = session->replace(view.revision, std::move(project), here, step).state; });
+        publish();
+    }
+
     // HISTORY-001: puts a stored version in place of the working project. The file on disk is unchanged,
     // so the workspace stays attached to it and reports unsaved changes against the saved state.
     void restore_version(Project project, const std::string& variant = {}) {
@@ -304,6 +320,7 @@ public:
         if (storage != owner) {
             ++history_epoch;
             version_base.clear();
+            session->forget_origins(); // The new file has variants of its own.
         }
         storage = std::move(owner);
     }
@@ -344,7 +361,14 @@ public:
     }
     void history(bool redo, Revision base) {
         require_synchronized();
-        view = redo ? session->redo(base) : session->undo(base);
+        const auto to = session->step_origin(redo);
+        if (to && !storage) throw Error(ErrorCode::conflict, "This step belongs to another variant of a file that is no longer open");
+        const auto here = to ? origin() : MusicOrigin{};
+        const auto step = [&] { view = redo ? session->redo(base, here) : session->undo(base, here); };
+        if (to) {
+            move_to(*to, here, step);
+            ++history_epoch;
+        } else step();
         publish();
     }
     void history(bool redo) { history(redo, view.revision); }
@@ -358,6 +382,12 @@ public:
     std::shared_ptr<const Project> past(Revision revision) const { return session->past(revision); }
     bool history_available(bool redo) const { return redo ? session->can_redo() : session->can_undo(); }
     std::string step_name(bool redo) const { return session->step_name(redo); }
+    // Undo or redo would put other music in place and may change the variant.
+    bool step_changes_music(bool redo) const { return session->step_origin(redo).has_value(); }
+    void rename_variant(const std::string& name, const std::string& to) {
+        storage->rename_variant(name, to);
+        session->rename_origin(name, to);
+    }
     void publish() {
         if (indexed != view.project) {
             if (!indexed || indexed->tempos != view.project->tempos)
@@ -446,6 +476,28 @@ public:
     }
 
 private:
+    // Selects the variant, then installs the music. When either fails, the variant and the music stay as they were.
+    template<class Install> void move_to(const MusicOrigin& to, const MusicOrigin& here, Install&& install) {
+        const bool moved = to.variant != here.variant;
+        bool created = false;
+        if (moved) {
+            const auto versions = storage->versions();
+            created = std::ranges::find(versions.variants, to.variant, &Variant::name) == versions.variants.end();
+            // A variant removed since then comes back at the checkpoint that it had.
+            if (created) storage->create_variant(to.variant, to.checkpoint);
+            else storage->select_variant(to.variant);
+        }
+        try { install(); }
+        catch (...) {
+            if (moved) try {
+                storage->select_variant(here.variant);
+                if (created) storage->remove_variant(to.variant);
+            } catch (const std::exception&) {} // Report why the music did not change.
+            throw;
+        }
+        version_base = to.opened;
+    }
+
     std::unique_ptr<Session> session;
     std::shared_ptr<const Project> saved;
     std::shared_ptr<ProjectStorage> storage;

@@ -703,6 +703,34 @@ std::string ProjectStorage::history_token(const VersionHistory& history, std::ui
     return text_digest(contents);
 }
 
+namespace {
+// The document of a checkpoint. Its audio is not resolved.
+Project stored_project(const HistoryFiles& files, const Checkpoint& checkpoint) {
+    validate_recovery_directory(files.objects);
+    const auto bytes = files.get(files.objects / checkpoint.snapshot, project_bytes);
+    if (text_digest(bytes) != checkpoint.snapshot) damaged_history();
+    std::istringstream input(bytes);
+    return read_project(input);
+}
+
+Project with_counters(Project project, const Project& other) {
+    project.next_id = other.next_id;
+    project.next_source_id = other.next_source_id;
+    project.next_timing_id = other.next_timing_id;
+    project.next_asset_id = other.next_asset_id;
+    return project;
+}
+} // namespace
+
+bool ProjectStorage::holds(const std::string& id, const Project& project) const {
+    const HistoryFiles files(impl_->target);
+    const auto history = read_history(files);
+    const auto found = std::ranges::find(history.checkpoints, id, &Checkpoint::id);
+    if (found == history.checkpoints.end()) return false;
+    const auto snapshot = snapshot_id(project);
+    return found->snapshot == snapshot || snapshot_id(with_counters(stored_project(files, *found), project)) == snapshot;
+}
+
 Checkpoint ProjectStorage::checkpoint(const Project& project, const std::string& name, const std::string& author) {
     check_version_name(name, "Checkpoint");
     if (author.size() > max_version_name_bytes) throw Error(ErrorCode::invalid, "Checkpoint author is too long");
@@ -718,6 +746,9 @@ Checkpoint ProjectStorage::checkpoint(const Project& project, const std::string&
     if (!line.head.empty()) {
         const auto head = std::ranges::find(history.checkpoints, line.head, &Checkpoint::id);
         if (head->snapshot == snapshot) return *head;
+        // A switch of variant raises the ID counters without changing the music. That needs no new checkpoint.
+        if (regular_file_exists(files.objects / head->snapshot) &&
+            snapshot_id(with_counters(stored_project(files, *head), project)) == snapshot) return *head;
     }
     if (history.checkpoints.size() >= max_checkpoints) throw Error(ErrorCode::limit, "The version history is full");
     // Media first, then the document, the checkpoint and finally the moved head.
@@ -753,11 +784,7 @@ Project ProjectStorage::open_version(const std::string& id) const {
     const auto history = read_history(files);
     const auto found = std::ranges::find(history.checkpoints, id, &Checkpoint::id);
     if (found == history.checkpoints.end()) throw Error(ErrorCode::missing, "Checkpoint does not exist");
-    validate_recovery_directory(files.objects);
-    const auto bytes = files.get(files.objects / found->snapshot, project_bytes);
-    if (text_digest(bytes) != found->snapshot) damaged_history();
-    std::istringstream input(bytes);
-    auto project = read_project(input);
+    auto project = stored_project(files, *found);
     resolve_assets(project, impl_->target);
     return project;
 }

@@ -3180,14 +3180,14 @@ bool Workspace::verify(const juce::File& folder) {
             versions_panel->type("Arranged");
             versions_panel->save_checkpoint("Arranged");
             require(versions_panel->visible_checkpoints() == 1, "Saving a checkpoint did not list it");
-            const auto arranged = text_of(*state.view.project);
             state.commit({AddTrack{"Version extra"}});
             require(keyPressed(juce::KeyPress('s', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&
                     versions_panel->visible_checkpoints() == 2, "Ctrl+Alt+S did not add a checkpoint");
             versions_panel->select(1);
             const auto older = versions_panel->selected()->id;
             versions_panel->open_version(older);
-            require(text_of(*state.view.project) == arranged && state.dirty() && state.writer(),
+            // The ID counters stay raised, so that new entities never reuse an ID of the version that was open.
+            require(state.writer()->holds(older, *state.view.project) && state.dirty() && state.writer(),
                     "Opening a version did not restore it as unsaved changes");
             require(versions_panel->visible_checkpoints() == 2, "Opening an unchanged state added a checkpoint");
             const auto opened = older;
@@ -3197,8 +3197,17 @@ bool Workspace::verify(const juce::File& folder) {
             require(stored.current == "Sparse" && stored.variants.size() == 2 && stored.checkpoints.size() == 2 &&
                     stored.variants.back().head == opened, "A new variant did not start from the open version");
             require(image(*versions_window, run.getChildFile("versions.png"), 1.0f), "Cannot capture Versions");
+            // HISTORY-006: the switch is one undo step in the same session.
+            const auto session = state.generation;
             versions_panel->select_variant("Main");
             require(state.view.project->tracks.back().name == "Version extra", "Switching variant did not open its latest version");
+            require(state.generation == session && state.step_name(false) == "Variant: Main", "Switching variant restarted the session");
+            dispatch(undo);
+            require(state.writer()->versions().current == "Sparse" &&
+                    state.view.project->tracks.back().name != "Version extra", "Undo did not return to the variant");
+            dispatch(redo);
+            require(state.writer()->versions().current == "Main" && state.view.project->tracks.back().name == "Version extra",
+                    "Redo did not switch the variant again");
             versions_window.reset();
             versions_panel = nullptr;
         }
