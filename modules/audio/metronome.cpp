@@ -36,13 +36,14 @@ void ClickSound::render(std::span<const Click> clicks, std::uint64_t first, std:
     auto next = std::ranges::lower_bound(clicks, first, {}, &Click::frame);
     for (std::size_t i = 0; i < left.size(); ++i) {
         if (next != clicks.end() && next->frame == first + i) {
-            playing_ = next->accent ? &accent_ : &sound_;
+            accented_ = next->accent;
             place_ = 0;
             while (next != clicks.end() && next->frame <= first + i) ++next;
         }
-        if (place_ >= playing_->size()) continue;
-        left[i] += (*playing_)[place_];
-        if (!right.empty()) right[i] += (*playing_)[place_];
+        if (place_ >= sound_.size()) continue;
+        const auto sample = (accented_ ? accent_ : sound_)[place_];
+        left[i] += sample;
+        if (!right.empty()) right[i] += sample;
         ++place_;
     }
 }
