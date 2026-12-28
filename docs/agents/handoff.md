@@ -16,7 +16,7 @@ Keep owner projects, listening archives and builds. Pushes upload a `KJ-windows-
 - **API-004-EXPORT, TIME-003** (#78, #82): check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): agent use.
 - **CHOP-002, AGENT-003** (#222, #223, #228, #243, #245): owner check with commercial editors.
-- **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): tags, tab.
+- **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): class, tab.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 
 - **AUDIO-005** [recording](../verification/recording.md) (#197): real interfaces, then AUDIO-007.

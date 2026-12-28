@@ -479,6 +479,7 @@ struct LiveSession::Request {
     bool brief{};   // A short receipt.
     ItemInstrumentRequest item;
     LibraryFilter library;
+    std::string sound, tag; // Of the library
     unsigned granted{}; // The scopes of the client, once it is known.
 
     bool writing() const { return method >= plan_document && method <= redo; }
@@ -768,6 +769,11 @@ struct LiveSession::Request {
             asset = {header.integer<std::uint64_t>()};
             if (header.more()) name_arg = header.name();
         }
+        if (method == library_set_tag || method == library_analyze) {
+            sound = header.word();
+            if (method == library_set_tag) tag = header.word();
+            if (header.more()) name_arg = header.name();
+        }
         if (method == changes) {
             base = header.integer<Revision>();
             offset = header.integer<std::size_t>();
@@ -1003,7 +1009,7 @@ juce::String LiveSession::Pairing::scope_description() const {
         "Import local audio files", "Save the project to its own file or to a new one", "Export WAV files",
         "Save, rename and remove presets of your library, and import or export preset files",
         "See and use the sounds of every folder of your sample library, also folders you add later",
-        "Add sounds to KJ's own sample folder. It can never remove or replace one"};
+        "Add sounds to KJ's own sample folder and correct the tags of any sound. It can never remove or replace one"};
     static_assert(labels.size() == scope_names.size());
     juce::StringArray requested_labels;
     for (std::size_t i = 0; i < labels.size(); ++i)
@@ -2236,7 +2242,7 @@ juce::var LiveSession::dispatch(Request& r) {
         result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
         return reply(result);
     }
-    if (r.method >= library_list && r.method <= library_add) {
+    if (r.method >= library_list && r.method <= library_analyze) {
         auto& library = application_sample_library();
         std::ostringstream data;
         if (r.method == library_add) {
@@ -2247,6 +2253,12 @@ juce::var LiveSession::dispatch(Request& r) {
             data << "{\"added\":" << (kept.added ? "true" : "false") << ",\"sound\":";
             write_library_sound(data, kept.sound);
             data << '}';
+        } else if (r.method == library_set_tag) {
+            write_library_sound(data, library.set_tag(r.sound, r.tag, r.name_arg));
+        } else if (r.method == library_analyze) {
+            const auto sound = library.forget_analysis(r.sound);
+            library.start_scan(); // The analysis follows, with this sound first.
+            write_library_sound(data, sound);
         } else {
             if (r.method == library_rescan) library.start_scan();
             else if (r.count == 0 || r.count > page_limit) throw Error(ErrorCode::limit, "Library pages hold between 1 and 128 sounds");

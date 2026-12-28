@@ -78,6 +78,7 @@ constexpr auto usage =
     "kj-headless library-list [TEXT [FOLDER_NAME]]\n"
     "kj-headless library-add PROJECT ASSET_ID [NAME]\n"
     "kj-headless library-remove SOUND_ID\n"
+    "kj-headless library-analyze [SOUND_ID] | library-set-tag SOUND_ID kind|root|key|tempo [VALUE|none]\n"
     "kj-headless import-audio PROJECT WAV NAME [--report]\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
     "kj-headless import-midi PROJECT MIDI OUTPUT [--report]\n"
@@ -645,7 +646,7 @@ void library_command(const std::vector<std::string>& args) {
     else if (op == "library-change-folder" && size == 3) library.change_folder(path(args[1]), path(args[2]));
     else if (op == "library-remove-folder" && size == 2) library.remove_folder(path(args[1]));
     else if (!(op == "library-folders" && size == 1) && !(op == "library-list" && size <= 3) && !(op == "library-add" && (size == 3 || size == 4)) &&
-             !(op == "library-remove" && size == 2))
+             !(op == "library-remove" && size == 2) && !(op == "library-analyze" && size <= 2) && !(op == "library-set-tag" && (size == 3 || size == 4)))
         throw Error(ErrorCode::invalid, "Unknown library command or wrong arguments. Run kj-headless for the usage");
     library.scan();
     if (op == "library-list") {
@@ -658,6 +659,13 @@ void library_command(const std::vector<std::string>& args) {
         std::cout << "{\"added\":" << (kept.added ? "true" : "false") << ",\"sound\":";
         write_library_sound(std::cout, kept.sound);
         std::cout << '}';
+    } else if (op == "library-analyze") {
+        if (size == 2) library.forget_analysis(args[1]);
+        library.analyze();
+        if (size == 2) write_library_sound(std::cout, library.find(args[1]));
+        else write_library_page(std::cout, library, {}, 0, 0);
+    } else if (op == "library-set-tag") {
+        write_library_sound(std::cout, library.set_tag(args[1], args[2], size == 4 ? args[3] : std::string{}));
     } else if (op == "library-remove") {
         write_library_sound(std::cout, library.remove(args[1]));
     } else {

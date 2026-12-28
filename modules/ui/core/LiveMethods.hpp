@@ -68,7 +68,7 @@ enum Method {
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
     project_save, project_save_as, export_wav, export_tracks, files_status, files_cancel,
     preset_save, preset_rename, preset_remove, preset_export, preset_import,
-    library_list, library_rescan, library_add,
+    library_list, library_rescan, library_add, library_set_tag, library_analyze,
     script_run, script_status, script_commit, script_cancel, script_release,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
@@ -191,6 +191,9 @@ inline constexpr struct MethodInfo {
     {"library.list", "library.read", "offset limit \"text\" [\"folder\"]"},
     {"library.rescan", "library.read", ""},
     {"library.add-asset", "library.add", "baseRevision assetId [\"name\"]"},
+    // ADR-116: a corrected tag holds until it returns to the detected one, without a value.
+    {"library.set-tag", "library.add", "soundId kind|root|key|tempo [\"value\"]"},
+    {"library.analyze", "library.read", "soundId"},
     // SCRIPT-001 (ADR-084): one Lua program, run on a private candidate. Preview and commit also need project.write.
     {"script.run", "project.read", "baseRevision check|read|preview|commit seed|- [\"step\"] + KJ-SCRIPT source and arguments"},
     {"script.status", "authorized", "runId"},
@@ -361,6 +364,8 @@ inline juce::Array<var> method_fields(Method method) {
         return {offset, limit, text, folder};
     }
     case library_add: return {base, field("assetId", "id"), field("name", "string", true)};
+    case library_set_tag: return {field("soundId", "digest"), choices("tag", {"kind", "root", "key", "tempo"}), field("value", "string", true)};
+    case library_analyze: return {field("soundId", "digest")};
     case plan_document: return {base, field("description", "document")};
     case apply_document: return {base, field("step", "string", true), field("short", "flag", true), field("description", "document")};
     case preview: return {base, field("short", "flag", true), named_batch()};

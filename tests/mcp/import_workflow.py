@@ -314,6 +314,17 @@ async def run(args):
             assert (await call(writer, "library_add_asset", **keep))["added"] is True
             assert (await call(writer, "library_add_asset", **keep))["added"] is False
             assert (directory / "samples" / "Kept tone.wav").is_file() and (await rescan())["total"] == 2
+            # ADR-116: a corrected tag is found by its value, and returns to the detected one.
+            await call(importer, "library_set_tag", session=session, sound_id=digest, tag="root", value="45", error="permission")
+            tagged = await call(writer, "library_set_tag", session=session, sound_id=digest, tag="root", value="45")
+            assert tagged["tags"]["root"] == {"note": 45, "cents": 0, "confidence": None, "origin": "musician"}, tagged
+            assert (await library(text="root:45"))["total"] == 1 and (await library(text="root:46"))["total"] == 0
+            await call(writer, "library_set_tag", session=session, sound_id=digest, tag="root")
+            await call(writer, "library_analyze", session=session, sound_id=digest)
+            with anyio.fail_after(30):
+                while (sound := (await library(text="library tone"))["items"][0])["analysis"]["state"] == "waiting":
+                    await anyio.sleep(0.05)
+            assert sound["tags"]["root"]["note"] == 57 and sound["tags"]["kind"]["value"] == "one-shot", sound
             assert not any("library" in tool.name and "remove" in tool.name for tool in (await writer.list_tools()).tools)
             rev = (await call(writer, "undo", session=session, base=taken["revision"]))["revision"]
             assert (await call(writer, "query", session=session, kind="assets", base=rev))["total"] == 1
