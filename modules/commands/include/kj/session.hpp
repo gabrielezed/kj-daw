@@ -108,6 +108,7 @@ struct SetTrackGain { TrackId track; int gain; };
 struct SetTrackPan { TrackId track; int pan; };
 struct SetTrackMute { TrackId track; bool mute; };
 struct SetTrackPolarity { TrackId track; bool inverted; };
+struct SetTrackInput { TrackId track; TrackInput input; };
 // Listening state (ADR-073): a batch of only these keeps the revision and adds no undo step.
 struct SetTrackSolo { TrackId track; bool solo; };
 struct AddGroup { std::string name; };
@@ -254,7 +255,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddTempoPoint, EditTempoPoint, MoveTempoPoint, RemoveTempoPoint, SetTempoRamp,
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
                              AssignInstrument, RemoveInstrument, SetDeviceParameter, CheckpointDeviceState, SetTrackGain, SetTrackPan,
-                             SetTrackMute, SetTrackSolo, SetTrackPolarity, SetMasterGain, ResetDeviceParameters,
+                             SetTrackMute, SetTrackSolo, SetTrackPolarity, SetTrackInput, SetMasterGain, ResetDeviceParameters,
                              AdmitAudioAsset, RenameAudioAsset, SetAssetTempo, ClearAssetTempo, RemoveAudioAsset, BindDeviceAudio, ReattachAudioAsset,
                              AddPattern, RenamePattern, ResizePattern, DuplicatePattern, RemovePattern,
                              AddPatternLane, RenamePatternLane, BindPatternLane, ReorderPatternLane, RemovePatternLane,

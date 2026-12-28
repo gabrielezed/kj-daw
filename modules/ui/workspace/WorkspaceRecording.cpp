@@ -1,0 +1,347 @@
+#include "Workspace.hpp"
+#include "AudioImport.hpp"
+#include "../core/Preferences.hpp"
+
+#include <algorithm>
+
+namespace kj::ui {
+namespace {
+
+constexpr std::size_t most_recovered = 16; // As many files as one import takes.
+
+juce::String seconds(std::uint64_t frames, unsigned rate) {
+    return juce::String(static_cast<double>(frames) / std::max(1u, rate), 1) + " s";
+}
+
+// "Vocals take 3", counted over the recordings that the project already holds.
+std::string take_name(const Project& project, const std::string& track, std::size_t already) {
+    auto stem = track + " take ";
+    if (!valid_name(stem + "0000")) stem = "Take ";
+    auto number = already + 1;
+    for (const auto& asset : project.assets) {
+        if (!asset.name.starts_with(stem)) continue;
+        const auto value = juce::String(asset.name.substr(stem.size())).getIntValue();
+        if (value > 0) number = std::max(number, already + 1 + static_cast<std::size_t>(value));
+    }
+    return stem + std::to_string(number);
+}
+
+} // namespace
+
+void Workspace::toggle_recording() {
+    if (state.opening) return;
+    if (transport.recording()) {
+        transport.pause();
+        timerCallback();
+        return;
+    }
+    if (recordings_folder.empty()) throw Error(ErrorCode::io, "This computer names no folder for recordings");
+    if (!recordings) recordings = std::make_unique<RecordingStore>(recordings_folder);
+    // A take that waits for its file must not hold the next one back, so the names never repeat.
+    const auto stem = "take-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + "-" + juce::String(++take_number);
+    transport.record(state.view.project, recordings->folder(), stem.toStdString());
+    report("Recording. Press R to stop", false);
+    timerCallback();
+}
+
+void Workspace::set_metronome(bool value) {
+    transport.metronome = value;
+    if (preferences) preferences->setValue("metronome", value);
+    timerCallback();
+}
+
+void Workspace::arm_track(TrackId id, bool list, juce::Component& at) {
+    const auto track = std::ranges::find(state.view.project->tracks, id, &Track::id);
+    if (track == state.view.project->tracks.end() || state.opening) return;
+    if (list || !track->input.first) { choose_input(id, at); return; }
+    auto input = track->input;
+    input.armed = !input.armed;
+    set_input(id, input);
+}
+
+void Workspace::set_input(TrackId id, const TrackInput& input) {
+    try { state.commit({Command{SetTrackInput{id, input}}}); }
+    catch (const std::exception& error) { report(error_text(error)); return; }
+    // The device opens its inputs now, so that the level shows and monitoring starts before the first take.
+    if ((input.armed || input.monitor) && !transport.open_inputs()) report("The audio input did not open: " + transport.error());
+    timerCallback();
+}
+
+void Workspace::choose_input(TrackId id, juce::Component& at) {
+    if (!transport.recording() && !transport.open_inputs()) report("The audio input did not open: " + transport.error());
+    const auto& project = *state.view.project;
+    const auto track = std::ranges::find(project.tracks, id, &Track::id);
+    if (track == project.tracks.end()) return;
+    const auto current = track->input;
+    const auto names = transport.input_names();
+    const auto count = static_cast<int>(transport.input_count());
+    const auto name = [&](int index) {
+        const auto number = juce::String(index + 1);
+        return names[index].isEmpty() || names[index] == number ? "Input " + number : number + "  " + names[index];
+    };
+    const auto offer = [&](juce::PopupMenu& choices, const juce::String& text, int first, unsigned channels) {
+        auto next = current;
+        // The first input that a track gets also arms it, because that is what the button was pressed for.
+        if (!current.first) next.armed = true;
+        next.first = static_cast<unsigned>(first + 1);
+        next.channels = channels;
+        choices.addItem(text, true, current.first == next.first && current.channels == channels, [this, id, next] { set_input(id, next); });
+    };
+    juce::PopupMenu choices;
+    choices.addSectionHeader("Input of " + juce::String::fromUTF8(track->name.c_str()));
+    if (!count) choices.addItem("No audio input is open", false, false, [] {});
+    for (int i = 0; i < count; ++i) offer(choices, name(i), i, 1);
+    if (count > 1) {
+        juce::PopupMenu pairs;
+        for (int i = 0; i + 1 < count; i += 2) offer(pairs, name(i) + "  +  " + name(i + 1), i, 2);
+        choices.addSubMenu("Stereo Pair", pairs, true, nullptr, current.first && current.channels == 2);
+    }
+    choices.addSeparator();
+    choices.addItem("Monitor Through Effects", current.first != 0, current.monitor, [this, id, current] {
+        auto next = current;
+        next.monitor = !next.monitor;
+        set_input(id, next);
+    });
+    choices.addItem("No Input", current.first != 0, false, [this, id] { set_input(id, {}); });
+    choices.addSeparator();
+    choices.addItem("Audio Settings...", [this] { dispatch(devices); });
+    choices.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(at).withDeletionCheck(*this));
+}
+
+void Workspace::set_recordings(std::filesystem::path folder) {
+    if (folder.empty()) return;
+    recordings_folder = std::move(folder);
+    // Takes are written while KJ runs and leave with a clean end. A folder that never existed holds none.
+    std::error_code missing;
+    if (!std::filesystem::exists(recordings_folder, missing)) return;
+    try { recordings = std::make_unique<RecordingStore>(recordings_folder); }
+    catch (const std::exception& error) { report("Recordings: " + error_text(error)); }
+}
+
+void Workspace::tick_recording() {
+    load_input_timing();
+    if (auto take = transport.finished_take()) pending_takes.push_back({std::move(*take), state.generation});
+    if (transport.recording_failure.isNotEmpty())
+        report("Recording did not start: " + std::exchange(transport.recording_failure, {}));
+    if (const auto result = transport.probe_result()) {
+        if (result->latency && result->latency->spread <= 2.0) {
+            transport.measured_round_trip = std::llround(result->latency->frames);
+            transport.probe_message = "Measured " + juce::String(*transport.measured_round_trip) + " frames. KJ uses this value now";
+            store_input_timing();
+        } else {
+            transport.probe_message = result->latency ? juce::String("The delay changed between the bursts, so nothing was stored. Try a larger buffer")
+                                                      : result->failure;
+        }
+        report(transport.probe_message, !result->latency);
+    }
+    if (take_job.joinable() && take_read.load()) {
+        take_job.join();
+        auto take = std::move(pending_takes.front());
+        pending_takes.pop_front();
+        commit_take(take);
+    }
+    if (!take_job.joinable() && !pending_takes.empty()) start_take_job();
+    // A saved project holds the audio itself.
+    if (!kept_takes.empty() && !state.dirty() && state.writer()) {
+        std::erase_if(kept_takes, [this](const auto& kept) {
+            if (kept.generation != state.generation || !find_asset(*state.view.project, kept.asset)) return false;
+            std::error_code ignored;
+            std::filesystem::remove(kept.file, ignored);
+            return true;
+        });
+    }
+    offer_recovered_takes();
+
+    const auto phase = transport.recording_state();
+    const bool active = phase != Transport::RecordingState::idle;
+    take_button.setToggleState(active, juce::dontSendNotification);
+    take_button.setTitle(active ? "Stop recording" : "Record armed tracks");
+    take_button.setTooltip(take_button.getTitle() + "  (R)");
+    click_button.setToggleState(transport.metronome.load(), juce::dontSendNotification);
+    const auto start = phase == Transport::RecordingState::recording ? std::optional(transport.recording_origin()) : std::nullopt;
+    if (arrangement.take_start != start) {
+        arrangement.take_start = start;
+        arrangement.repaint();
+    }
+    if (transport.input_count()) arrangement.refresh_inputs();
+}
+
+void Workspace::start_take_job() {
+    take_read = false;
+    // Entries of a deque stay where they are while others are added behind them.
+    take_job = std::jthread([this, &work = pending_takes.front()] {
+        for (const auto& [source, file] : work.take.takes) {
+            work.contents.emplace_back();
+            if (!work.take.frames) continue;
+            try { work.contents.back() = audio_import::read(file).content; }
+            catch (const std::exception& error) { work.failure = error_text(error); }
+        }
+        take_read = true;
+    });
+}
+
+void Workspace::commit_take(PendingTake& work) {
+    const auto& take = work.take;
+    const auto keep = [&](const juce::String& reason) {
+        report(reason + "  /  The recording stays in " + juce::String(take.takes.front().file.parent_path().string()) +
+               ". KJ offers it again at the next start");
+    };
+    if (take.takes.empty()) return;
+    if (work.generation != state.generation) { keep("Another project opened before the recording was ready"); return; }
+    const auto& project = *state.view.project;
+    std::vector<Command> commands;
+    std::vector<std::filesystem::path> files;
+    std::vector<std::optional<std::size_t>> placed; // The track of each asset.
+    for (std::size_t i = 0; i < take.takes.size(); ++i) {
+        if (!work.contents[i]) continue;
+        const auto track = std::ranges::find(project.tracks, TrackId{take.takes[i].source.track}, &Track::id);
+        const bool known = !work.recovered && track != project.tracks.end();
+        placed.push_back(known ? std::optional(static_cast<std::size_t>(track - project.tracks.begin())) : std::nullopt);
+        files.push_back(take.takes[i].file);
+        commands.emplace_back(AdmitAudioAsset{take_name(project, known ? track->name : "Recovered", known ? 0 : files.size() - 1), work.contents[i]});
+    }
+    if (commands.empty()) {
+        if (work.failure.isNotEmpty()) keep("The recording could not be read: " + work.failure);
+        else {
+            report(take.failure.empty() ? juce::String("Nothing was recorded") : "Recording failed: " + juce::String(take.failure), !take.failure.empty());
+            for (const auto& entry : take.takes) {
+                std::error_code ignored;
+                std::filesystem::remove(entry.file, ignored);
+            }
+        }
+        return;
+    }
+    const TempoIndex timing(project.tempos, work.recovered ? 48'000 : take.rate); // A recovered take has no place in the song.
+    const auto place = work.recovered ? std::nullopt
+                                      : place_take(timing, take.origin, take.delay, take.frames);
+    try {
+        const auto base = state.view.revision;
+        const auto most = std::numeric_limits<std::size_t>::max();
+        const auto ids = state.preview(commands, base, most).created_assets;
+        if (place) {
+            // What lies under the take is split at its edges and muted, never removed.
+            const Tick from = place->start, to = timing.tick({timing.frame(from).value + place->frames});
+            std::vector<Command> edits;
+            for (const auto row : placed) {
+                if (!row) continue;
+                for (const auto& region : project.tracks[*row].regions) {
+                    const auto end = region_end(project, region);
+                    if (region.muted || region.start >= to || end <= from) continue;
+                    for (const auto at : {to, from})
+                        if (region.start < at && at < end) edits.emplace_back(SplitAudioRegion{region.id, at});
+                }
+            }
+            const auto pieces = edits.empty() ? state.view.project : state.preview(edits, base, most).state.project;
+            for (const auto row : placed) {
+                if (!row) continue;
+                for (const auto& region : pieces->tracks[*row].regions)
+                    if (!region.muted && region.start >= from && region.start < to)
+                        edits.emplace_back(SetRegionProperties{region.id, region.gain, true, region.reversed, region.colour});
+            }
+            for (std::size_t i = 0; i < placed.size(); ++i)
+                if (placed[i]) commands.emplace_back(AddAudioRegion{project.tracks[*placed[i]].id, ids[i], place->start, place->offset, place->frames});
+            // Assets count their IDs apart from items, so these edits may come first and keep the IDs of the preview.
+            commands.insert(commands.begin(), edits.begin(), edits.end());
+        }
+        const auto result = state.commit_result(commands, base);
+        for (std::size_t i = 0; i < files.size(); ++i) kept_takes.push_back({files[i], state.generation, result.created_assets.at(i)});
+    } catch (const std::exception& error) {
+        keep("The recording could not be added: " + error_text(error));
+        return;
+    }
+    if (work.recovered) {
+        report("Added " + juce::String(static_cast<int>(files.size())) + " recovered recording(s) to the audio assets", false);
+        return;
+    }
+    juce::StringArray problems;
+    if (!take.failure.empty()) problems.add("the disk refused more audio: " + juce::String(take.failure));
+    if (work.failure.isNotEmpty()) problems.add("one file could not be read: " + work.failure);
+    if (take.lost) problems.add(seconds(take.lost, take.rate) + " were lost because the disk was too slow");
+    if (take.dropouts) problems.add("the audio device dropped sound " + juce::String(take.dropouts) + " time(s). A larger buffer helps");
+    if (take.reached_limit) problems.add("the take reached the longest possible length");
+    if (!place) problems.add("it is shorter than the round trip, so it is only in the audio assets");
+    if (std::ranges::any_of(placed, [](const auto& row) { return !row; })) problems.add("a track is gone, so its take is only in the audio assets");
+    const auto summary = "Recorded " + seconds(take.frames, take.rate) + ", moved back by " +
+                         juce::String(1000.0 * static_cast<double>(take.delay) / take.rate, 1) + " ms";
+    report(problems.isEmpty() ? summary : summary + "  /  " + problems.joinIntoString("  /  "), !problems.isEmpty());
+}
+
+void Workspace::settle_takes() {
+    if (transport.recording()) transport.end_take_now();
+    if (auto take = transport.finished_take()) pending_takes.push_back({std::move(*take), state.generation});
+    while (!pending_takes.empty()) {
+        if (!take_job.joinable()) start_take_job();
+        take_job.join();
+        auto take = std::move(pending_takes.front());
+        pending_takes.pop_front();
+        commit_take(take);
+    }
+}
+
+// After a crash or a power cut the files of the last takes are complete up to the last second.
+void Workspace::offer_recovered_takes() {
+    if (recovered_offered || !recordings || recordings->recovered().empty()) return;
+    if (!isShowing() || state.opening || chooser || recovery_scan.valid() || recovery_found || recovery_panel ||
+        juce::Component::getCurrentlyModalComponent()) return;
+    recovered_offered = true;
+    const auto count = recordings->recovered().size();
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    juce::AlertWindow::showAsync(juce::MessageBoxOptions()
+        .withIconType(juce::MessageBoxIconType::QuestionIcon)
+        .withTitle("Recordings from an earlier session")
+        .withMessage("KJ ended before " + juce::String(static_cast<int>(count)) + " recording(s) were saved in a project. " +
+                     (count > most_recovered ? "The " + juce::String(static_cast<int>(most_recovered)) + " oldest can be added now." : juce::String()))
+        .withButton("Add to Project").withButton("Not Now").withButton("Delete").withAssociatedComponent(this),
+        [guard](int button) {
+            if (!guard || !guard->recordings) return;
+            const auto& found = guard->recordings->recovered();
+            if (button == 1) guard->add_recovered_takes();
+            else if (button == 3) {
+                for (const auto& file : found) {
+                    std::error_code ignored;
+                    std::filesystem::remove(file, ignored);
+                }
+            }
+        });
+}
+
+void Workspace::add_recovered_takes() {
+    const auto& found = recordings->recovered();
+    PendingTake work{{}, state.generation, true, {}, {}};
+    work.take.frames = 1; // Files without audio are not among the recovered ones.
+    for (std::size_t i = 0; i < std::min(found.size(), most_recovered); ++i) work.take.takes.push_back({{}, found[i]});
+    pending_takes.push_back(std::move(work));
+}
+
+// A measured delay belongs to one device, rate and buffer.
+void Workspace::load_input_timing() {
+    if (timed_device == transport.output_generation()) return;
+    timed_device = transport.output_generation();
+    transport.measured_round_trip.reset();
+    transport.recording_offset = 0;
+    transport.probe_message.clear();
+    const auto key = transport.device_key();
+    if (!preferences || key.isEmpty()) return;
+    const auto stored = preferences->getXmlValue("inputTiming");
+    const auto* entry = stored ? stored->getChildByAttribute("device", key) : nullptr;
+    if (!entry) return;
+    if (const auto value = entry->getIntAttribute("measured", -1); value >= 0) transport.measured_round_trip = value;
+    transport.recording_offset = std::clamp(entry->getIntAttribute("offset"), -max_recording_offset, max_recording_offset);
+}
+
+void Workspace::store_input_timing() {
+    const auto key = transport.device_key();
+    if (!preferences || key.isEmpty()) return;
+    auto stored = preferences->getXmlValue("inputTiming");
+    if (!stored || !stored->hasTagName("INPUTS")) stored = std::make_unique<juce::XmlElement>("INPUTS");
+    if (auto* old = stored->getChildByAttribute("device", key)) stored->removeChildElement(old, true);
+    if (transport.measured_round_trip || transport.recording_offset) {
+        auto* entry = stored->createNewChildElement("INPUT");
+        entry->setAttribute("device", key);
+        if (transport.measured_round_trip) entry->setAttribute("measured", static_cast<int>(*transport.measured_round_trip));
+        entry->setAttribute("offset", static_cast<int>(transport.recording_offset));
+    }
+    preferences->setValue("inputTiming", stored.get());
+}
+
+} // namespace kj::ui

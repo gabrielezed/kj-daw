@@ -314,5 +314,6 @@ void copy_autosave(const fs::path& root, const std::string& id, const fs::path& 
 }
 
 fs::path default_autosave_folder() { return user_folder("KJ_AUTOSAVES", "Autosave", true); }
+fs::path default_recordings_folder() { return user_folder("KJ_RECORDINGS", "Recordings", true); }
 
 } // namespace kj

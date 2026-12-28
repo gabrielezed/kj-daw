@@ -118,6 +118,12 @@ def compare(text, reads):
                 check(f"{where} measured {key}", stored, measured.get(key))
         elif record == "role" and arity(fields, 1, record):
             check(where, fields[0], resources.get(channel[1], {}).get("role"))
+        elif record == "input" and arity(fields, 4, record):
+            row = resources.get(channel[1], {}).get("recording", {})
+            for key, value in zip(("input", "channels"), map(int, fields[:2])):
+                check(f"{where} {key}", value, row.get(key))
+            for key, value in zip(("armed", "monitor"), fields[2:]):
+                check(f"{where} {key}", value == "1", row.get(key))
         elif record == "source" and arity(fields, 3, record):
             source = fields[0]
             row = sources.get(source, {})
@@ -243,7 +249,7 @@ def compare(text, reads):
             check(where + " start", int(fields[2]), row.get("start"))
         elif record == "end":
             break
-        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "source", "note", "control", "track",
+        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "input", "source", "note", "control", "track",
                             "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device", "insert-audio",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
                             "pattern-placement"):

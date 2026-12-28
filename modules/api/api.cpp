@@ -308,6 +308,12 @@ constexpr std::array operations{
         "tracks.set-mute", "track:trackId mute:u32"),
     operation<[](Input& r) { return SetTrackPolarity{entity<TrackId>(r), flag(r)}; }>(
         "tracks.set-polarity", "track:trackId inverted:u32"),
+    operation<[](Input& r) {
+        const auto track = entity<TrackId>(r);
+        const auto first = r.integer<unsigned>(), channels = r.integer<unsigned>();
+        const auto armed = flag(r), monitor = flag(r);
+        return SetTrackInput{track, {first, channels, armed, monitor}};
+    }>("tracks.set-input", "track:trackId input:u32 channels:u32 armed:u32 monitor:u32"),
     operation<[](Input& r) { return SetTrackSolo{entity<TrackId>(r), flag(r)}; }>(
         "tracks.set-solo", "track:trackId solo:u32"),
     operation<[](Input& r) { return SetMasterGain{r.integer<int>()}; }>("master.set-gain", "gain:i32"),
@@ -656,7 +662,12 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"default\":" << unit_stretch;
         } else if (key == "colour") {
             out << ",\"encoding\":\"0xRRGGBB as decimal, 0 for the track colour\",\"minimum\":0,\"maximum\":16777215,\"default\":0";
-        } else if (key == "mute" || key == "solo" || key == "inverted" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||
+        } else if (operation_name == "tracks.set-input" && key == "input") {
+            out << ",\"minimum\":0,\"maximum\":" << max_recording_input
+                << ",\"default\":0,\"meaning\":\"first input of the audio device, counted from 1. 0 for none\"";
+        } else if (operation_name == "tracks.set-input" && key == "channels") {
+            out << ",\"minimum\":1,\"maximum\":2,\"default\":1";
+        } else if (key == "mute" || key == "solo" || key == "inverted" || key == "armed" || key == "monitor" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||
                    key == "select" || key == "others" || key == "ramp" || key == "pre" ||
                    key == "slices") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
@@ -971,7 +982,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
-                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name == "tracks.move" || op.name == "clips.split" ||
+                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name == "tracks.move" || op.name == "clips.split" ||
                          op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" || op.name == "devices.set-label" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||

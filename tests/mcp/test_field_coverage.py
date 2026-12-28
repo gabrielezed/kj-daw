@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 31
+RECORDS = """KJ-PROJECT 32
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40 92308 5 4
@@ -24,6 +24,7 @@ audio-binding sample 1
 instrument-label "Felt piano" 11 12
 instrument-preset "Soft \\"A\\"" 13 14
 role microphone
+input 3 2 1 0
 lane 9
 region 5 1 0 2 30 10 20 -300 1 0 3368601 7 1450 1 2 1 0 0 1 1 -125 1500000 -300 7
 route 8
@@ -67,7 +68,7 @@ def reads():
                                   {"control": "pitch-bend", "tick": 0, "value": 0, "curve": 30},
                                   {"control": "pitch-bend", "tick": 960, "value": -8192, "curve": 0}]},
         "source_notes": {"1": [{"id": "3", "start": 0, "duration": 480, "pitch": 60, "velocity": 100}]},
-        "resources": [{"id": "4", "name": "Lead", "role": "microphone", "mixer": {"gain": -300, "pan": 250, "mute": True, "solo": False, "inverted": True},
+        "resources": [{"id": "4", "name": "Lead", "role": "microphone", "recording": {"input": 3, "channels": 2, "armed": True, "monitor": False}, "mixer": {"gain": -300, "pan": 250, "mute": True, "solo": False, "inverted": True},
                        "instrument": {"deviceType": "kj.sampler", "schema": 2, "opaqueBytes": 0,
                                       "parameters": {"root": 57, "level": -3.5, "tune": 0},
                                       "audioBindings": {"sample": "1"},

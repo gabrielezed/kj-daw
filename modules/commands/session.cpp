@@ -890,6 +890,7 @@ struct Apply {
     }
     void operator()(const SetTrackGain& cmd) { get(project.tracks, cmd.track).mix.gain = cmd.gain; }
     void operator()(const SetTrackPan& cmd) { get(project.tracks, cmd.track).mix.pan = cmd.pan; }
+    void operator()(const SetTrackInput& cmd) { get(project.tracks, cmd.track).input = cmd.input; }
     void operator()(const SetTrackPolarity& cmd) { get(project.tracks, cmd.track).mix.inverted = cmd.inverted; }
     void operator()(const SetTrackMute& cmd) { get(project.tracks, cmd.track).mix.mute = cmd.mute; }
     void operator()(const SetTrackSolo& cmd) { get(project.tracks, cmd.track).mix.solo = cmd.solo; }

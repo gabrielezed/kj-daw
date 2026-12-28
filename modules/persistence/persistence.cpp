@@ -195,8 +195,8 @@ Project read_records(std::istream& stream, unsigned format) {
             read_binding(*bound);
             record.end();
             continue;
-        } else if (format >= 31 && (kind == "insert-label" || kind == "insert-preset") && tagged) {
-            // Format 31 ends an insert with its label and the name of its last preset, each with the marks of the settings.
+        } else if (format >= 32 && (kind == "insert-label" || kind == "insert-preset") && tagged) {
+            // Format 32 ends an insert with its label and the name of its last preset, each with the marks of the settings.
             read_tag(kind == "insert-label" ? tagged->label : tagged->preset);
         } else if (group || master) {
             throw Error(ErrorCode::format, "Unexpected record in group section");
@@ -307,8 +307,13 @@ Project read_records(std::istream& stream, unsigned format) {
             project.relations.push_back(std::move(relation));
         } else if (format >= 28 && kind == "role" && track && track->clips.empty()) {
             track->role = item_named<TrackRole>(track_roles, record.word());
-        } else if (format >= 31 && (kind == "instrument-label" || kind == "instrument-preset") && track && track->clips.empty()) {
+        } else if (format >= 32 && (kind == "instrument-label" || kind == "instrument-preset") && track && track->clips.empty()) {
             read_tag(kind == "instrument-label" ? track->instrument_tags.label : track->instrument_tags.preset);
+        } else if (format >= 31 && kind == "input" && track && track->clips.empty()) {
+            // Format 31 names the input that a track records from.
+            const auto first = record.integer<unsigned>(), channels = record.integer<unsigned>();
+            const auto armed = flag(record), monitor = flag(record);
+            track->input = {first, channels, armed, monitor};
         } else if (format >= 2 && kind == "source" && !track) {
             project.sources.push_back({{record.integer<std::uint64_t>()}, record.name(),
                                        {record.integer<std::int64_t>()}, {}});
@@ -507,6 +512,11 @@ void write_project(std::ostream& stream, const Project& project) {
         write_tags("instrument", track.instrument_tags);
         if (track.role != TrackRole::none)
             emit([&](auto& line) { line << "role " << name_of(track.role) << '\n'; });
+        if (track.input != TrackInput{})
+            emit([&](auto& line) {
+                line << "input " << track.input.first << ' ' << track.input.channels << ' ' << track.input.armed << ' '
+                     << track.input.monitor << '\n';
+            });
         if (track.parent.value)
             emit([&](auto& line) { line << "lane " << track.parent.value << '\n'; });
         for (const auto& region : track.regions)

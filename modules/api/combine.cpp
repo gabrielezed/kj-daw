@@ -1081,6 +1081,9 @@ private:
             if (use({"mute"})) step(key, "tracks.set-mute", {number("track", *id), flag("mute", value("mute"))});
             if (use({"role"})) step(key, "tracks.set-role", {number("track", *id), text("role", value("role"))});
             if (use({"inverted"})) step(key, "tracks.set-polarity", {number("track", *id), flag("inverted", value("inverted"))});
+            if (use({"input", "inputChannels", "armed", "monitor"}))
+                step(key, "tracks.set-input", {number("track", *id), number("input", value("input")), number("channels", value("inputChannels")),
+                                               flag("armed", value("armed")), flag("monitor", value("monitor"))});
             bool use_output = false;
             if (use({"parent"})) {
                 const auto parent = mapped("track", value("parent"));

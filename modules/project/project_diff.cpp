@@ -206,6 +206,10 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "pan", number(track.mix.pan));
         Builder::set(e, "mute", boolean(track.mix.mute));
         Builder::set(e, "inverted", boolean(track.mix.inverted));
+        Builder::set(e, "input", number(track.input.first));
+        Builder::set(e, "inputChannels", number(track.input.channels));
+        Builder::set(e, "armed", boolean(track.input.armed));
+        Builder::set(e, "monitor", boolean(track.input.monitor));
         Builder::device(e, "instrument.", track.instrument);
         if (!track.instrument_tags.empty()) Builder::tags(e, "instrument.", track.instrument_tags, settings_mark(track.instrument));
         for (const auto& clip : track.clips) {

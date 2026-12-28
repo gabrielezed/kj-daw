@@ -14,6 +14,8 @@ Measure p50/p99/max block time, missed deadlines, underruns, allocations, jitter
 
 The [offline job contract](../engineering/render-analysis.md) extends the same renderer to exact excerpts and immutable revision/candidate sources. The control thread admits jobs and the worker owns rendering and analysis. The device callback remains on its independent playback plan.
 
+**Recording.** Input and output share one callback. The callback copies the inputs to a fixed queue, runs the separate monitoring plan and adds the metronome. A worker writes the files ([ADR-101](../decisions/0101-recording-with-low-latency.md)).
+
 **Production path.** The [audio host](../engineering/device-providers.md#control-and-audio-lifecycle) schedules occurrences, invokes provider-owned prepared block processors and routes the signal into the [stereo mixer](../engineering/native-production.md). Playback and production render share the same serial mix. Explicit historical mono output uses the installed compatibility processor with the legacy summation order.
 ## Reference MIDI occurrences
 

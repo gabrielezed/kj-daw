@@ -6,6 +6,7 @@
 #include <kj/preset_library.hpp>
 #include <kj/project_diff.hpp>
 #include <kj/project_plan.hpp>
+#include <kj/queries.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -24,9 +25,15 @@ struct Folder {
     ~Folder() { std::error_code ignored; std::filesystem::remove_all(path, ignored); }
 };
 
+std::string json(const Value& value) {
+    std::ostringstream out;
+    write_client_json(out, value);
+    return out.str();
+}
+
 // The built-in devices and an amplifier that keeps its cabinet where KJ cannot read it, as hosted plug-ins do.
 DeviceCatalog catalog() {
-    static constexpr ParameterDescriptor parameters[]{{"gain", "Gain", "", ParameterKind::decimal, 0.0, 1.0, 0.5}};
+    static constexpr ParameterDescriptor parameters[]{{"gain", "Gain", "", ParameterKind::continuous, 0.0, 1.0, 0.5}};
     auto devices = make_application_devices();
     auto provider = std::make_shared<InstrumentProvider>(InstrumentProvider{"test.amplifier", "Amplifier", 1, parameters, nullptr});
     provider->sparse_parameters = true;
@@ -91,7 +98,7 @@ Project loaded(const std::string& text) {
 // The fields of one entity that differ, as "name=after".
 std::string changes(const Project& before, const Project& after) {
     std::string result;
-    for (const auto& entity : diff_projects(before, after).changed)
+    for (const auto& entity : diff_projects(before, after).changes)
         for (const auto& field : entity.fields) result += field.name + '=' + field.after.value_or("absent") + ';';
     return result;
 }
@@ -193,9 +200,9 @@ TEST_CASE("DEV-LABEL files keep labels and older files have none", "[contract][p
     Session reopened(loaded(text), song.devices);
     CHECK(json(read_project("routing", *reopened.snapshot().project, song.devices)) == song.query("routing"));
 
-    const auto as_30 = [](std::string file) { return file.replace(0, 13, "KJ-PROJECT 30"); };
-    CHECK(loaded(as_30(stored(plain))) == plain);
-    CHECK_THROWS_AS(loaded(as_30(text)), Error);
+    const auto as_31 = [](std::string file) { return file.replace(0, 13, "KJ-PROJECT 31"); };
+    CHECK(loaded(as_31(stored(plain))) == plain);
+    CHECK_THROWS_AS(loaded(as_31(text)), Error);
     // One label for each device, right after it.
     const auto at = text.find("insert-label "), end = text.find('\n', at) + 1;
     auto twice = text;
