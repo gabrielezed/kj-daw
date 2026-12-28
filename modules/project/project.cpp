@@ -540,6 +540,9 @@ void validate(const Project& project) {
         require(route.channel <= 16 && ((route.input.empty() && route.name.empty()) ||
                 (valid_name(route.input) && valid_name(route.name))), "Invalid MIDI input or channel (0 to 16)");
         require(valid_name(track.name), "Invalid track name");
+        require((track.input.channels == 1 || track.input.channels == 2) &&
+                track.input.first <= max_recording_input + 1 - track.input.channels, "Invalid recording input");
+        require(track.input.first || track.input == TrackInput{}, "A track without an input cannot be armed or monitored");
         require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&
                 track.mix.pan >= -pan_limit && track.mix.pan <= pan_limit, "Invalid track gain or pan");
         require(plays_into_parent(track) || destination(track.output), "A track plays into a group, the master or its parent");

@@ -1,4 +1,4 @@
-# ADR-101 | Live MIDI input
+# ADR-102 | Live MIDI input
 
 Proposed for [#170](https://github.com/gabrielezed/kj-daw/issues/170) and [#253](https://github.com/gabrielezed/kj-daw/issues/253). Increment A is under verification. See the [Windows checklist](../verification/windows-midi-input.md).
 
@@ -10,7 +10,7 @@ A full ring invalidates its generation. On the next drain the consumer releases 
 
 Nine independent queues serve typing and up to eight ports. The consumer caps held voices at 64 across sources. It admits a bounded prefix into a 512-event batch with room for releases and neutral controls even if a pedal flush coincides with panic. Sub-blocks use the existing MixScratch storage. Scheduled events keep their full capacity in a distinct processor call. Capacity exhaustion raises a desktop warning and ends notes. Losing focus releases typing keys alone.
 
-A worker enumerates and opens JUCE devices using the default Windows backend. A failed open leaves the switch enabled for retry. The callback reads a monotonic stamp, filters channel messages and publishes to its own port queue. The desktop stores enabled IDs and their display names locally. Format 31 saves only the track's chosen ID, label and channel. Empty IDs and labels select all inputs. Channel zero selects all channels.
+A worker enumerates and opens JUCE devices using the default Windows backend. A failed open leaves the switch enabled for retry. The callback reads a monotonic stamp, filters channel messages and publishes to its own port queue. The desktop stores enabled IDs and their display names locally. Format 33 saves only the track's chosen ID, label and channel. Empty IDs and labels select all inputs. Channel zero selects all channels.
 
 ## Timing
 

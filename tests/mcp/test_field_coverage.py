@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 31
+RECORDS = """KJ-PROJECT 33
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40 92308 5 4
@@ -23,10 +23,12 @@ parameter level f:-3.5
 audio-binding sample 1
 midi-input "" "" 7
 role microphone
+input 3 2 1 0
 lane 9
 region 5 1 0 2 30 10 20 -300 1 0 3368601 7 1450 1 2 1 0 0 1 1 -125 1500000 -300 7
 route 8
 send 15 8 -600 1 0
+effects-bypass
 insert 6 "kj.drive" 600 1 0
 clip 7 "Phrase" 0 1920 1
 automation 6 "drive"
@@ -64,12 +66,12 @@ def reads():
                                   {"control": "pitch-bend", "tick": 0, "value": 0, "curve": 30},
                                   {"control": "pitch-bend", "tick": 960, "value": -8192, "curve": 0}]},
         "source_notes": {"1": [{"id": "3", "start": 0, "duration": 480, "pitch": 60, "velocity": 100}]},
-        "resources": [{"id": "4", "name": "Lead", "midiInput": "", "midiName": "", "midiChannel": 7, "role": "microphone", "mixer": {"gain": -300, "pan": 250, "mute": True, "solo": False, "inverted": True},
+        "resources": [{"id": "4", "name": "Lead", "midiInput": "", "midiName": "", "midiChannel": 7, "role": "microphone", "recording": {"input": 3, "channels": 2, "armed": True, "monitor": False}, "mixer": {"gain": -300, "pan": 250, "mute": True, "solo": False, "inverted": True},
                        "instrument": {"deviceType": "kj.sampler", "schema": 2, "opaqueBytes": 0,
                                       "parameters": {"root": 57, "level": -3.5, "tune": 0},
                                       "audioBindings": {"sample": "1"}}}],
         "routing": [
-            {"kind": "track", "id": "4", "parent": "9", "output": "8", "send": "8", "sendGain": -600,
+            {"kind": "track", "id": "4", "parent": "9", "output": "8", "send": "8", "sendGain": -600, "effectsBypass": True,
              "sends": [{"id": "15", "destination": "8", "gain": -600, "pre": True, "enabled": False}],
              "regions": [{"id": "5", "asset": "1", "start": 0, "offsetFrames": "2", "frames": "30", "fadeIn": 10,
                           "fadeOut": 20, "gain": -300, "muted": True, "reversed": False, "colour": 3368601,
@@ -77,8 +79,8 @@ def reads():
                           "takes": [{"asset": "1", "offsetFrames": "0", "gain": 0},
                                     {"asset": "1", "offsetFrames": "1", "gain": -125}]}],
              "inserts": [{"id": "6", "type": "kj.drive", "value": 600, "bypass": True, "kind": "kernel"}]},
-            {"kind": "group", "id": "8", "name": "Bus", "gain": -200, "inserts": []},
-            {"kind": "master", "id": "0", "gain": -150,
+            {"kind": "group", "id": "8", "name": "Bus", "gain": -200, "effectsBypass": False, "inserts": []},
+            {"kind": "master", "id": "0", "gain": -150, "effectsBypass": False,
              "inserts": [{"id": "10", "type": "kj.drive", "value": 300, "bypass": False, "kind": "kernel"},
                          {"id": "16", "type": "kj.envelope", "value": 0, "bypass": False, "kind": "processor", "notes": {"source": "4"},
                           "device": {"deviceType": "kj.envelope", "schema": 1, "opaqueBytes": 0, "parameters": {}}},
@@ -106,8 +108,10 @@ class FieldCoverageTests(unittest.TestCase):
         changed["automation"][0]["points"].pop()
         changed["routing"][0]["sends"][0]["pre"] = False
         changed["routing"][2]["inserts"][2]["device"]["audioBindings"]["ir-a"] = "2"
+        changed["routing"][0]["effectsBypass"] = False
+        changed["routing"][1]["effectsBypass"] = True
         problems = compare(RECORDS, changed)
-        self.assertEqual(len(problems), 5, problems)
+        self.assertEqual(len(problems), 7, problems)
 
     def test_older_schemas_are_read_migrated(self):
         older = RECORDS.replace('"kj.sampler" 2 1 0', '"kj.sampler" 1 1 0').replace("parameter level f:-3.5",

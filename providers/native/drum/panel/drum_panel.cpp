@@ -1,6 +1,7 @@
 #include "drum_panel.hpp"
 
 #include "drum/parameters.hpp"
+#include "drum/tuning.hpp"
 #include "panel/level_screens.hpp"
 
 #include <algorithm>
@@ -153,6 +154,10 @@ public:
         frame(0, second, 316, body, "Tone");
         knobs(6, second, {{tone_level, "Level"}, {tone_pitch, "Pitch"}, {tone_sweep, "Sweep"}, {tone_sweep_time, "Sweep time"}});
         knobs(6, second + line, {{tone_decay, "Decay"}, {tone_second, "Second"}, {tone_ratio, "Ratio"}, {tone_click, "Click"}});
+        addAndMakeVisible(tune);
+        tune.setTitle("Tune to Key");
+        tune.setBounds(192, second + 2, 96, 22);
+        tune.onClick = [this] { choose_key(); };
         frame(324, second, 316, body, "Noise");
         knobs(330, second, {{noise_level, "Level"}, {noise_cutoff, "Cutoff"}, {noise_resonance, "Resonance"}, {noise_decay, "Decay"}});
         menu(noise_filter, "Filter", {340, second + line + 48, 132, 24});
@@ -223,6 +228,7 @@ private:
     ui::ControlPanels frames;
     HitScreen screen;
     HitPad pad;
+    juce::TextButton tune{"Tune to Key"};
     std::vector<Placed> placed;
     std::vector<Caption> captions;
     DeviceState state;
@@ -247,11 +253,33 @@ private:
         captions.push_back({&place(id, area), name, area.translated(0, -15).withHeight(14)});
     }
 
+    // Each key with the note that the tone would move to, and by how much.
+    void choose_key() {
+        const auto& keys = key_arguments().front().choices;
+        juce::PopupMenu menu;
+        menu.setLookAndFeel(&theme);
+        menu.addSectionHeader("Key of the song");
+        for (const auto& key : keys) {
+            const auto tuning = tuning_for(values, key.value);
+            if (!tuning) return;
+            const auto cents = juce::roundToInt(tuning->cents);
+            const auto name = juce::String(std::string(keys[static_cast<std::size_t>(tuning->note % 12)].label)) + juce::String(tuning->note / 12 - 1);
+            menu.addItem(key.value + 1, juce::String(std::string(key.label)) + ":  " + (tuning->fifth ? "fifth " : "root ") + name + ", " +
+                             juce::String(tuning->frequency, 1) + " Hz  (" + (cents > 0 ? "+" : "") + juce::String(cents) + " ct)");
+        }
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(tune), [view = juce::Component::SafePointer<DrumPanel>(this)](int choice) {
+            if (view && choice > 0) view->host.invoke({{"tune-to-key", {{"key", std::int32_t{choice - 1}}}}});
+        });
+    }
+
     void update() {
         const auto next = values_of(state);
         if (next != values) repaint();
         values = next;
         screen.show(values);
+        const bool tunable = tuning_for(values, 0).has_value();
+        tune.setEnabled(tunable);
+        tune.setTooltip(tunable ? "Move the tone to the nearest root or fifth of the key of the song" : "This drum has no clear tone to tune");
         for (const auto& item : placed) {
             const bool acts = std::ranges::all_of(parameters[item.parameter].active_when, [&](const ParameterCondition& condition) {
                 const auto value = values[find_parameter(condition.parameter)];

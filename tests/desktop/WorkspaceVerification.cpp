@@ -1,7 +1,7 @@
 #include "workspace/AudioImport.hpp"
 #include "workspace/Workspace.hpp"
 #include "workspace/AudioSettings.hpp"
-#include "workspace/PluginSettings.hpp"
+#include "workspace/FolderSettings.hpp"
 
 #include <utility>
 #include <iostream>
@@ -1728,6 +1728,46 @@ bool Workspace::verify_production(const juce::File& folder) {
                     "A device has no preset menu");
             require(image(chain_panel, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
             {
+                // #252: one lamp turns off the whole chain and leaves the switch of each effect alone.
+                const auto before = state.view.project;
+                state.commit(std::array{Command{AddInsert{drums.value, "kj.filter", 0}}, Command{AddInsert{drums.value, "kj.delay", 0}}}, state.view.revision);
+                state.commit({BypassInsert{drums.value, state.view.project->tracks.front().inserts.back().id, true}});
+                const auto name = juce::String(state.view.project->tracks.front().name);
+                const auto kept = state.view.project->tracks.front().inserts;
+                const auto off = [&] { return state.view.project->tracks.front().effects_bypass; };
+                if (arrangement.item_panel) arrangement.item_panel->getParentComponent()->setVisible(false); // It covers the track headers.
+                show_fx(drums.value);
+                auto* chain = control<LampButton>(fx_chain, "Effects of the whole chain");
+                require(chain && chain->getToggleState(), "The FX panel has no lamp for the whole chain");
+                for (juce::Component* view : {static_cast<juce::Component*>(&arrangement), static_cast<juce::Component*>(&mixer)}) {
+                    const auto start = state.view.revision;
+                    auto* lamp = control<ChainPower>(*view, "Bypass all effects of " + name);
+                    require(lamp && lamp->isVisible() && lamp->getToggleState(), "The lamp beside FX is missing");
+                    lamp->onClick();
+                    require(off() && !lamp->getToggleState() && !chain->getToggleState() && state.view.revision == start + 1,
+                            "The lamp did not bypass the chain in one step");
+                    require(state.view.project->tracks.front().inserts == kept, "The lamp changed the switch of an effect");
+                    require(image(*view, run.getChildFile(view == &mixer ? "chain-off-mixer.png" : "chain-off-headers.png"), 2), "Bypassed chain capture failed");
+                    require(image(chain_panel, run.getChildFile("chain-off-panel.png"), 2), "Bypassed panel capture failed");
+                    lamp->onClick();
+                    require(!off() && lamp->getToggleState(), "The lamp did not turn the chain on");
+                }
+                chain->onClick();
+                require(off(), "The lamp of the FX panel did nothing");
+                dispatch(undo);
+                require(!off() && chain->getToggleState(), "Undo did not turn the chain on");
+                show_fx(0);
+                chain->onClick();
+                require(state.view.project->master_effects_bypass, "The master chain has no switch");
+                const auto restored = [&] { // Undo keeps the IDs that were given out.
+                    return state.view.project->tracks == before->tracks && !state.view.project->master_effects_bypass;
+                };
+                for (int i = 0; i < 16 && !restored(); ++i) dispatch(undo);
+                require(restored(), "Undo did not restore the chains");
+                if (arrangement.item_panel) arrangement.item_panel->getParentComponent()->setVisible(true);
+                show_fx(drums.value);
+            }
+            {
                 // #239: a drag moves an effect in one step, a click opens it, and closing changes nothing.
                 const auto before = state.view.project;
                 const std::array commands{Command{AddInsert{0, "kj.compressor", 0}}, Command{AddInsert{0, "kj.filter", 0}},
@@ -2118,7 +2158,7 @@ void Workspace::verify_settings(const juce::File& run) {
             search->onTextChange();
             return rows->getListBoxModel()->getNumRows();
         };
-        require(type("latency") == 1 && rows->getListBoxModel()->getNameForRow(0) == "Buffer size, Audio", "Search missed the buffer size");
+        require(type("latency") == 2 && rows->getListBoxModel()->getNameForRow(0) == "Buffer size, Audio", "Search missed the buffer size");
         require(type("midi inputs") == 1, "Search missed MIDI inputs");
         search->onReturnKey();
         require(panel.current().getName() == "MIDI" && !host->transport.attempted_open(), "Browsing MIDI opened audio");
@@ -2240,6 +2280,11 @@ void Workspace::verify_instrument_mode(const juce::File& run) {
     require(knob, "The instrument panel has no knob");
     plays_everywhere(*knob, "The instrument panel");
     require(image(host, run.getChildFile("instrument-mode.png"), 2.0f), "Cannot capture the instrument mode");
+    host.setSize(900, 600);
+    require(host.keys_button.getWidth() >= 60 && !host.keys_button.getBounds().intersects(host.click_button.getBounds()),
+            "The transport has no room for the lamp in a narrow window");
+    require(image(host, run.getChildFile("instrument-mode-narrow.png"), 1.0f), "Cannot capture the narrow transport");
+    host.setSize(1280, 800);
     host.close_properties();
     host.show_fx(lead.value);
     plays_everywhere(host.fx_chain, "The FX chain");
@@ -3167,9 +3212,9 @@ bool Workspace::verify(const juce::File& folder) {
         }
         {
             // #128: the plug-in folders are listed with their state and edited through the host.
-            using State = PluginFolder::State;
+            using State = SearchedFolder::State;
             const auto user = plugin_host;
-            std::vector<PluginFolder> folders{{"C:\\Program Files\\Common Files\\VST3", {}, true, State::found, 41},
+            std::vector<SearchedFolder> folders{{"C:\\Program Files\\Common Files\\VST3", {}, true, State::found, 41},
                 {"C:\\Users\\Musician\\AppData\\Local\\Programs\\Common\\VST3", "Not found", true, State::missing, 0},
                 {"D:\\Plug-ins\\Synths", {}, false, State::found, 12},
                 {"E:\\Studio disk\\VST3", "Not found. It may be renamed, moved or on a disconnected drive", false, State::missing, 0},
@@ -3184,7 +3229,7 @@ bool Workspace::verify(const juce::File& folder) {
             set_plugin_host(std::move(fake));
             dispatch(plugin_folders);
             require(settings_panel && settings_panel->current().getName() == "Plug-ins", "Plug-in Folders did not open its section");
-            auto* folders_panel = &dynamic_cast<PluginSettings&>(settings_panel->current()).folders;
+            auto* folders_panel = &dynamic_cast<FolderSettings&>(settings_panel->current()).folders;
             require(!control<juce::Button>(*settings_panel, "Restore Defaults")->isVisible(), "The folder list offers defaults");
             require(control<juce::Button>(*folders_panel, "Remove " + folders[2].path) &&
                     !control<juce::Button>(*folders_panel, "Remove " + folders[0].path), "Only added folders can be removed");
@@ -3209,6 +3254,55 @@ bool Workspace::verify(const juce::File& folder) {
             settings_panel = nullptr;
             settings_window.reset();
             set_plugin_host(user);
+        }
+        {
+            // #249: the folders of the sample library use the same list. The one of KJ cannot be changed or removed.
+            using State = SearchedFolder::State;
+            std::vector<SearchedFolder> folders{{"C:\\Users\\Musician\\AppData\\Roaming\\KJ\\Samples", {}, true, State::found, 24},
+                {"D:\\Sounds\\Drums", {}, false, State::found, 1812},
+                {"E:\\Studio disk\\Loops", "Not found. It may be renamed, moved or on a disconnected drive", false, State::missing, 96}};
+            int rescans{}, opened{};
+            juce::String progress;
+            SampleHost fake;
+            fake.folders.list = [&folders] { return folders; };
+            fake.folders.progress = [&progress] { return progress; };
+            fake.folders.add = [&folders](const juce::File& folder) { folders.push_back({folder.getFullPathName(), {}, false, State::waiting, 0}); };
+            fake.folders.remove = [&folders](const juce::String& path) {
+                std::erase_if(folders, [&](const auto& item) { return item.path == path; });
+            };
+            fake.rescan = [&rescans] { ++rescans; };
+            fake.open_own = [&opened] { ++opened; };
+            set_sample_host(std::move(fake));
+            dispatch(sample_folders);
+            require(settings_panel && settings_panel->current().getName() == "Samples", "Sample Folders did not open its section");
+            auto* panel = &dynamic_cast<FolderSettings&>(settings_panel->current()).folders;
+            require(control<juce::Button>(*panel, "Remove " + folders[1].path) && !control<juce::Button>(*panel, "Remove " + folders[0].path),
+                    "Only added sample folders can be removed");
+            const bool was_dark = dark;
+            for (const bool shade : {true, false}) {
+                dark = shade;
+                change_theme();
+                require(image(*settings_panel, run.getChildFile(shade ? "sample-folders-dark.png" : "sample-folders-light.png"), 2.0f),
+                        "Cannot capture Sample Folders");
+            }
+            dark = was_dark;
+            change_theme();
+            const auto status_text = [panel] { return control<juce::Component>(*panel, "Sample folder status")->getDescription(); };
+            require(status_text() == "1 folder needs attention", "A missing sample folder was not reported");
+            const auto removed = folders[2].path;
+            panel->remove(removed);
+            panel->add(run);
+            require(folders.size() == 3 && !control<juce::Button>(*panel, "Remove " + removed) &&
+                    control<juce::Button>(*panel, "Remove " + run.getFullPathName()), "The sample folder list did not follow its edits");
+            panel->rescan();
+            panel->extra();
+            require(rescans == 1 && opened == 1, "Rescan or Open KJ Folder did nothing");
+            progress = "Reading sounds: 12 new or changed";
+            panel->sync();
+            require(status_text() == progress && !control<juce::Button>(*panel, "Rescan")->isEnabled(), "The scan is not shown");
+            settings_panel = nullptr;
+            settings_window.reset();
+            set_sample_host({});
         }
         folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders, checkpoints and variants, settings window with staged audio choices and damaged settings files. Artifacts: " + run.getFileName());
         return true;
@@ -4551,7 +4645,8 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
         const Event synth_crash{CreateEventW(nullptr, FALSE, FALSE, (prefix + "SynthCrash").toWideCharPointer())};
         const Event synth_hang{CreateEventW(nullptr, FALSE, FALSE, (prefix + "SynthHang").toWideCharPointer())};
         require(crash.value && hang.value && synth_crash.value && synth_hang.value &&
-                SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()),
+                SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()) &&
+                SetEnvironmentVariableW(L"KJ_TEST_FX_BUSY_US", L"500"),
                 "Could not arm effect verification");
         setSize(1280, 800);
         const auto track = TrackId{state.commit({AddTrack{"Recovery"}}).front()};
@@ -4737,6 +4832,8 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
             return 0;
         }
         step("editor-hang", [&] {
+            // The loads are measured by now. The render that follows has a time limit and starts its own, quick effect.
+            SetEnvironmentVariableW(L"KJ_TEST_FX_BUSY_US", nullptr);
             SetEnvironmentVariableW(L"KJ_TEST_EDITOR_PHASE", L"Hidle");
             show_fx_editor(track.value, slot);
             wait([&] { return fx_session.phase && fx_session.phase() == EditorPhase::open; });

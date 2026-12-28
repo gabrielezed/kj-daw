@@ -7,6 +7,7 @@
 #include <kj/devices.hpp>
 #include <kj/assets.hpp>
 #include <optional>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -196,6 +197,11 @@ struct Insert {
     bool operator==(const Insert&) const = default;
 };
 
+// The effects of a channel that sound: none while its whole chain is bypassed (ADR-104), and never one that is itself.
+inline auto sounding(const std::vector<Insert>& inserts, bool chain_bypass) {
+    return inserts | std::views::filter([chain_bypass](const Insert& insert) { return !chain_bypass && !insert.bypass; });
+}
+
 // AUTO-001 parameter automation. A lane holds breakpoints in project ticks with linear
 // interpolation between them and the first and last values held outside. Slot zero addresses
 // the channel mixer: "gain" in centi-dB and, on tracks, "pan" in permille. With the prefix
@@ -224,6 +230,7 @@ struct Group {
     int gain{};
     std::vector<Insert> inserts{};
     std::vector<Automation> automation{};
+    bool effects_bypass{}; // The whole chain (ADR-104). Every insert keeps its own switch.
     bool operator==(const Group&) const = default;
 };
 
@@ -302,6 +309,17 @@ struct MidiRoute {
     bool operator==(const MidiRoute&) const = default;
 };
 
+// AUDIO-005 (ADR-101): what a track records and hears live. Inputs of the audio device are numbered from one. The project
+// keeps the numbers, because the names belong to one computer.
+inline constexpr unsigned max_recording_input = 256;
+struct TrackInput {
+    unsigned first{};     // The first input; zero is none.
+    unsigned channels{1}; // 1, or 2 for a stereo pair.
+    bool armed{};         // The next recording writes a take on this track.
+    bool monitor{};       // The musician hears the input through the effects that add no delay.
+    bool operator==(const TrackInput&) const = default;
+};
+
 struct Track {
     TrackId id;
     std::string name;
@@ -316,6 +334,8 @@ struct Track {
     std::vector<Automation> automation{};
     MidiRoute midi{};
     TrackRole role{};
+    TrackInput input{};
+    bool effects_bypass{}; // The whole chain (ADR-104). Every insert keeps its own switch.
     bool operator==(const Track&) const = default;
 };
 
@@ -338,6 +358,7 @@ struct Project {
     // Inserts on the master bus, applied after group summing and before the master gain. Channel ID 0.
     std::vector<Insert> master_inserts{};
     std::vector<Automation> master_automation{};
+    bool master_effects_bypass{};
     // Ordered by start, then ID.
     std::vector<Marker> markers{};
     std::vector<Relation> relations{}; // Ordered by ID.

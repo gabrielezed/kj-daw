@@ -1,6 +1,8 @@
 #pragma once
 
+#include "../components/ChainPower.hpp"
 #include "../components/LampButton.hpp"
+#include "../components/LoadReadout.hpp"
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
@@ -40,6 +42,10 @@ class Mixer final : public juce::Component {
                 if ((channel || !is_group) && mixer.open_fx) mixer.open_fx(channel);
             };
             addAndMakeVisible(fx);
+            power.onClick = [this] {
+                mixer.commit(BypassEffects{is_group ? group.value : id.value, power.getToggleState()}, mixer.state.view.revision);
+            };
+            addChildComponent(power);
             automated.setClickingTogglesState(false);
             automated.setToggleState(true, juce::dontSendNotification);
             automated.onClick = [this] { if (mixer.show_automation) mixer.show_automation(is_group ? group.value : id.value); };
@@ -133,7 +139,7 @@ class Mixer final : public juce::Component {
 
         void refresh_group(const Group& item) {
             title(juce::String(item.name));
-            describe(item.inserts, {});
+            describe(item.inserts, item.effects_bypass, {});
             find_lanes(item.automation);
             name.setToggleState(mixer.path.group() == group, juce::dontSendNotification);
             if (!gain_gesture) gain.setValue(item.gain / 100.0, juce::dontSendNotification);
@@ -144,10 +150,10 @@ class Mixer final : public juce::Component {
             name.setToggleState(track && !mixer.path.group().value && mixer.state.selection.track == id, juce::dontSendNotification);
             if (!gain_gesture)
                 gain.setValue((track ? track->mix.gain : master_gain) / 100.0, juce::dontSendNotification);
-            if (!track) describe(mixer.state.view.project->master_inserts, {});
+            if (!track) describe(mixer.state.view.project->master_inserts, mixer.state.view.project->master_effects_bypass, {});
             find_lanes(track ? track->automation : mixer.state.view.project->master_automation);
             if (track) {
-                describe(track->inserts, track->output);
+                describe(track->inserts, track->effects_bypass, track->output);
                 instrument.setButtonText(juce::String(device_label(mixer.state.devices, track->instrument)));
                 if (!pan_gesture) pan.setValue(track->mix.pan / 10.0, juce::dontSendNotification);
                 mute.setToggleState(track->mix.mute, juce::dontSendNotification);
@@ -189,7 +195,7 @@ class Mixer final : public juce::Component {
                                  " Click to show.");
         }
 
-        void describe(const std::vector<Insert>& chain, GroupId output) {
+        void describe(const std::vector<Insert>& chain, bool bypass, GroupId output) {
             const auto& groups = mixer.state.view.project->groups;
             const auto bus = std::ranges::find(groups, output, &Group::id);
             const auto& tracks = mixer.state.view.project->tracks;
@@ -200,8 +206,16 @@ class Mixer final : public juce::Component {
             const auto enabled = std::ranges::count_if(chain, [](const auto& item) { return !item.bypass; });
             inserts = "FX   " + juce::String(static_cast<int>(enabled)) + " / " + juce::String(static_cast<int>(chain.size()));
             fx.setButtonText(chain.empty() ? juce::String("FX") : inserts);
-            fx.setToggleState(enabled > 0, juce::dontSendNotification);
-            fx.setTooltip("Open the FX chain");
+            fx.show(chain, bypass);
+            power.show(id.value || is_group ? name.getTitle() : juce::String("Master"), chain, bypass);
+            place_fx();
+        }
+
+        // The lamp takes its place beside FX only on a channel that has effects.
+        void place_fx() {
+            auto row = fx_row;
+            power.setBounds(row.removeFromLeft(20));
+            fx.setBounds(power.isVisible() ? row.withTrimmedLeft(2) : fx_row);
         }
 
         void resized() override {
@@ -213,7 +227,8 @@ class Mixer final : public juce::Component {
             area.removeFromTop(3);
             instrument.setBounds(area.removeFromTop(24));
             area.removeFromTop(3);
-            fx.setBounds(area.removeFromTop(24));
+            fx_row = area.removeFromTop(24);
+            place_fx();
             route.setBounds(area.removeFromTop(22).withHeight(20));
             auto switches = area.removeFromTop(26);
             mute.setBounds(switches.removeFromLeft(switches.getWidth() / 2).reduced(1, 0));
@@ -326,8 +341,22 @@ class Mixer final : public juce::Component {
 
         }
 
+        // How much CPU a button's devices use, as a line along its lower edge.
+        void paint_load(juce::Graphics& g, const juce::Button& button, const std::optional<float>& share) const {
+            if (!share || !button.isVisible()) return;
+            const auto& colors = mixer.theme.colors;
+            // Below the descenders of the text.
+            const auto line = button.getBounds().toFloat().reduced(6.0f, 1.0f).removeFromBottom(2.0f);
+            g.setColour(colors.well);
+            g.fillRoundedRectangle(line, 1.0f);
+            g.setColour(load_colour(colors, *share));
+            g.fillRoundedRectangle(line.withWidth(std::max(2.0f, line.getWidth() * std::min(1.0f, *share))), 1.0f);
+        }
+
         // The volume lane at the playhead, on the scale of the fader.
         void paintOverChildren(juce::Graphics& g) override {
+            paint_load(g, instrument, instrument_load);
+            paint_load(g, fx, fx_load);
             if (!gain_lane || compact) return;
             const auto y = static_cast<float>(gain.getY()) + gain.getPositionOfValue(automation_value(*gain_lane, playhead) / 100.0);
             juce::Path arrow;
@@ -339,6 +368,7 @@ class Mixer final : public juce::Component {
         void tick(const Transport& transport) {
             playhead = transport.position();
             reading = transport.meter(id, group);
+            show_load(transport);
             const auto now = juce::Time::getMillisecondCounterHiRes();
             const auto hold = [now](float level, float& peak, double& until) {
                 if (level >= peak || now >= until) {
@@ -359,7 +389,10 @@ class Mixer final : public juce::Component {
         const bool is_group;
         GroupId target{}; // The group or parent track that this channel plays into, or none for the master.
         RouteLink route;
-        juce::TextButton name, instrument, fx{"FX"}, mute{"Mute"}, solo{"Solo"}, automated{"A"};
+        ChainButton fx{mixer.theme};
+        ChainPower power{mixer.theme};
+        juce::Rectangle<int> fx_row;
+        juce::TextButton name, instrument, mute{"Mute"}, solo{"Solo"}, automated{"A"};
         LampButton polarity;
         juce::Slider gain{juce::Slider::LinearVertical, juce::Slider::TextBoxBelow},
             pan{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxRight};
@@ -410,7 +443,21 @@ class Mixer final : public juce::Component {
         Tick playhead{};
         Transport::MeterReading reading{};
         StereoLevel held{};
+        std::optional<float> instrument_load, fx_load; // Average shares. The effects are added up.
         double left_until{}, right_until{};
+
+        void show_load(const Transport& transport) {
+            const auto channel = is_group ? group.value : id.value;
+            const auto own = channel && !is_group ? transport.load(channel, {}) : std::nullopt;
+            instrument_load = own ? std::optional(own->average) : std::nullopt;
+            instrument.setTooltip(own ? instrument.getButtonText() + "  /  " + load_tooltip(*own) : juce::String());
+            fx_load.reset();
+            if (const auto* chain = find_chain(*mixer.state.view.project, channel))
+                for (const auto& insert : *chain)
+                    if (const auto load = transport.load(channel, insert.id)) fx_load = fx_load.value_or(0.0f) + load->average;
+            fx.setTooltip(juce::String(fx.bypassed ? "Open the FX chain. All its effects are bypassed" : "Open the FX chain") +
+                          (fx_load ? "  /  CPU: " + load_text(*fx_load) + " of the time available" : juce::String()));
+        }
 
         void bind(juce::Slider& slider, std::optional<Revision>& gesture, auto command) {
             slider.onDragStart = [this, &gesture] {

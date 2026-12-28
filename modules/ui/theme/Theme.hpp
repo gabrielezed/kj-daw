@@ -80,7 +80,7 @@ public:
             const auto face = bounds.withSizeKeepingCentre(35.0f, 35.0f);
             g.setColour(colors.backdrop);
             g.fillEllipse(face.expanded(1.0f));
-            const auto surface = button.getToggleState() ? colors.accent : colors.panel.interpolatedWith(colors.ink, hover ? 0.21f : 0.1f);
+            const auto surface = button.getToggleState() ? button.getButtonText() == "Record" ? colors.danger : colors.accent : colors.panel.interpolatedWith(colors.ink, hover ? 0.21f : 0.1f);
             g.setGradientFill(juce::ColourGradient(surface.brighter(down ? 0.0f : 0.14f), 0, face.getY(),
                 surface.darker(0.18f), 0, face.getBottom(), false));
             g.fillEllipse(face);
@@ -123,6 +123,15 @@ public:
             }
             g.fillPath(arrows);
             g.fillRect(dir < 0 ? x - 8.5f : x + 7.5f, y - 7, 2.0f, 14.0f);
+        } else if (action == "Record") {
+            g.setColour(button.getToggleState() ? colors.well : colors.danger);
+            g.fillEllipse(juce::Rectangle<float>(15, 15).withCentre({x, y}));
+        } else if (action == "Click") {
+            // A metronome: the case and the pendulum.
+            juce::Path shape;
+            shape.addTriangle(x - 7, y + 8, x + 7, y + 8, x, y - 9);
+            g.strokePath(shape, juce::PathStrokeType(1.6f));
+            g.drawLine(x, y + 4, x + 6, y - 6, 1.6f);
         } else if (action == "Cancel") {
             g.drawLine(x - 6, y - 6, x + 6, y + 6, 2);
             g.drawLine(x - 6, y + 6, x + 6, y - 6, 2);

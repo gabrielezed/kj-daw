@@ -170,14 +170,21 @@ struct Reservation {
     std::uint64_t bytes;
 };
 
+AudioAssetMetadata describe(Bytes bytes, const Wave& wave) {
+    AudioAssetMetadata metadata{sha256(bytes), "audio/wav", bytes.size(), wave.rate, wave.channels,
+                               wave.data.size() / (wave.width * wave.channels)};
+    validate_audio_asset_metadata(metadata);
+    return metadata;
+}
+
 } // namespace
+
+AudioAssetMetadata inspect_wave(std::span<const std::uint8_t> bytes) { return describe(bytes, inspect(bytes)); }
 
 std::shared_ptr<const AudioAssetContent> AssetMedia::admit(std::vector<std::uint8_t> bytes,
                                                            const AudioAssetMetadata* expected) {
     const auto wave = inspect(bytes);
-    AudioAssetMetadata metadata{sha256(bytes), "audio/wav", bytes.size(), wave.rate, wave.channels,
-                               wave.data.size() / (wave.width * wave.channels)};
-    validate_audio_asset_metadata(metadata);
+    auto metadata = describe(bytes, wave);
     if (expected && metadata != *expected)
         throw Error(ErrorCode::format, "Media does not match the expected immutable audio object");
 
@@ -396,13 +403,20 @@ const AudioFileProbe& StagedAudioImport::info() const {
 
 void StagedAudioImport::release() noexcept { impl_.reset(); }
 
-ImportedAudio StagedAudioImport::admit(AssetMedia::Converter convert) try {
+std::vector<std::uint8_t> StagedAudioImport::read() const {
+    if (!impl_ || !impl_->file) throw Error(ErrorCode::io, "No staged audio import is open");
+    return impl_->file.read_all();
+}
+
+ImportedAudio StagedAudioImport::admit(AssetMedia::Converter convert, std::string_view digest) try {
     if (!impl_ || !impl_->file) throw Error(ErrorCode::io, "No staged audio import is open");
     std::unique_lock lock(import_mutex, std::defer_lock);
     if (!lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
     auto bytes = impl_->file.read_all();
     const auto format = impl_->probe.format;
     impl_->file.close();
+    if (!digest.empty() && sha256(bytes) != digest)
+        throw Error(ErrorCode::conflict, "The file changed since it was indexed");
     if (format == "WAV") return {AssetMedia::admit(std::move(bytes), nullptr)};
     if (!convert) throw Error(ErrorCode::format, "Audio format requires a converter");
     auto converted = convert(bytes);
