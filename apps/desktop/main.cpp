@@ -354,6 +354,10 @@ public:
             const auto scan = library.progress();
             return scan.running ? "Reading sounds: " + juce::String(static_cast<juce::int64>(scan.read)) + " new or changed" : juce::String();
         };
+        host.folders.background = [&library] {
+            const auto work = library.progress();
+            return work.analyzing ? "Finding the tags of " + juce::String(static_cast<juce::int64>(work.waiting + 1)) + " sounds" : juce::String();
+        };
         host.folders.add = [&library, path](const juce::File& folder) {
             library.add_folder(path(folder.getFullPathName()));
             library.start_scan();

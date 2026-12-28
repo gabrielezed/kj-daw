@@ -1,6 +1,6 @@
 # MIDI recording verification
 
-[ADR-116](../decisions/0116-midi-recording.md) and [PR #270](https://github.com/gabrielezed/kj-daw/pull/270). Hardware, driver error, installed plug-in listening and cross-platform desktop timing are **NOT RUN**. Keep device names out of reports.
+[ADR-106](../decisions/0106-midi-recording.md) and [PR #270](https://github.com/gabrielezed/kj-daw/pull/270). Hardware, driver error, installed plug-in listening and cross-platform desktop timing are **NOT RUN**. Keep device names out of reports.
 
 ## Reproducible checks
 

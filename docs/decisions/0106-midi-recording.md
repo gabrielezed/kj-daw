@@ -1,4 +1,4 @@
-# ADR-116 | MIDI takes on the playback clock
+# ADR-106 | MIDI takes on the playback clock
 
 Proposed for MIDI-IO-001 B ([#170](https://github.com/gabrielezed/kj-daw/issues/170), [#253](https://github.com/gabrielezed/kj-daw/issues/253)). Extends [live input](0102-live-midi-input.md) and [audio recording](0101-recording-with-low-latency.md).
 
