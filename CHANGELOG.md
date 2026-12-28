@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- #254: **instrument mode**. Press **Ctrl+K** or click the **KEYS** lamp in the transport, and the computer keyboard plays the selected track wherever you clicked last: arrangement, mixer, instrument panel or Piano Roll. Note keys no longer trigger shortcuts while it is on. The lamp shows the track and the octave. The mode replaces the **Keys** button of the Piano Roll and is off when KJ starts.
 - #170, #253: Settings can enable MIDI inputs. Track Instrument selects a port and channel. Piano Roll typing keys now play chords with individual releases. Project format 31 saves input routing. Recording from MIDI ports, output and clock remain open ([ADR-101](docs/decisions/0101-live-midi-input.md)).
 - #245: an open plug-in window with changes no longer stops an agent from rendering or measuring. The agent hears the saved settings and is told which windows it did not hear. An export asks whether to apply the changes first. When an edit has to wait, KJ names the track, the slot and the plug-in, and the footer shows which agent waits, with **Apply** and **Close** ([ADR-100](docs/decisions/0100-open-plug-in-windows-and-agents.md)).
 - #243: agents can measure the loudness and peaks of a whole song without a file, also for changes that nobody has committed (`kj_analyze_tracks` with `mix_only` and `operations`, `analyze --table mix`). Two minutes with 40 effects now fit in one render, and a range that is too long is answered with the longest one that fits.

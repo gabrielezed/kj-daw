@@ -9,7 +9,7 @@ Preserve projects, listening archives and builds.
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and track table ([ADR-056](../decisions/0056-track-table.md)): VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md): owner listening, recorded voices.
 - **AUTO-002, MIDI-004** [ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md) listening, MIDI files in live and MCP.
-- **MIDI-IO-001** A, PR #259 on astra/midi-io from 76dcbfe. [Verify inputs](../verification/windows-midi-input.md) before recording.
+- **MIDI-IO-001** A, PR #259 on astra/midi-io from 76dcbfe. [Verify inputs](../verification/windows-midi-input.md) before recording. Next **UX-009** #254.
 - **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)).
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)): listening, tempo-following lengths.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.

@@ -38,6 +38,8 @@ public:
     unsigned output_rate() const noexcept { return device_rate.load(); }
 
     MidiPorts midi;
+    // Prepares the selected instrument before the first typed key.
+    void arm_typing() noexcept { typing_active = true; }
     void play_key(unsigned pitch, unsigned velocity, const std::shared_ptr<const Project>& project, TrackId selected) {
         typing_active = true;
         service_midi(project, selected);
