@@ -1,5 +1,7 @@
 # Verification records
 
+[Recording](recording.md) covers alignment, long takes, monitoring and the check with a cable.
+
 [Windows VST3 isolation](windows-vst3-isolation.md) compares synchronous and pipelined fixture processing and documents the fault protocol tests.
 
 [Windows musical history](windows-musical-history.md) covers API-008, the #35 sampler and item regression, and independent MCP verification.
