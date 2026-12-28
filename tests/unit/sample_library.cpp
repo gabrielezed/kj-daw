@@ -242,6 +242,24 @@ TEST_CASE("A file that changed after the scan is refused until the next one", "[
     CHECK(failure([&] { static_cast<void>(library.find(first)); }) == ErrorCode::missing);
 }
 
+TEST_CASE("A sound loads while another import or the analysis is reading", "[unit][persistence]") {
+    const Place place;
+    static const SampleLibrary* reading{};
+    static std::string wanted;
+    wanted = place.write("Kit/Hit.wav", 0.5f);
+    place.write("Other.wav", 0.4f);
+    SampleLibrary library(place.own, place.data);
+    library.add_folder(place.path / "Kit");
+    library.scan();
+    reading = &library;
+    // The converter runs in the middle of the import.
+    const auto imported = AssetMedia::import_converted(place.path / "Other.wav", [](std::span<const std::uint8_t> bytes) {
+        CHECK(reading->load(wanted).content->metadata().frames == 800);
+        return ConvertedAudio{{bytes.begin(), bytes.end()}};
+    });
+    CHECK(imported.content->metadata().frames == 800);
+}
+
 namespace {
 // Fades a sine of the length of a short note.
 std::vector<float> tone(double hz, double seconds = 1) {
