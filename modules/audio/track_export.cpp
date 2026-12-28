@@ -196,6 +196,7 @@ std::string describe_track_export(const TrackExportPlan& plan, const TrackExport
 TrackExportResult export_tracks(const Project& source, const RenderConfig& config, const DeviceCatalog& devices,
                                 const std::filesystem::path& folder, ExportControl& control, const TrackExportOptions& options,
                                 const std::function<void(ExportProgress)>& progress) {
+    validate_wave_options(options.wave, true, config.sample_rate);
     TrackExportResult result{plan_track_export(source, options), options, AtomicFolder::target(folder), config.sample_rate};
     const ExportSlot slot;
     const auto stop = control.stop_.get_token();

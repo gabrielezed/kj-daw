@@ -176,7 +176,12 @@ add_custom_command(TARGET kj-desktop POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_VORBIS_SOURCE}/COPYING"
             "$<TARGET_FILE_DIR:kj-desktop>/licenses/xiph/vorbis-COPYING.txt"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_FLAC_SOURCE}/COPYING.Xiph"
-            "$<TARGET_FILE_DIR:kj-desktop>/licenses/xiph/flac-COPYING.Xiph.txt" VERBATIM)
+            "$<TARGET_FILE_DIR:kj-desktop>/licenses/xiph/flac-COPYING.Xiph.txt"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:kj-desktop>/licenses/lame"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_LAME_SOURCE}/COPYING"
+            "$<TARGET_FILE_DIR:kj-desktop>/licenses/lame/COPYING.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_LAME_SOURCE}/LICENSE"
+            "$<TARGET_FILE_DIR:kj-desktop>/licenses/lame/LICENSE.txt" VERBATIM)
 if(BUILD_TESTING)
     target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_DESKTOP_VERIFICATION=1)
     set(verification_source "${PROJECT_SOURCE_DIR}/tests/desktop/WorkspaceVerification.cpp")

@@ -589,7 +589,7 @@ struct LiveSession::Request {
             return true;
         };
         const auto is_file_format = [](std::string_view token) {
-            return token == "wav" || token == "flac" || token == "ogg";
+            return token == "wav" || token == "flac" || token == "ogg" || token == "mp3";
         };
         const auto number_token = [](std::string_view token) {
             return token.starts_with('-') || (!token.empty() && token.front() >= '0' && token.front() <= '9');
@@ -610,15 +610,19 @@ struct LiveSession::Request {
             next();
             if (number_token(word)) {
                 Record value(word);
-                wave_options.quality = value.integer<int>();
+                if (wave_options.format == AudioFileFormat::mp3) wave_options.bitrate_kbps = value.integer<unsigned>();
+                else wave_options.quality = value.integer<int>();
                 value.end();
                 next();
             }
         }
-        if (number_token(word)) throw Error(ErrorCode::invalid, "silenceDb requires tail trim and quality requires fileFormat ogg");
+        if (number_token(word))
+            throw Error(ErrorCode::invalid, "silenceDb requires tail trim, quality requires fileFormat ogg, and bitrateKbps requires fileFormat mp3");
         if (!word.empty()) throw Error(ErrorCode::format, "Unexpected export option");
         if (set_samples && wave_options.format == AudioFileFormat::ogg)
             throw Error(ErrorCode::invalid, "OGG Vorbis ignores sampleFormat; omit it and use quality 0 to 10");
+        if (set_samples && wave_options.format == AudioFileFormat::mp3)
+            throw Error(ErrorCode::invalid, "MP3 ignores sampleFormat; omit it and use bitrateKbps 128, 192, 256 or 320");
         validate_wave_options(wave_options, true);
     }
 
@@ -1391,6 +1395,8 @@ void describe_tracks(juce::DynamicObject& out, const TrackExportResult& result) 
         {"samples", std::string(wave_samples_name(wave.samples)).c_str()}, {"dither", wave.dither}});
     if (wave.format == AudioFileFormat::ogg)
         fmt.getDynamicObject()->setProperty("quality", wave.quality.value_or(vorbis_quality_default));
+    if (wave.format == AudioFileFormat::mp3)
+        fmt.getDynamicObject()->setProperty("bitrateKbps", int(wave.bitrate_kbps.value_or(mp3_bitrate_default_kbps)));
     out.setProperty("format", fmt);
     out.setProperty("frameCount", number(result.frames));
     out.setProperty("durationSeconds", static_cast<double>(result.frames) / result.sample_rate);
@@ -1404,7 +1410,8 @@ void describe_tracks(juce::DynamicObject& out, const TrackExportResult& result) 
     for (const auto& file : result.plan.files)
         files.add(object({{"fileName", utf8(file.file_name)}, {"channelId", number(file.channel)}, {"kind", kind(file.group)},
             {"effects", file.before ? "before" : "after"}, {"peakDbfs", peak_decibels(file.peak)},
-            {"clippedSamples", number(wave.format == AudioFileFormat::ogg || wave.samples == WaveSamples::float32 ? 0 : file.over_range)}}));
+            {"clippedSamples", number(wave.format == AudioFileFormat::ogg || wave.format == AudioFileFormat::mp3 ||
+                                      wave.samples == WaveSamples::float32 ? 0 : file.over_range)}}));
     for (const auto& skip : result.plan.skipped)
         skipped.add(object({{"channelId", number(skip.channel)}, {"kind", kind(skip.group)}, {"reason", std::string(skip.reason).c_str()}}));
     out.setProperty("files", files);
@@ -1575,6 +1582,8 @@ void LiveSession::advance_export() {
         {"samples", std::string(wave_samples_name(wave.samples)).c_str()}, {"dither", wave.dither}});
     if (wave.format == AudioFileFormat::ogg)
         fmt.getDynamicObject()->setProperty("quality", wave.quality.value_or(vorbis_quality_default));
+    if (wave.format == AudioFileFormat::mp3)
+        fmt.getDynamicObject()->setProperty("bitrateKbps", int(wave.bitrate_kbps.value_or(mp3_bitrate_default_kbps)));
     out.setProperty("format", fmt);
     out.setProperty("frameCount", number(task.result.frames));
     out.setProperty("durationSeconds", static_cast<double>(task.result.frames) / task.result.sample_rate);
@@ -2688,6 +2697,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
         if (extent.value == 0) throw LiveError{"empty", "The project has nothing to export"};
         const auto rate = request->config.sample_rate;
         if (rate < render_min_rate || rate > render_max_rate) throw Error(ErrorCode::invalid, "Unsupported sample rate");
+        validate_wave_options(request->options.wave, true, rate);
         auto& range = request->config.range;
         if (r.section) range = section_range(*request->project, *r.section);
         if (range) {
@@ -2696,7 +2706,8 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
         }
         const auto bar_at = [&](Tick tick) { return "bar " + std::to_string(state.meter().position(tick).bar); };
         const char* file_type_label = request->options.wave.format == AudioFileFormat::flac ? "FLAC" :
-                                      request->options.wave.format == AudioFileFormat::ogg ? "OGG Vorbis" : "WAV";
+                                      request->options.wave.format == AudioFileFormat::ogg ? "OGG Vorbis" :
+                                      request->options.wave.format == AudioFileFormat::mp3 ? "MP3" : "WAV";
         request->info.content = (r.section ? "Section \"" + *r.section + "\"" : range ? std::string("Part of the arrangement")
                                                                                      : std::string("Whole arrangement")) +
             (range ? ", from " + bar_at(range->start) + " to " + bar_at({range->end.value - 1}) : "") +

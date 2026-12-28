@@ -684,6 +684,30 @@ execute_process(COMMAND "${KJ}" render "${samples}" "${WORK}/refused.ogg" --ster
 if(refused_ogg EQUAL 0 OR EXISTS "${WORK}/refused.ogg")
     message(FATAL_ERROR "Explicit --format on OGG was accepted")
 endif()
+set(mp3_target "${WORK}/render-options.mp3")
+run(mp3_report render "${samples}" "${mp3_target}" --stereo --range 0 3840 --rate 44100 --file-format mp3 --bitrate 256 --tail trim --silence-db -72 --report --loudness)
+string(JSON mp3_file_format GET "${mp3_report}" fileFormat)
+string(JSON mp3_bitrate GET "${mp3_report}" bitrateKbps)
+string(JSON mp3_stage GET "${mp3_report}" measurementsStage)
+string(JSON mp3_frames GET "${mp3_report}" frames)
+if(NOT mp3_file_format STREQUAL "mp3" OR NOT mp3_bitrate EQUAL 256 OR NOT mp3_stage STREQUAL "pre-encode" OR NOT mp3_frames EQUAL render_frames)
+    message(FATAL_ERROR "Unexpected MP3 report: ${mp3_report}")
+endif()
+execute_process(COMMAND "${KJ}" render "${samples}" "${WORK}/refused-rate.mp3" --stereo --rate 96000 --file-format mp3
+    RESULT_VARIABLE refused_mp3_rate OUTPUT_QUIET ERROR_QUIET)
+if(refused_mp3_rate EQUAL 0 OR EXISTS "${WORK}/refused-rate.mp3")
+    message(FATAL_ERROR "96 kHz MP3 was accepted")
+endif()
+execute_process(COMMAND "${KJ}" render "${samples}" "${WORK}/refused-bitrate.mp3" --stereo --rate 48000 --file-format mp3 --bitrate 160
+    RESULT_VARIABLE refused_mp3_bitrate OUTPUT_QUIET ERROR_QUIET)
+if(refused_mp3_bitrate EQUAL 0 OR EXISTS "${WORK}/refused-bitrate.mp3")
+    message(FATAL_ERROR "160 kbps MP3 was accepted")
+endif()
+execute_process(COMMAND "${KJ}" render "${samples}" "${WORK}/refused-format.mp3" --stereo --rate 48000 --file-format mp3 --format pcm16
+    RESULT_VARIABLE refused_mp3_format OUTPUT_QUIET ERROR_QUIET)
+if(refused_mp3_format EQUAL 0 OR EXISTS "${WORK}/refused-format.mp3")
+    message(FATAL_ERROR "Explicit --format on MP3 was accepted")
+endif()
 
 # Issue #152 (ADR-075): a track becomes audio of the same project. It sounds the same, slices and plays in the Sampler.
 set(bounce_empty "${WORK}/bounce-empty.kj")

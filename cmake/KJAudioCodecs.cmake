@@ -85,6 +85,63 @@ if(TARGET FLAC)
     endif()
 endif()
 
+# libmp3lame 3.100 (LGPL-2.0-or-later). Built statically from libmp3lame + mpglib without the CLI frontend.
+FetchContent_Declare(Lame
+    URL https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz
+    URL_HASH SHA256=ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e
+    DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+)
+FetchContent_MakeAvailable(Lame)
+FetchContent_GetProperties(Lame SOURCE_DIR KJ_LAME_SOURCE)
+
+set(KJ_LAME_CONFIG_DIR "${CMAKE_CURRENT_BINARY_DIR}/lame-config")
+file(MAKE_DIRECTORY "${KJ_LAME_CONFIG_DIR}")
+file(WRITE "${KJ_LAME_CONFIG_DIR}/config.h"
+"#ifndef KJ_LAME_CONFIG_H
+#define KJ_LAME_CONFIG_H
+#include <stdint.h>
+#define STDC_HEADERS 1
+#define HAVE_STDINT_H 1
+#define HAVE_INTTYPES_H 1
+#define HAVE_ERRNO_H 1
+#define HAVE_FCNTL_H 1
+#define HAVE_LIMITS_H 1
+#define HAVE_STRCHR 1
+#define HAVE_MEMCPY 1
+#define HAVE_MPGLIB 1
+#define DECODE_ON_THE_FLY 1
+#define USE_FAST_LOG 1
+#define PACKAGE \"lame\"
+#define PROTOTYPES 1
+#define LAME_LIBRARY_BUILD 1
+typedef float ieee754_float32_t;
+typedef double ieee754_float64_t;
+typedef long double ieee854_float80_t;
+#endif
+")
+
+set(KJ_LAME_FILES)
+foreach(file VbrTag bitstream encoder fft gain_analysis id3tag lame newmdct presets psymodel quantize quantize_pvt
+        reservoir set_get tables takehiro util vbrquantize version mpglib_interface)
+    list(APPEND KJ_LAME_FILES "${KJ_LAME_SOURCE}/libmp3lame/${file}.c")
+endforeach()
+foreach(file common dct64_i386 decode_i386 interface layer1 layer2 layer3 tabinit)
+    list(APPEND KJ_LAME_FILES "${KJ_LAME_SOURCE}/mpglib/${file}.c")
+endforeach()
+add_library(kj_mp3lame STATIC ${KJ_LAME_FILES})
+target_include_directories(kj_mp3lame SYSTEM PUBLIC "${KJ_LAME_SOURCE}/include")
+target_include_directories(kj_mp3lame PRIVATE "${KJ_LAME_CONFIG_DIR}" "${KJ_LAME_SOURCE}/libmp3lame" "${KJ_LAME_SOURCE}/mpglib")
+target_compile_definitions(kj_mp3lame PRIVATE HAVE_CONFIG_H=1)
+if(UNIX)
+    target_link_libraries(kj_mp3lame PUBLIC m)
+endif()
+if(MSVC)
+    target_compile_definitions(kj_mp3lame PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_SECURE_NO_DEPRECATE _CRT_NONSTDC_NO_DEPRECATE)
+    target_compile_options(kj_mp3lame PRIVATE /W0)
+else()
+    target_compile_options(kj_mp3lame PRIVATE -w)
+endif()
+
 if(_kj_codecs_had_build_testing)
     set(BUILD_TESTING "${_kj_codecs_saved_build_testing}" CACHE BOOL "Build the testing tree." FORCE)
 else()

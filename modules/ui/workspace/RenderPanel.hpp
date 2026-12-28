@@ -44,11 +44,18 @@ struct RenderSettings {
                 stored.dither = false;
                 stored.quality = std::clamp(store.getIntValue("renderQuality", vorbis_quality_default),
                                             vorbis_quality_min, vorbis_quality_max);
+            } else if (stored.format == AudioFileFormat::mp3) {
+                stored.samples = WaveSamples::pcm16;
+                stored.dither = false;
+                const auto stored_kbps = static_cast<unsigned>(store.getIntValue("renderBitrateKbps", static_cast<int>(mp3_bitrate_default_kbps)));
+                stored.bitrate_kbps = std::ranges::find(mp3_bitrates_kbps, stored_kbps) != mp3_bitrates_kbps.end()
+                    ? stored_kbps : mp3_bitrate_default_kbps;
+                if (std::ranges::find(mp3_sample_rates, sample_rate) == mp3_sample_rates.end()) sample_rate = 48'000;
             } else if (stored.samples == WaveSamples::float32) {
                 stored.dither = false;
             }
             if (stored.tail == WaveTail::automatic) stored.tail = WaveTail::trim;
-            validate_wave_options(stored, true);
+            validate_wave_options(stored, true, sample_rate);
             options = stored;
         } catch (const Error&) {} // Settings of another version keep their defaults.
         existing = static_cast<Existing>(std::clamp(store.getIntValue("renderExisting", 0), 0, 2));
@@ -63,6 +70,7 @@ struct RenderSettings {
         store.setValue("renderFileFormat", text(audio_file_format_name(options.format)));
         store.setValue("renderSamples", text(wave_samples_name(options.samples)));
         store.setValue("renderQuality", options.quality.value_or(vorbis_quality_default));
+        store.setValue("renderBitrateKbps", static_cast<int>(options.bitrate_kbps.value_or(mp3_bitrate_default_kbps)));
         store.setValue("renderDither", options.dither);
         store.setValue("renderTail", text(wave_tail_name(options.tail)));
         store.setValue("renderSilenceDb", options.silence_db);
@@ -84,7 +92,8 @@ public:
         : settings(std::move(initial)), theme(appearance), back(appearance),
           solo(appearance, "SOLO ONLY", "Renders only what Solo leaves audible. Otherwise Solo is for listening and the file holds every track"),
           dither(appearance), tracks(*this), display(*this),
-          last_vorbis_quality(settings.options.quality.value_or(vorbis_quality_default)) {
+          last_vorbis_quality(settings.options.quality.value_or(vorbis_quality_default)),
+          last_mp3_bitrate(settings.options.bitrate_kbps.value_or(mp3_bitrate_default_kbps)) {
         setTitle("Render");
         addAndMakeVisible(back);
         const auto choose = [this](Bank& bank, std::initializer_list<std::pair<const char*, const char*>> items,
@@ -111,13 +120,20 @@ public:
                [this](int index) { settings.range = static_cast<RenderSettings::Range>(index); });
         choose(file_format, {{"WAV", "Uncompressed PCM or 32-bit float"},
                              {"FLAC", "Lossless compression, 16-bit or 24-bit"},
-                             {"OGG", "OGG Vorbis lossy compression by quality"}},
+                             {"OGG", "OGG Vorbis lossy compression by quality"},
+                             {"MP3", "Constant bitrate MP3, 44.1 or 48 kHz"}},
                [this](int index) { select_file_format(static_cast<AudioFileFormat>(index)); });
         choose(samples, {{"16-BIT", "PCM. Compact, plays everywhere"}, {"24-BIT", "PCM. More headroom for further work"},
                          {"32-BIT FLOAT", "Keeps levels above 0 dBFS without clipping"}},
                [this](int index) {
                    settings.options.samples = static_cast<WaveSamples>(index);
                    if (settings.options.samples == WaveSamples::float32) settings.options.dither = false;
+               });
+        choose(bitrate, {{"128k", "Constant 128 kbps MP3"}, {"192k", "Constant 192 kbps MP3"},
+                         {"256k", "Constant 256 kbps MP3"}, {"320k", "Constant 320 kbps MP3"}},
+               [this](int index) {
+                   last_mp3_bitrate = mp3_bitrates_kbps[static_cast<std::size_t>(index)];
+                   settings.options.bitrate_kbps = last_mp3_bitrate;
                });
         choose(rate, {{"44.1 kHz", "CD and most streaming services"}, {"48 kHz", "Video and most projects"},
                       {"88.2 kHz", "Twice 44.1 kHz"}, {"96 kHz", "Twice 48 kHz"}},
@@ -387,6 +403,7 @@ public:
         quality_label.setBounds(knob.withTrimmedTop(69).withHeight(15));
         const auto sample_row = format.removeFromTop(29);
         row(sample_row, samples, 90);
+        row(sample_row, bitrate, 66);
         quality_info.setBounds(sample_row);
         format.removeFromTop(8);
         row(format.removeFromTop(29), rate, 66);
@@ -601,8 +618,17 @@ private:
             opt.samples = WaveSamples::pcm16;
             opt.dither = false;
             opt.quality = last_vorbis_quality;
+            opt.bitrate_kbps.reset();
+        } else if (chosen == AudioFileFormat::mp3) {
+            opt.samples = WaveSamples::pcm16;
+            opt.dither = false;
+            opt.quality.reset();
+            opt.bitrate_kbps = last_mp3_bitrate;
+            if (std::ranges::find(mp3_sample_rates, settings.sample_rate) == mp3_sample_rates.end())
+                settings.sample_rate = 48'000;
         } else {
             opt.quality.reset();
+            opt.bitrate_kbps.reset();
             if (chosen == AudioFileFormat::flac && opt.samples == WaveSamples::float32)
                 opt.samples = WaveSamples::pcm24;
         }
@@ -616,17 +642,25 @@ private:
         const auto& options = settings.options;
         const bool is_wav = options.format == AudioFileFormat::wav;
         const bool is_ogg = options.format == AudioFileFormat::ogg;
+        const bool is_mp3 = options.format == AudioFileFormat::mp3;
+        const bool is_pcm = !is_ogg && !is_mp3;
         light(source, static_cast<std::size_t>(settings.source));
         light(effects, static_cast<std::size_t>(settings.effects));
         for (auto& button : effects) button->setVisible(separate());
         light(range, static_cast<std::size_t>(settings.range));
         light(file_format, static_cast<std::size_t>(options.format));
         light(samples, static_cast<std::size_t>(options.samples));
-        samples[0]->setVisible(!is_ogg);
-        samples[1]->setVisible(!is_ogg);
+        samples[0]->setVisible(is_pcm);
+        samples[1]->setVisible(is_pcm);
         samples[2]->setVisible(is_wav);
+        const auto mp3_kbps = options.bitrate_kbps.value_or(last_mp3_bitrate);
+        const auto kbps_it = std::ranges::find(mp3_bitrates_kbps, mp3_kbps);
+        light(bitrate, static_cast<std::size_t>(kbps_it == mp3_bitrates_kbps.end() ? 1 : kbps_it - mp3_bitrates_kbps.begin()));
+        for (auto& button : bitrate) button->setVisible(is_mp3);
         light(rate, static_cast<std::size_t>(std::ranges::find(RenderSettings::rates, static_cast<int>(settings.sample_rate)) -
                                              RenderSettings::rates.begin()));
+        rate[2]->setVisible(!is_mp3);
+        rate[3]->setVisible(!is_mp3);
         light(tail, static_cast<std::size_t>(std::ranges::find(tails, options.tail) - tails.begin()));
         // A folder of tracks never joins or replaces another one, so it always gets a free name.
         light(existing, static_cast<std::size_t>(separate() ? RenderSettings::Existing::number : settings.existing));
@@ -643,10 +677,10 @@ private:
         const auto section = std::ranges::find(section_names, settings.section);
         sections.setSelectedItemIndex(section == section_names.end() ? -1 : static_cast<int>(section - section_names.begin()),
                                       juce::dontSendNotification);
-        dither.setVisible(!is_ogg);
-        dither_label.setVisible(!is_ogg);
-        dither.setToggleState(options.dither && !is_ogg, juce::dontSendNotification);
-        dither.setEnabled(!is_ogg && options.samples != WaveSamples::float32);
+        dither.setVisible(is_pcm);
+        dither_label.setVisible(is_pcm);
+        dither.setToggleState(options.dither && is_pcm, juce::dontSendNotification);
+        dither.setEnabled(is_pcm && options.samples != WaveSamples::float32);
         dither.setAlpha(dither.isEnabled() ? 1.0f : 0.4f);
         const int vorbis_q = options.quality.value_or(last_vorbis_quality);
         quality.setVisible(is_ogg);
@@ -680,6 +714,7 @@ private:
                 ? "~ " : estimate.may_have_tail ? "+ " : "";
             const juce::String format_summary = is_ogg
                 ? "OGG ~" + juce::String(static_cast<int>(vorbis_approx_kbps(vorbis_q))) + " kbps"
+                : is_mp3 ? "MP3 " + juce::String(static_cast<int>(mp3_kbps)) + " kbps"
                 : juce::String(options.samples == WaveSamples::pcm16 ? "16-bit" :
                                options.samples == WaveSamples::pcm24 ? "24-bit" : "32-bit float") +
                   (options.format == AudioFileFormat::flac ? " FLAC" : " WAV");
@@ -776,7 +811,7 @@ private:
 
     Theme& theme;
     ControlPanels back;
-    Bank source, effects, range, file_format, samples, rate, tail, existing;
+    Bank source, effects, range, file_format, samples, bitrate, rate, tail, existing;
     juce::ComboBox sections;
     std::vector<std::string> section_names;
     LampButton solo;
@@ -800,6 +835,7 @@ private:
     std::string output_name;
     juce::String proposal;
     int last_vorbis_quality{vorbis_quality_default};
+    unsigned last_mp3_bitrate{mp3_bitrate_default_kbps};
     bool finished{}, announced{}, display_blocked{};
 };
 

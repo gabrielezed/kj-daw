@@ -2,11 +2,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <kj/composition.hpp>
+#include <kj/mp3_gapless.hpp>
 #include <kj/session.hpp>
 #include <kj/track_export.hpp>
 #include <kj/wave_export.hpp>
 
 #include <FLAC/stream_decoder.h>
+#include <lame.h>
 #include <vorbis/vorbisfile.h>
 
 #include <algorithm>
@@ -226,6 +228,50 @@ DecodedFloatAudio decode_ogg_vorbis(const fs::path& path) {
     return out;
 }
 
+struct DecodedMp3Audio {
+    unsigned sample_rate{};
+    unsigned channels{};
+    int bitrate{};
+    std::optional<kj::Mp3Extent> extent;
+    std::vector<float> left, right;
+};
+
+DecodedMp3Audio decode_mp3_hip(const fs::path& path) {
+    auto bytes = read_bytes(path);
+    DecodedMp3Audio out;
+    out.extent = kj::mp3_extent(bytes);
+
+    auto* hip = hip_decode_init();
+    REQUIRE(hip != nullptr);
+    mp3data_struct meta{};
+    std::array<short, 8192> pcm_l{}, pcm_r{};
+
+    const auto append = [&](int n) {
+        if (meta.header_parsed && out.sample_rate == 0) {
+            out.sample_rate = static_cast<unsigned>(meta.samplerate);
+            out.channels = static_cast<unsigned>(meta.stereo);
+            out.bitrate = meta.bitrate;
+        }
+        for (int i = 0; i < n; ++i) {
+            out.left.push_back(static_cast<float>(pcm_l[static_cast<std::size_t>(i)]) / 32768.0f);
+            out.right.push_back(static_cast<float>((out.channels > 1 ? pcm_r : pcm_l)[static_cast<std::size_t>(i)]) / 32768.0f);
+        }
+    };
+
+    constexpr std::size_t chunk_size = 4096;
+    for (std::size_t offset = 0; offset < bytes.size(); offset += chunk_size) {
+        const std::size_t take = std::min(chunk_size, bytes.size() - offset);
+        int got = hip_decode1_headers(hip, bytes.data() + offset, take, pcm_l.data(), pcm_r.data(), &meta);
+        REQUIRE(got >= 0);
+        if (got > 0) append(got);
+        while ((got = hip_decode1_headers(hip, nullptr, 0, pcm_l.data(), pcm_r.data(), &meta)) > 0)
+            append(got);
+        REQUIRE(got >= 0);
+    }
+    hip_decode_exit(hip);
+    return out;
+}
+
 std::uint64_t apply_cmd(kj::Session& session, kj::Command cmd) {
     const auto res = session.commit(session.snapshot().revision, std::span(&cmd, 1));
     return res.created.empty() ? 0 : res.created.front();
@@ -331,16 +377,91 @@ TEST_CASE("OGG Vorbis export matches WAV length, scales with quality and decodes
     }
 }
 
-TEST_CASE("WAV, FLAC and OGG exports are deterministic byte-for-byte", "[audio][unit]") {
+TEST_CASE("MP3 export writes LAME gapless delay, scales across CBR bitrates and decodes cleanly", "[audio][unit]") {
     using namespace kj;
     const auto devices = make_application_devices();
     const auto project = make_two_track_project(devices);
     TempDir temp;
 
-    const std::array<WaveExportOptions, 3> cases{{
+    for (const unsigned rate : {44'100u, 48'000u}) {
+        const auto wav_path = temp.path / ("mp3_ref_" + std::to_string(rate) + ".wav");
+        ExportControl cw;
+        const auto wav_res = export_wave(project, {rate, std::nullopt, true}, devices, select_wave_destination(wav_path), true, cw, {}, {},
+                                         WaveExportOptions{.tail = WaveTail::cut, .format = AudioFileFormat::wav});
+
+        std::uint64_t previous_size = 0;
+        for (const unsigned bitrate : mp3_bitrates_kbps) {
+            const auto mp3_path = temp.path / ("out_" + std::to_string(rate) + "_" + std::to_string(bitrate) + ".mp3");
+            ExportControl cm;
+            const auto mp3_res = export_wave(project, {rate, std::nullopt, true}, devices, select_wave_destination(mp3_path), true, cm, {}, {},
+                                             WaveExportOptions{.tail = WaveTail::cut, .measure = true, .format = AudioFileFormat::mp3,
+                                                               .bitrate_kbps = bitrate});
+            CHECK(mp3_res.frames == wav_res.frames);
+            CHECK(mp3_res.sample_rate == rate);
+            CHECK(mp3_res.channels == 2);
+            CHECK(std::string(mp3_res.measurements_stage) == "pre-encode");
+            CHECK(mp3_res.left_peak == Catch::Approx(wav_res.left_peak));
+            CHECK(mp3_res.right_peak == Catch::Approx(wav_res.right_peak));
+
+            const auto size = fs::file_size(mp3_path);
+            CHECK(size > previous_size);
+            previous_size = size;
+
+            const auto dec = decode_mp3_hip(mp3_path);
+            REQUIRE(dec.extent.has_value());
+            CHECK(dec.extent->frames == wav_res.frames);
+            CHECK(dec.extent->start > 529);
+            CHECK(dec.sample_rate == rate);
+            CHECK(dec.channels == 2);
+            CHECK(dec.bitrate == static_cast<int>(bitrate));
+            REQUIRE(dec.left.size() >= dec.extent->start + dec.extent->frames);
+
+            // Signal energy inside the gapless [start, start + frames) slice should match the rendered mix.
+            double energy = 0.0;
+            for (std::uint64_t i = dec.extent->start; i < dec.extent->start + dec.extent->frames; ++i)
+                energy += static_cast<double>(dec.left[static_cast<std::size_t>(i)]) * dec.left[static_cast<std::size_t>(i)];
+            CHECK(energy > 10.0);
+        }
+    }
+
+    // Verify gapless onset alignment: a note placed at 0.5 s (960 ticks @ 120 BPM) starts at 0.5 s after skipping extent->start.
+    Session onset_session{Project{"Onset", 120'000, 1, {}}, devices};
+    const TrackId tid{apply_cmd(onset_session, AddTrack{"Tone"})};
+    apply_cmd(onset_session, AssignInstrument{tid, "kj.reference-sine"});
+    const ClipId cid{apply_cmd(onset_session, AddClip{tid, "Delayed", Tick{960}, Tick{1920}})};
+    apply_cmd(onset_session, InsertNote<ClipId>{cid, NoteData{Tick{0}, Tick{960}, 69, 110}});
+    const auto& onset_project = *onset_session.snapshot().project;
+    const auto onset_mp3 = temp.path / "onset.mp3";
+    ExportControl co;
+    const auto onset_res = export_wave(onset_project, {48'000, std::nullopt, true}, devices, select_wave_destination(onset_mp3), true, co, {}, {},
+                                       WaveExportOptions{.tail = WaveTail::cut, .format = AudioFileFormat::mp3, .bitrate_kbps = 256});
+    const auto dec = decode_mp3_hip(onset_mp3);
+    REQUIRE(dec.extent.has_value());
+    REQUIRE(dec.extent->frames == onset_res.frames);
+    REQUIRE(dec.left.size() >= dec.extent->start + dec.extent->frames);
+    const std::size_t onset_frame = 24'000; // 0.5 s at 48 kHz.
+    float before_peak = 0.0f;
+    for (std::size_t i = 0; i + 512 < onset_frame; ++i)
+        before_peak = std::max(before_peak, std::abs(dec.left[static_cast<std::size_t>(dec.extent->start) + i]));
+    float after_peak = 0.0f;
+    for (std::size_t i = onset_frame + 128; i < onset_frame + 2048; ++i)
+        after_peak = std::max(after_peak, std::abs(dec.left[static_cast<std::size_t>(dec.extent->start) + i]));
+    CHECK(before_peak < 0.005f);
+    CHECK(after_peak > onset_res.left_peak * 0.5f);
+    CHECK(after_peak > 0.08f);
+}
+
+TEST_CASE("WAV, FLAC, OGG and MP3 exports are deterministic byte-for-byte", "[audio][unit]") {
+    using namespace kj;
+    const auto devices = make_application_devices();
+    const auto project = make_two_track_project(devices);
+    TempDir temp;
+
+    const std::array<WaveExportOptions, 4> cases{{
         {.samples = WaveSamples::pcm24, .dither = true, .tail = WaveTail::trim, .format = AudioFileFormat::wav},
         {.samples = WaveSamples::pcm24, .dither = true, .tail = WaveTail::trim, .format = AudioFileFormat::flac},
         {.tail = WaveTail::trim, .format = AudioFileFormat::ogg, .quality = 6},
+        {.tail = WaveTail::trim, .format = AudioFileFormat::mp3, .bitrate_kbps = 192},
     }};
     for (const auto& opt : cases) {
         const auto ext = std::string(audio_file_extension(opt.format));
@@ -360,34 +481,41 @@ TEST_CASE("Peaks above full scale report pre-encode measurements and format-appr
     const auto hot = make_two_track_project(devices, true);
     TempDir temp;
 
-    ExportControl cw, cf, co;
+    ExportControl cw, cf, co, cm;
     const auto wav = export_wave(hot, {48'000, std::nullopt, true}, devices, select_wave_destination(temp.path / "hot.wav"), true, cw, {}, {},
                                  WaveExportOptions{.samples = WaveSamples::pcm16, .tail = WaveTail::cut, .measure = true, .format = AudioFileFormat::wav});
     const auto flac = export_wave(hot, {48'000, std::nullopt, true}, devices, select_wave_destination(temp.path / "hot.flac"), true, cf, {}, {},
                                   WaveExportOptions{.samples = WaveSamples::pcm16, .tail = WaveTail::cut, .measure = true, .format = AudioFileFormat::flac});
     const auto ogg = export_wave(hot, {48'000, std::nullopt, true}, devices, select_wave_destination(temp.path / "hot.ogg"), true, co, {}, {},
                                  WaveExportOptions{.tail = WaveTail::cut, .measure = true, .format = AudioFileFormat::ogg, .quality = 6});
+    const auto mp3 = export_wave(hot, {48'000, std::nullopt, true}, devices, select_wave_destination(temp.path / "hot.mp3"), true, cm, {}, {},
+                                 WaveExportOptions{.tail = WaveTail::cut, .measure = true, .format = AudioFileFormat::mp3, .bitrate_kbps = 320});
 
     CHECK(wav.left_over_range + wav.right_over_range > 0);
     CHECK(wav.clipped_samples() == wav.left_over_range + wav.right_over_range);
     CHECK(flac.clipped_samples() == wav.clipped_samples());
     CHECK(ogg.left_over_range + ogg.right_over_range == wav.left_over_range + wav.right_over_range);
     CHECK(ogg.clipped_samples() == 0);
+    CHECK(mp3.left_over_range + mp3.right_over_range == wav.left_over_range + wav.right_over_range);
+    CHECK(mp3.clipped_samples() == 0);
     CHECK(std::string(wav.measurements_stage) == "pre-encode");
     CHECK(std::string(flac.measurements_stage) == "pre-encode");
     CHECK(std::string(ogg.measurements_stage) == "pre-encode");
+    CHECK(std::string(mp3.measurements_stage) == "pre-encode");
     REQUIRE(ogg.true_peak_dbtp.has_value());
     CHECK(*ogg.true_peak_dbtp > 0.0);
+    REQUIRE(mp3.true_peak_dbtp.has_value());
+    CHECK(*mp3.true_peak_dbtp > 0.0);
 }
 
-TEST_CASE("Separate tracks, section range, tail trim and solo work for FLAC and OGG", "[audio][unit]") {
+TEST_CASE("Separate tracks, section range, tail trim and solo work for FLAC, OGG and MP3", "[audio][unit]") {
     using namespace kj;
     const auto devices = make_application_devices();
     auto project = make_two_track_project(devices);
     TempDir temp;
 
-    // Trim length matches WAV across FLAC and OGG.
-    ExportControl cw, cf, co;
+    // Trim length matches WAV across FLAC, OGG and MP3.
+    ExportControl cw, cf, co, cm;
     const auto range = section_range(project, "Intro");
     const auto rw = export_wave(project, {48'000, range, true}, devices, select_wave_destination(temp.path / "sec.wav"), true, cw, {}, {},
                                 WaveExportOptions{.tail = WaveTail::trim, .format = AudioFileFormat::wav});
@@ -395,13 +523,19 @@ TEST_CASE("Separate tracks, section range, tail trim and solo work for FLAC and 
                                 WaveExportOptions{.tail = WaveTail::trim, .format = AudioFileFormat::flac});
     const auto ro = export_wave(project, {48'000, range, true}, devices, select_wave_destination(temp.path / "sec.ogg"), true, co, {}, {},
                                 WaveExportOptions{.tail = WaveTail::trim, .format = AudioFileFormat::ogg, .quality = 5});
+    const auto rm = export_wave(project, {48'000, range, true}, devices, select_wave_destination(temp.path / "sec.mp3"), true, cm, {}, {},
+                                WaveExportOptions{.tail = WaveTail::trim, .format = AudioFileFormat::mp3, .bitrate_kbps = 192});
     CHECK(rf.frames == rw.frames);
     CHECK(ro.frames == rw.frames);
+    CHECK(rm.frames == rw.frames);
     CHECK(decode_flac_int(temp.path / "sec.flac").interleaved == decode_wav_int(temp.path / "sec.wav").interleaved);
     CHECK(static_cast<std::uint64_t>(decode_ogg_vorbis(temp.path / "sec.ogg").declared_frames) == rw.frames);
+    const auto sec_mp3_ext = mp3_extent(read_bytes(temp.path / "sec.mp3"));
+    REQUIRE(sec_mp3_ext.has_value());
+    CHECK(sec_mp3_ext->frames == rw.frames);
 
-    // Separate tracks in FLAC and OGG.
-    for (const auto format : {AudioFileFormat::flac, AudioFileFormat::ogg}) {
+    // Separate tracks in FLAC, OGG and MP3.
+    for (const auto format : {AudioFileFormat::flac, AudioFileFormat::ogg, AudioFileFormat::mp3}) {
         const auto ext = std::string(audio_file_extension(format));
         const auto folder = temp.path / ("stems_" + std::string(audio_file_format_name(format)));
         TrackExportOptions opt;
@@ -420,21 +554,25 @@ TEST_CASE("Separate tracks, section range, tail trim and solo work for FLAC and 
             if (format == AudioFileFormat::flac) {
                 const auto dec = decode_flac_int(path);
                 CHECK(dec.interleaved.size() == res.frames * 2);
-            } else {
+            } else if (format == AudioFileFormat::ogg) {
                 const auto dec = decode_ogg_vorbis(path);
                 CHECK(static_cast<std::uint64_t>(dec.declared_frames) == res.frames);
+            } else {
+                const auto stem_ext = mp3_extent(read_bytes(path));
+                REQUIRE(stem_ext.has_value());
+                CHECK(stem_ext->frames == res.frames);
             }
         }
     }
 }
 
-TEST_CASE("Cancelling FLAC and OGG exports leaves no partial file and preserves existing files", "[audio][unit]") {
+TEST_CASE("Cancelling FLAC, OGG and MP3 exports leaves no partial file and preserves existing files", "[audio][unit]") {
     using namespace kj;
     const auto devices = make_application_devices();
     const auto project = make_two_track_project(devices);
     TempDir temp;
 
-    for (const auto format : {AudioFileFormat::flac, AudioFileFormat::ogg}) {
+    for (const auto format : {AudioFileFormat::flac, AudioFileFormat::ogg, AudioFileFormat::mp3}) {
         for (const auto stage : {ExportStage::preparing, ExportStage::rendering, ExportStage::finalizing}) {
             const auto target = temp.path / ("cancel_" + std::string(audio_file_format_name(format)) + "_" +
                                              std::to_string(static_cast<int>(stage)) + std::string(audio_file_extension(format)));
@@ -468,11 +606,13 @@ TEST_CASE("Unsupported export format combinations are refused and non-WAV format
     CHECK(parse_audio_file_format("wav") == AudioFileFormat::wav);
     CHECK(parse_audio_file_format("flac") == AudioFileFormat::flac);
     CHECK(parse_audio_file_format("ogg") == AudioFileFormat::ogg);
+    CHECK(parse_audio_file_format("mp3") == AudioFileFormat::mp3);
 
     // Unsupported combinations.
-    const auto refuses = [](const WaveExportOptions& opt, bool stereo = true, std::string_view expected_word = "") {
+    const auto refuses = [](const WaveExportOptions& opt, bool stereo = true, std::string_view expected_word = "",
+                            std::optional<unsigned> rate = std::nullopt) {
         try {
-            validate_wave_options(opt, stereo);
+            validate_wave_options(opt, stereo, rate);
             FAIL("Expected validation error");
         } catch (const Error& e) {
             CHECK(e.code == ErrorCode::invalid);
@@ -490,16 +630,33 @@ TEST_CASE("Unsupported export format combinations are refused and non-WAV format
     refuses({.format = AudioFileFormat::ogg, .quality = 11}, true, "10");
     refuses({.format = AudioFileFormat::flac}, false, "stereo");
     refuses({.format = AudioFileFormat::ogg}, false, "stereo");
+    refuses({.format = AudioFileFormat::mp3}, false, "stereo");
+    refuses({.format = AudioFileFormat::wav, .bitrate_kbps = 192}, true, "MP3");
+    refuses({.format = AudioFileFormat::flac, .bitrate_kbps = 192}, true, "MP3");
+    refuses({.format = AudioFileFormat::ogg, .bitrate_kbps = 192}, true, "MP3");
+    refuses({.format = AudioFileFormat::mp3, .quality = 6}, true, "OGG");
+    refuses({.samples = WaveSamples::pcm24, .format = AudioFileFormat::mp3}, true, "bitrate");
+    refuses({.samples = WaveSamples::float32, .format = AudioFileFormat::mp3}, true, "bitrate");
+    refuses({.dither = true, .format = AudioFileFormat::mp3}, true, "Dither");
+    refuses({.format = AudioFileFormat::mp3, .bitrate_kbps = 160}, true, "128");
+    refuses({.format = AudioFileFormat::mp3, .bitrate_kbps = 64}, true, "320");
+    refuses({.format = AudioFileFormat::mp3}, true, "44100", 96'000u);
+    refuses({.format = AudioFileFormat::mp3}, true, "48000", 8'000u);
 
-    // Estimates: WAV is exact; FLAC and OGG are estimated and do not fail the 4 GiB RIFF cap.
+    // Estimates: WAV is exact; FLAC, OGG and MP3 are estimated and do not fail the 4 GiB RIFF cap.
     const auto est_wav = estimate_wave(project, {48'000, std::nullopt, true}, {.format = AudioFileFormat::wav});
     const auto est_flac = estimate_wave(project, {48'000, std::nullopt, true}, {.format = AudioFileFormat::flac});
     const auto est_ogg_low = estimate_wave(project, {48'000, std::nullopt, true}, {.format = AudioFileFormat::ogg, .quality = 1});
     const auto est_ogg_high = estimate_wave(project, {48'000, std::nullopt, true}, {.format = AudioFileFormat::ogg, .quality = 9});
+    const auto est_mp3_low = estimate_wave(project, {48'000, std::nullopt, true}, {.format = AudioFileFormat::mp3, .bitrate_kbps = 128});
+    const auto est_mp3_high = estimate_wave(project, {48'000, std::nullopt, true}, {.format = AudioFileFormat::mp3, .bitrate_kbps = 320});
     CHECK_FALSE(est_wav.size_estimated);
     CHECK(est_flac.size_estimated);
     CHECK(est_ogg_low.size_estimated);
     CHECK(est_ogg_high.bytes > est_ogg_low.bytes);
+    CHECK(est_mp3_low.size_estimated);
+    CHECK(est_mp3_high.bytes > est_mp3_low.bytes);
+    CHECK_THROWS_AS(estimate_wave(project, {96'000, std::nullopt, true}, {.format = AudioFileFormat::mp3}), Error);
 
     // Long 192 kHz 24-bit project exceeding 4 GiB RIFF cap (~5000 seconds at 192 kHz 24-bit stereo = 5.76 GB).
     Session long_session{Project{"Long", 120'000, 1, {}}, devices};

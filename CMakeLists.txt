@@ -91,7 +91,7 @@ target_link_libraries(kj_scripting PUBLIC kj_script_protocol kj_api PRIVATE kj_p
 target_link_libraries(kj_media PUBLIC kj_project PRIVATE kj_platform Threads::Threads)
 target_link_libraries(kj_persistence PUBLIC kj_project kj_media kj_signal PRIVATE kj_platform kj_compatibility Threads::Threads)
 target_include_directories(kj_audio SYSTEM PRIVATE third_party/signalsmith-stretch)
-target_link_libraries(kj_audio PUBLIC kj_project kj_signal PRIVATE kj_platform Threads::Threads FLAC::FLAC kj_vorbis Ogg::ogg)
+target_link_libraries(kj_audio PUBLIC kj_project kj_signal PRIVATE kj_platform Threads::Threads FLAC::FLAC kj_vorbis Ogg::ogg kj_mp3lame)
 
 foreach(provider ${KJ_NATIVE_PROVIDERS})
     add_library(kj_${provider} STATIC providers/native/${provider}/${provider}.cpp)

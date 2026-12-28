@@ -61,7 +61,8 @@ struct TrackExportResult {
     std::string_view measurements_stage{"pre-encode"};
     std::uint64_t clipped_samples() const noexcept {
         std::uint64_t total{};
-        if (options.wave.format != AudioFileFormat::ogg && options.wave.samples != WaveSamples::float32)
+        if (options.wave.format != AudioFileFormat::ogg && options.wave.format != AudioFileFormat::mp3 &&
+            options.wave.samples != WaveSamples::float32)
             for (const auto& file : plan.files) total += file.over_range;
         return total;
     }

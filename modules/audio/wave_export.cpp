@@ -68,6 +68,7 @@ std::string_view audio_file_format_name(AudioFileFormat format) noexcept {
     case AudioFileFormat::wav: return "wav";
     case AudioFileFormat::flac: return "flac";
     case AudioFileFormat::ogg: return "ogg";
+    case AudioFileFormat::mp3: return "mp3";
     }
     return "wav";
 }
@@ -77,14 +78,15 @@ std::string_view audio_file_extension(AudioFileFormat format) noexcept {
     case AudioFileFormat::wav: return ".wav";
     case AudioFileFormat::flac: return ".flac";
     case AudioFileFormat::ogg: return ".ogg";
+    case AudioFileFormat::mp3: return ".mp3";
     }
     return ".wav";
 }
 
 AudioFileFormat parse_audio_file_format(std::string_view name) {
-    for (const auto format : {AudioFileFormat::wav, AudioFileFormat::flac, AudioFileFormat::ogg})
+    for (const auto format : {AudioFileFormat::wav, AudioFileFormat::flac, AudioFileFormat::ogg, AudioFileFormat::mp3})
         if (name == audio_file_format_name(format)) return format;
-    throw Error(ErrorCode::invalid, "File format must be wav, flac or ogg");
+    throw Error(ErrorCode::invalid, "File format must be wav, flac, ogg or mp3");
 }
 
 unsigned vorbis_approx_kbps(int quality) noexcept {
@@ -112,10 +114,11 @@ WaveTail parse_wave_tail(std::string_view name) {
     throw Error(ErrorCode::invalid, "Tail must be auto, full, trim or cut");
 }
 
-void validate_wave_options(const WaveExportOptions& options, bool production_stereo) {
+void validate_wave_options(const WaveExportOptions& options, bool production_stereo,
+                           std::optional<unsigned> sample_rate) {
     if (!production_stereo && (options.format != AudioFileFormat::wav || options.quality.has_value() ||
-                               options.samples != WaveSamples::pcm16 || options.dither ||
-                               options.tail != WaveTail::automatic || options.solo))
+                               options.bitrate_kbps.has_value() || options.samples != WaveSamples::pcm16 ||
+                               options.dither || options.tail != WaveTail::automatic || options.solo))
         throw Error(ErrorCode::invalid, "File format, sample format, dither, tail and Solo options require a stereo render");
     if (options.silence_db < wave_silence_min_db || options.silence_db > wave_silence_max_db)
         throw Error(ErrorCode::invalid, "The silence threshold must lie between " + std::to_string(wave_silence_min_db) +
@@ -126,21 +129,41 @@ void validate_wave_options(const WaveExportOptions& options, bool production_ste
             throw Error(ErrorCode::invalid, "Dither applies to 16-bit and 24-bit WAV and FLAC files only");
         if (options.quality)
             throw Error(ErrorCode::invalid, "Quality applies to OGG Vorbis only (0 to 10)");
+        if (options.bitrate_kbps)
+            throw Error(ErrorCode::invalid, "Bitrate applies to MP3 only (128, 192, 256 or 320 kbps)");
         break;
     case AudioFileFormat::flac:
         if (options.samples == WaveSamples::float32)
             throw Error(ErrorCode::invalid, "FLAC supports pcm16 and pcm24 only");
         if (options.quality)
             throw Error(ErrorCode::invalid, "Quality applies to OGG Vorbis only (0 to 10)");
+        if (options.bitrate_kbps)
+            throw Error(ErrorCode::invalid, "Bitrate applies to MP3 only (128, 192, 256 or 320 kbps)");
         break;
     case AudioFileFormat::ogg:
         if (options.samples != WaveSamples::pcm16)
             throw Error(ErrorCode::invalid, "OGG Vorbis ignores sample bit depth; use quality 0 to 10 instead of pcm24 or float32");
         if (options.dither)
             throw Error(ErrorCode::invalid, "Dither applies to 16-bit and 24-bit WAV and FLAC files only");
+        if (options.bitrate_kbps)
+            throw Error(ErrorCode::invalid, "Bitrate applies to MP3 only (128, 192, 256 or 320 kbps)");
         if (options.quality && (*options.quality < vorbis_quality_min || *options.quality > vorbis_quality_max))
             throw Error(ErrorCode::invalid, "OGG Vorbis quality must lie between " + std::to_string(vorbis_quality_min) +
                         " and " + std::to_string(vorbis_quality_max));
+        break;
+    case AudioFileFormat::mp3: {
+        if (options.samples != WaveSamples::pcm16)
+            throw Error(ErrorCode::invalid, "MP3 ignores sample bit depth; use bitrate 128, 192, 256 or 320 kbps");
+        if (options.dither)
+            throw Error(ErrorCode::invalid, "Dither applies to 16-bit and 24-bit WAV and FLAC files only");
+        if (options.quality)
+            throw Error(ErrorCode::invalid, "Quality applies to OGG Vorbis only (0 to 10)");
+        const auto kbps = options.bitrate_kbps.value_or(mp3_bitrate_default_kbps);
+        if (std::ranges::find(mp3_bitrates_kbps, kbps) == mp3_bitrates_kbps.end())
+            throw Error(ErrorCode::invalid, "MP3 bitrate must be 128, 192, 256 or 320 kbps");
+        if (sample_rate && std::ranges::find(mp3_sample_rates, *sample_rate) == mp3_sample_rates.end())
+            throw Error(ErrorCode::invalid, "MP3 supports 44100 and 48000 Hz sample rates only");
+    }
         break;
     }
 }
@@ -150,6 +173,8 @@ std::string describe_wave_options(const WaveExportOptions& options) {
     if (options.format == AudioFileFormat::ogg) {
         const int q = options.quality.value_or(vorbis_quality_default);
         text = "quality " + std::to_string(q) + " (~" + std::to_string(vorbis_approx_kbps(q)) + " kbps)";
+    } else if (options.format == AudioFileFormat::mp3) {
+        text = "constant " + std::to_string(options.bitrate_kbps.value_or(mp3_bitrate_default_kbps)) + " kbps";
     } else {
         text = options.samples == WaveSamples::pcm16 ? "16-bit PCM" :
                options.samples == WaveSamples::pcm24 ? "24-bit PCM" : "32-bit float";
@@ -163,7 +188,7 @@ std::string describe_wave_options(const WaveExportOptions& options) {
 }
 
 WaveEstimate estimate_wave(const Project& project, const RenderConfig& config, const WaveExportOptions& options) {
-    validate_wave_options(options, true);
+    validate_wave_options(options, true, config.sample_rate);
     const TempoIndex timing{project.tempos, config.sample_rate};
     const auto extent = playback_extent(project);
     const auto ticks = config.range.value_or(TickRange{{}, extent});
@@ -204,7 +229,7 @@ WaveExportResult export_wave(const Project& source, const RenderConfig& config, 
                              const WaveDestination& target, bool replace, ExportControl& control,
                              const std::function<void(ExportProgress)>& progress, ExportBuffering buffering,
                              const WaveExportOptions& options) {
-    validate_wave_options(options, config.production_stereo);
+    validate_wave_options(options, config.production_stereo, config.sample_rate);
     std::optional<Project> whole;
     if (!options.solo && any_solo(source)) whole = without_solo(source);
     const auto& project = whole ? *whole : source;

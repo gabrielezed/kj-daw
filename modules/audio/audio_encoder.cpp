@@ -1,18 +1,21 @@
 #include "audio_encoder.hpp"
 
 #include <FLAC/stream_encoder.h>
+#include <lame.h>
 #include <ogg/ogg.h>
 #include <vorbis/codec.h>
 #include <vorbis/vorbisenc.h>
 
 #include <algorithm>
 #include <array>
+#include <cstdarg>
 #include <cstring>
 
 namespace kj {
 namespace {
 
 constexpr int ogg_deterministic_serial = 0x4B4A4F47; // "KJOG"
+void silent_lame_report(const char*, va_list) {}
 
 class WaveFileEncoder final : public AudioFileEncoder {
 public:
@@ -259,6 +262,93 @@ private:
     }
 };
 
+class Mp3FileEncoder final : public AudioFileEncoder {
+public:
+    Mp3FileEncoder(StagedFile& file, const WaveExportOptions& options, unsigned rate)
+        : file_(file), gfp_(lame_init()) {
+        if (!gfp_) throw Error(ErrorCode::io, "Cannot allocate MP3 encoder");
+        const auto bitrate = options.bitrate_kbps.value_or(mp3_bitrate_default_kbps);
+        lame_set_errorf(gfp_, silent_lame_report);
+        lame_set_debugf(gfp_, silent_lame_report);
+        lame_set_msgf(gfp_, silent_lame_report);
+        lame_set_num_channels(gfp_, 2);
+        lame_set_in_samplerate(gfp_, static_cast<int>(rate));
+        lame_set_out_samplerate(gfp_, static_cast<int>(rate));
+        lame_set_mode(gfp_, JOINT_STEREO);
+        lame_set_VBR(gfp_, vbr_off);
+        lame_set_brate(gfp_, static_cast<int>(bitrate));
+        lame_set_quality(gfp_, 2);
+        lame_set_bWriteVbrTag(gfp_, 1);
+        lame_set_write_id3tag_automatic(gfp_, 0);
+        if (lame_init_params(gfp_) < 0) {
+            cleanup();
+            throw Error(ErrorCode::invalid, "Unsupported MP3 export settings");
+        }
+    }
+
+    ~Mp3FileEncoder() override { cleanup(); }
+
+    void write(std::span<const float> left, std::span<const float> right, std::stop_token stop) override {
+        check_audio_stop(stop);
+        if (left.empty()) return;
+        const std::size_t need = std::max<std::size_t>(8192, left.size() * 5 / 4 + 7200);
+        if (buffer_.size() < need) buffer_.resize(need);
+        const int written = lame_encode_buffer_ieee_float(
+            gfp_, left.data(), right.data(), static_cast<int>(left.size()),
+            buffer_.data(), static_cast<int>(buffer_.size()));
+        if (written < 0) throw Error(ErrorCode::io, "MP3 encode failed");
+        if (written > 0 && !file_.stream().write(reinterpret_cast<const char*>(buffer_.data()),
+                                                 static_cast<std::streamsize>(written)))
+            throw Error(ErrorCode::io, "MP3 write failed. Check free space and destination access.");
+        encoded_ += left.size();
+    }
+
+    void finish(std::uint64_t final_frames, std::stop_token stop) override {
+        check_audio_stop(stop);
+        if (encoded_ != final_frames)
+            throw Error(ErrorCode::io, "Encoded frame count does not match MP3 export length");
+        if (buffer_.size() < 16384) buffer_.resize(16384);
+        const int flushed = lame_encode_flush(gfp_, buffer_.data(), static_cast<int>(buffer_.size()));
+        if (flushed < 0) throw Error(ErrorCode::io, "MP3 finalization failed");
+        if (flushed > 0 && !file_.stream().write(reinterpret_cast<const char*>(buffer_.data()),
+                                                 static_cast<std::streamsize>(flushed)))
+            throw Error(ErrorCode::io, "MP3 write failed. Check free space and destination access.");
+
+        // Overwrite LAME's placeholder frame at offset 0 with the final Info/LAME tag carrying exact delay and padding.
+        std::vector<unsigned char> tag(4096);
+        const std::size_t tag_bytes = lame_get_lametag_frame(gfp_, tag.data(), tag.size());
+        if (tag_bytes > tag.size()) {
+            tag.resize(tag_bytes);
+            if (lame_get_lametag_frame(gfp_, tag.data(), tag.size()) != tag_bytes)
+                throw Error(ErrorCode::io, "Cannot finalize MP3 Info header");
+        }
+        if (tag_bytes > 0) {
+            file_.stream().seekp(0, std::ios::beg);
+            if (!file_.stream().write(reinterpret_cast<const char*>(tag.data()),
+                                      static_cast<std::streamsize>(tag_bytes)))
+                throw Error(ErrorCode::io, "Cannot write MP3 Info header");
+        }
+        cleanup();
+        file_.seal_variable();
+        check_audio_stop(stop);
+    }
+
+    std::uint64_t encoded_frames() const noexcept override { return encoded_; }
+
+private:
+    StagedFile& file_;
+    lame_t gfp_{};
+    std::vector<unsigned char> buffer_;
+    std::uint64_t encoded_{};
+
+    void cleanup() noexcept {
+        if (gfp_) {
+            lame_close(gfp_);
+            gfp_ = nullptr;
+        }
+    }
+};
+
 } // namespace
 
 std::uint64_t estimated_file_bytes(const WaveExportOptions& options, unsigned rate, std::uint64_t frames) {
@@ -267,7 +357,9 @@ std::uint64_t estimated_file_bytes(const WaveExportOptions& options, unsigned ra
         const auto pcm = std::uint64_t{2} * sample_bytes(options.samples) * frames;
         return pcm * 6 / 10 + 4096;
     }
-    const auto kbps = vorbis_approx_kbps(options.quality.value_or(vorbis_quality_default));
+    const auto kbps = options.format == AudioFileFormat::mp3
+        ? options.bitrate_kbps.value_or(mp3_bitrate_default_kbps)
+        : vorbis_approx_kbps(options.quality.value_or(vorbis_quality_default));
     const auto bytes_per_second = std::uint64_t{kbps} * 1000 / 8;
     return (frames / std::max(1u, rate)) * bytes_per_second +
            ((frames % std::max(1u, rate)) * bytes_per_second) / std::max(1u, rate) + 4096;
@@ -290,6 +382,8 @@ std::unique_ptr<AudioFileEncoder> make_audio_encoder(StagedFile& file, const Wav
         return std::make_unique<FlacFileEncoder>(file, options, rate, dither_stream);
     case AudioFileFormat::ogg:
         return std::make_unique<VorbisFileEncoder>(file, options, rate);
+    case AudioFileFormat::mp3:
+        return std::make_unique<Mp3FileEncoder>(file, options, rate);
     }
     throw Error(ErrorCode::invalid, "Unsupported export file format");
 }

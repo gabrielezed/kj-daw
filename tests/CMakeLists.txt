@@ -59,7 +59,7 @@ target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SO
     KJ_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_include_directories(kj-tests PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui" "${PROJECT_SOURCE_DIR}/providers/native")
 target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence kj_media kj_platform kj_media_services
-    kj_application_devices kj_sampler kj_wave_synth kj_drum FLAC::FLAC kj_vorbis Ogg::ogg Threads::Threads)
+    kj_application_devices kj_sampler kj_wave_synth kj_drum FLAC::FLAC kj_vorbis Ogg::ogg kj_mp3lame Threads::Threads)
 # The two long tiers are split so that `ctest --parallel` can spread them over the cores. COST starts them first.
 foreach(tier contract persistence)
     add_test(NAME ${tier} COMMAND kj-tests "[${tier}]")
