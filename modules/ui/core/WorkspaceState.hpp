@@ -44,6 +44,11 @@ inline const std::vector<Insert>* find_chain(const Project& project, std::uint64
     for (const auto& track : project.tracks) if (track.id.value == channel) return &track.inserts;
     return nullptr;
 }
+inline bool effects_bypass(const Project& project, std::uint64_t channel) {
+    for (const auto& group : project.groups) if (group.id.value == channel) return group.effects_bypass;
+    for (const auto& track : project.tracks) if (track.id.value == channel) return track.effects_bypass;
+    return project.master_effects_bypass;
+}
 
 // #245: the project does not hold these changes of open plug-in windows yet.
 struct EditorConflict : Error {
@@ -250,9 +255,9 @@ public:
         const auto content = [](const Project& project) {
             const auto& [name, next_id, tracks, sources, next_source_id, tempos, meters, next_timing_id,
                          master_gain, assets, next_asset_id, patterns, placements, groups, master_inserts,
-                         master_automation, markers, relations] = project;
+                         master_automation, master_effects_bypass, markers, relations] = project;
             return std::tie(name, tracks, sources, tempos, meters, master_gain, assets, patterns, placements,
-                            groups, master_inserts, master_automation, markers, relations);
+                            groups, master_inserts, master_automation, master_effects_bypass, markers, relations);
         };
         const auto differs = [&](const Project& a, const Project& b) { return content(a) != content(b); };
         // Solo is saved with the project but is not an unsaved change (ADR-073).

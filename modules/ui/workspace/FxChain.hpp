@@ -3,6 +3,8 @@
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
 #include "../components/InsertRow.hpp"
+#include "../components/LampButton.hpp"
+#include "../components/LoadReadout.hpp"
 #include "../components/PresetButton.hpp"
 #include "../components/RestartSwitch.hpp"
 #include "../transport/DeviceHosting.hpp"
@@ -30,6 +32,7 @@ public:
 
     std::function<std::vector<HostingRecord>()> hosting;
     std::function<void(const HostingRecord&)> restart;
+    std::function<std::optional<CpuLoad>(std::uint64_t, SlotId)> load;
 
     void refresh_hosts() {
         const auto* chain = slots();
@@ -48,6 +51,9 @@ public:
             const bool show_fault = match != records.end();
             layout_changed |= show_fault != row.restart.isVisible();
             row.restart.setVisible(show_fault);
+            // A faulted effect is silent and shows its switch instead.
+            const bool measured = load && !show_fault && chain && i < chain->size() && !(*chain)[i].bypass;
+            layout_changed |= row.load.show(measured ? load(owner, (*chain)[i].id) : std::nullopt);
             row.fault.reset();
             if (!show_fault) continue;
             row.fault = *match;
@@ -70,6 +76,7 @@ public:
                         juce::String(fault->reason) + ". Restart or bypass this insert.") :
                         !state.devices.processor_effect(slot->type) ? juce::String("Unavailable plug-in. Check the Scan Report.")
                         : slot->bypass ? juce::String("Bypassed. No delay added.")
+                        : effects_bypass(*state.view.project, owner) ? juce::String("The whole chain is bypassed.")
                         : timing ? timing(owner, slot->id) : juce::String("Timing unavailable");
         control.setText(text, juce::dontSendNotification);
     }
@@ -78,7 +85,7 @@ public:
         setTitle("FX chain");
         setSize(440, 8 * 2 + 28 + 8 + static_cast<int>(rows.size()) * 30 + 6 + 84);
         setWantsKeyboardFocus(true);
-        for (auto* child : std::array<juce::Component*, 6>{&add, &remove, &bypass, &presets, &control, &value})
+        for (auto* child : std::array<juce::Component*, 7>{&power, &add, &remove, &bypass, &presets, &control, &value})
             addAndMakeVisible(child);
         add.setTooltip("Add an effect to the end of the chain");
         drag.chain = [this] { return InsertDrag::describe(owner, state.generation, slots()); };
@@ -98,6 +105,8 @@ public:
                 if (chain && i < chain->size() && open_editor) open_editor(owner, (*chain)[i].id);
             };
             addChildComponent(row.restart);
+            row.load.attach(theme);
+            addChildComponent(row.load);
             row.restart.onClick = [this, i] {
                 const auto fault = rows[i].fault;
                 if (fault && fault->restartable && generation == state.generation && restart) restart(*fault);
@@ -110,7 +119,7 @@ public:
             };
             row.name.attach(drag, i);
             row.name.setWantsKeyboardFocus(false); // The chain has the keys: arrows select, Enter opens.
-            row.name.setTooltip("Click to open. Drag to reorder (Alt+Up, Alt+Down)");
+            row.name.colors = &theme.colors;
             row.name.onClick = [this, i] {
                 select(static_cast<int>(i));
                 open_selected();
@@ -123,6 +132,8 @@ public:
         add.onClick = [this] { show_add_menu(); };
         remove.onClick = [this] { if (current()) submit(RemoveInsert{owner, current()->id}); };
         bypass.onClick = [this] { toggle_bypass(); };
+        power.setTitle("Effects of the whole chain");
+        power.onClick = [this] { submit(BypassEffects{owner, power.getToggleState()}); };
         presets.target = [this]() -> std::optional<PresetButton::Target> {
             const auto* slot = current();
             return slot ? std::optional(PresetButton::Target{owner, slot->id}) : std::nullopt;
@@ -171,7 +182,7 @@ public:
         generation = state.generation;
         drag.check();
         if (!chain) {
-            for (auto& row : rows) { row.power.setVisible(false); row.name.setVisible(false); row.editor.setVisible(false); row.restart.setVisible(false); }
+            for (auto& row : rows) { row.power.setVisible(false); row.name.setVisible(false); row.editor.setVisible(false); row.restart.setVisible(false); row.load.setVisible(false); }
             return false;
         }
         count = static_cast<int>(chain->size());
@@ -190,7 +201,11 @@ public:
             const auto& slot = (*chain)[i];
             const auto name = describe(slot);
             row.name.setButtonText(juce::String(static_cast<int>(i + 1)) + "   " + name + (slot.bypass ? "   (bypassed)" : ""));
-            row.name.setTitle("Insert " + juce::String(static_cast<int>(i + 1)) + " " + name);
+            row.name.tag = slot.tags.empty() ? TagText{} : TagText{slot.tags, settings_mark(slot.state, slot.value)};
+            const auto& tag = row.name.tag;
+            row.name.setTitle("Insert " + juce::String(static_cast<int>(i + 1)) + " " + name +
+                              (tag.shown.isEmpty() ? juce::String() : ", " + tag.shown + (tag.outdated ? ", may be out of date" : "")));
+            row.name.setTooltip((tag.details.isEmpty() ? juce::String() : tag.details + "\n") + "Click to open. Drag to reorder (Alt+Up, Alt+Down)");
             row.name.setToggleState(static_cast<int>(i) == active, juce::dontSendNotification);
             row.power.setButtonText(slot.bypass ? "off" : "on");
             row.power.setToggleState(!slot.bypass, juce::dontSendNotification);
@@ -198,6 +213,9 @@ public:
         }
         refresh_hosts();
         const auto* slot = current();
+        const bool off = effects_bypass(*state.view.project, owner);
+        power.setToggleState(!off, juce::dontSendNotification);
+        for (auto& row : rows) row.power.setAlpha(off ? 0.45f : 1.0f); // Each keeps its own switch, and none of them plays.
         add.setEnabled(count < static_cast<int>(max_chain));
         remove.setEnabled(slot != nullptr);
         bypass.setEnabled(slot != nullptr);
@@ -227,6 +245,7 @@ public:
     void resized() override {
         auto area = getLocalBounds().reduced(10, 8);
         auto toolbar = area.removeFromTop(28);
+        power.setBounds(toolbar.removeFromLeft(72).reduced(2, 0));
         const auto width = toolbar.getWidth() / 4;
         for (auto* button : std::array<juce::TextButton*, 4>{&add, &bypass, &presets, &remove}) button->setBounds(toolbar.removeFromLeft(width).reduced(2, 0));
         area.removeFromTop(8);
@@ -237,6 +256,7 @@ public:
             line.removeFromLeft(4);
             if (row.restart.isVisible()) row.restart.setBounds(line.removeFromRight(112).reduced(3, 0));
             if (row.editor.isVisible()) row.editor.setBounds(line.removeFromRight(126).reduced(3, 0));
+            if (row.load.isVisible()) row.load.setBounds(line.removeFromRight(98).reduced(3, 0));
             row.name.setBounds(line);
         }
         area.removeFromTop(6);
@@ -263,6 +283,7 @@ private:
         juce::Rectangle<int> bounds;
         RestartSwitch restart;
         EditorSwitch editor;
+        LoadReadout load;
         std::optional<HostingRecord> fault;
     };
     WorkspaceState& state;
@@ -272,6 +293,7 @@ private:
     juce::Label control;
     juce::TextButton add{"+ Add FX"}, remove{"Remove"}, bypass{"Bypass"};
     PresetButton presets{state, theme};
+    LampButton power{theme, "Chain", "Bypass the whole chain, or turn it on again. Each effect keeps its own switch"};
     juce::Slider value;
     std::optional<Revision> gesture;
     bool abandoned{}; // Escape ended a movement of the knob whose button is still down.
@@ -312,6 +334,9 @@ private:
         const auto* slot = current();
         if (openable(slot) && open_editor) open_editor(owner, slot->id);
     }
+    void edit_label() {
+        if (const auto* slot = current()) ask_label(*this, theme, state, slot->tags, SetInsertLabel{owner, slot->id, {}}, apply, report);
+    }
     // A missing plug-in or a single control has nothing to open.
     bool openable(const Insert* slot) const {
         return slot && !slot->state.type.empty() && has_editor && has_editor(slot->type);
@@ -319,11 +344,12 @@ private:
     void show_row_menu() {
         const auto* slot = current();
         if (!slot) return;
-        enum Choice { open = 1, toggle, preset, take_out };
+        enum Choice { open = 1, toggle, preset, describe_it, take_out };
         juce::PopupMenu menu;
         menu.addItem(open, "Open", openable(slot));
         menu.addItem(toggle, slot->bypass ? "Enable" : "Bypass");
         menu.addItem(preset, "Presets...", presets.isEnabled());
+        menu.addItem(describe_it, slot->tags.label.text.empty() ? "Add Label..." : "Edit Label...");
         menu.addSeparator();
         menu.addItem(take_out, "Remove");
         menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),
@@ -338,6 +364,7 @@ private:
                 if (choice == open) guard->open_selected();
                 else if (choice == toggle) guard->toggle_bypass();
                 else if (choice == preset) guard->presets.triggerClick();
+                else if (choice == describe_it) guard->edit_label();
                 else guard->submit(RemoveInsert{channel, id});
             });
     }

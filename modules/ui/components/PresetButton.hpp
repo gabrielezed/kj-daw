@@ -4,6 +4,7 @@
 #include "../core/Text.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "../theme/Theme.hpp"
+#include "AskText.hpp"
 
 #include <kj/api.hpp>
 
@@ -179,17 +180,9 @@ private:
     }
 
     void ask_name(const juce::String& title, const juce::String& initial, std::function<void(const std::string&)> submit) {
-        auto* dialog = new juce::AlertWindow(title, {}, juce::MessageBoxIconType::NoIcon, this);
-        dialog->setLookAndFeel(&theme);
-        dialog->addTextEditor("value", initial, "Name");
-        dialog->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
-        dialog->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-        const juce::Component::SafePointer<PresetButton> guard(this);
-        const juce::Component::SafePointer<juce::AlertWindow> window(dialog);
-        dialog->enterModalState(true, juce::ModalCallbackFunction::create([guard, window, submit = std::move(submit)](int result) {
-            if (result != 1 || !guard || !window) return;
-            guard->perform([&] { submit(window->getTextEditorContents("value").trim().toStdString()); });
-        }), true);
+        ask_text(*this, theme, title, {}, "Name", initial, [this, submit = std::move(submit)](const std::string& name) {
+            perform([&] { submit(name); });
+        });
     }
 };
 

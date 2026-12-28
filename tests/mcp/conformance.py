@@ -15,7 +15,7 @@ BOUND = {"kj_discover_operations", "kj_history", "kj_query", "kj_preview_transac
          "kj_presets_save", "kj_presets_rename", "kj_presets_remove", "kj_presets_export", "kj_presets_import",
          "kj_library_list", "kj_library_rescan", "kj_library_set_tag", "kj_library_analyze", "kj_library_add_asset",
          "kj_runtime_discover", "kj_transport_status",
-         "kj_transport_latency", "kj_device_status", "kj_transport_control", "kj_audio_discover",
+         "kj_transport_latency", "kj_device_status", "kj_midi_inputs", "kj_transport_control", "kj_audio_discover",
          "kj_render_audio", "kj_analyze_audio", "kj_analyze_tracks", "kj_analyze_asset", "kj_analyze_fit", "kj_render_to_audio", "kj_audio_job"}
 
 

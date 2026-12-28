@@ -27,6 +27,7 @@ struct RenameMarker { MarkerId marker; std::string name; };
 struct MoveMarker { MarkerId marker; Tick start; };
 struct ResizeMarker { MarkerId marker; Tick length; };
 struct RemoveMarker { MarkerId marker; };
+struct SetMidiInput { TrackId track; MidiRoute route; };
 struct SetTrackRole { TrackId track; TrackRole role; };
 struct AddRelation { RelationKind kind; TrackId from, to; RelationState state; RelationAuthor author; std::string note; };
 struct SetRelationState { RelationId relation; RelationState state; };
@@ -128,10 +129,15 @@ struct AddInsert { std::uint64_t channel; std::string type; int value; };
 struct RemoveInsert { std::uint64_t channel; SlotId slot; };
 struct MoveInsert { std::uint64_t channel; SlotId slot; unsigned position; };
 struct BypassInsert { std::uint64_t channel; SlotId slot; bool bypass; };
+struct BypassEffects { std::uint64_t channel; bool bypass; }; // The whole chain. The switch of each insert stays (ADR-104).
 struct SetInsert { std::uint64_t channel; SlotId slot; int value; };
 struct SetInsertKey { std::uint64_t channel; SlotId slot; InsertKey key; }; // Key channel zero removes the key.
 struct BindInsertAudio { std::uint64_t channel; SlotId slot; std::string binding; AudioAssetId asset; }; // Asset zero clears.
 struct SetInsertNotes { std::uint64_t channel; SlotId slot; TrackId source; }; // Source zero is the insert's own track.
+// ADR-105: words about the settings of a device as they are now. An empty text removes them. `outdated` says that the
+// settings may have changed since, as when a label is copied from another version of the project.
+struct SetInsertLabel { std::uint64_t channel; SlotId slot; std::string text; bool outdated{}; };
+struct SetDeviceLabel { TrackId track; std::string text; bool outdated{}; };
 struct SetInsertParameter {
     std::uint64_t channel;
     SlotId slot;
@@ -261,16 +267,16 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              PlacePattern, MovePatternPlacement, DuplicatePatternPlacement, MakePatternUnique,
                              RemovePatternPlacement,
                              AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddSend, RemoveSend, SetSendGain, SetSendDestination, SetSendPre,
-                             SetSendEnabled, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert, SetInsertKey, SetInsertNotes, BindInsertAudio,
+                             SetSendEnabled, AddInsert, RemoveInsert, MoveInsert, BypassInsert, BypassEffects, SetInsert, SetInsertKey, SetInsertNotes, BindInsertAudio,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, AddAutomationPoints,
                              ReplaceAutomationRange, RemoveAutomationRange, RepeatAutomationRange, SetSourceControl, ReplaceSourceControlRange, SetRegionFades, SetRegionProperties, SetRegionTimePitch, SetRegionSpeed,
                              SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions,
                              SetRegionSnap, PlaceAudioRegion, AlignAudioRegion, DuplicateAudioRegion, RepeatAudioRegion,
                              AddInstrumentFromItem,
-                             InvokeDeviceOperation, InvokeInsertOperation, ApplyDevicePreset, ApplyInsertPreset,
+                             InvokeDeviceOperation, InvokeInsertOperation, ApplyDevicePreset, ApplyInsertPreset, SetDeviceLabel, SetInsertLabel,
                              AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker,
-                             SetTrackRole, AddRelation, SetRelationState, SetRelationNote, MeasureRelation, RemoveRelation>;
+                             SetMidiInput, SetTrackRole, AddRelation, SetRelationState, SetRelationNote, MeasureRelation, RemoveRelation>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

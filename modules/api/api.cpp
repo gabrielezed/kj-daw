@@ -329,6 +329,8 @@ constexpr std::array operations{
         "devices.reset-parameters", "track:trackId"),
     operation<[](Input& r) { return ApplyDevicePreset{entity<TrackId>(r), r.word()}; }>(
         "devices.apply-preset", "track:trackId preset:digest"),
+    operation<[](Input& r) { return SetDeviceLabel{entity<TrackId>(r), r.name(), r.flag_or(false)}; }>(
+        "devices.set-label", "track:trackId label:string outdated:u32?"),
     operation<[](Input& r) { return AddLibrarySound{r.word(), r.given() ? r.name() : std::string{}}; }>(
         "assets.add-from-library", "sound:digest name:string?", "audioAsset"),
     operation<[](Input& r) { return RenameAudioAsset{entity<AudioAssetId>(r), r.name()}; }>(
@@ -440,6 +442,8 @@ constexpr std::array operations{
         "inserts.move", "channel:channelId slot:slotId position:u32"),
     operation<[](Input& r) { return BypassInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), flag(r)}; }>(
         "inserts.bypass", "channel:channelId slot:slotId bypass:u32"),
+    operation<[](Input& r) { return BypassEffects{r.integer<std::uint64_t>(), flag(r)}; }>(
+        "inserts.bypass-all", "channel:channelId bypass:u32"),
     operation<[](Input& r) {
         return SetInsertKey{r.integer<std::uint64_t>(), entity<SlotId>(r), {r.integer<std::uint64_t>(), flag(r)}};
     }>("inserts.set-key", "channel:channelId slot:slotId source:channelId pre:u32"),
@@ -454,6 +458,8 @@ constexpr std::array operations{
     }>("inserts.set-parameter", "channel:channelId slot:slotId parameter:string value:string"),
     operation<[](Input& r) { return ApplyInsertPreset{r.integer<std::uint64_t>(), entity<SlotId>(r), r.word()}; }>(
         "inserts.apply-preset", "channel:channelId slot:slotId preset:digest"),
+    operation<[](Input& r) { return SetInsertLabel{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), r.flag_or(false)}; }>(
+        "inserts.set-label", "channel:channelId slot:slotId label:string outdated:u32?"),
     // API-010 (ADR-036): provider-declared mutations, named by the operation IDs discovery lists per device type.
     operation<[](Input& r) {
         return InvokeInsertOperation{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), operation_arguments(r)};
@@ -512,6 +518,8 @@ constexpr std::array operations{
     operation<[](Input& r) { return ResizeMarker{entity<MarkerId>(r), tick(r)}; }>(
         "markers.resize", "marker:markerId length:tick"),
     operation<[](Input& r) { return RemoveMarker{entity<MarkerId>(r)}; }>("markers.remove", "marker:markerId"),
+    operation<[](Input& r) { return SetMidiInput{entity<TrackId>(r), {r.name(), r.name(), r.integer<unsigned>()}}; }>(
+        "tracks.set-midi-input", "track:trackId midiInput:string midiName:string midiChannel:u32"),
     operation<[](Input& r) { return SetTrackRole{entity<TrackId>(r), item_named<TrackRole>(track_roles, r.name())}; }>(
         "tracks.set-role", "track:trackId role:string"),
     operation<[](Input& r) {
@@ -580,6 +588,10 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (key == "pitch" || key == "velocity" || key == "semitones") {
             out << ",\"unit\":\"" << (key == "velocity" ? "midi-velocity" : "semitone")
                 << "\",\"minimum\":" << (key == "velocity" ? 1 : key == "semitones" ? -127 : 0) << ",\"maximum\":127";
+        } else if (key == "midiChannel") {
+            out << ",\"minimum\":0,\"maximum\":16,\"default\":0,\"meaning\":\"1 to 16, zero accepts all channels\"";
+        } else if (key == "midiInput" || key == "midiName") {
+            out << ",\"default\":\"\",\"meaning\":\"Input ID and name from midi.inputs, both empty for all ports, otherwise 1 to 160 UTF-8 bytes each\"";
         } else if (key == "milliBpm") {
             out << ",\"unit\":\"milli-BPM\",\"minimum\":" << min_tempo << ",\"maximum\":" << max_tempo;
         } else if (key == "firstBeat") {
@@ -632,6 +644,11 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             if (operation_name == "relations.add" && key == "kind")
                 out << ",\"meaning\":\"alternative: takes to choose between. double: the same part played again. same-source: recorded from the same "
                        "performance. bleed: the sound of from is heard in to\"";
+        } else if (key == "label") {
+            out << ",\"maxUtf8Bytes\":160,\"meaning\":\"words about the settings as they are now, such as the file a plug-in loaded; empty removes them. "
+                   "Reads mark the label once the settings change\"";
+        } else if (key == "outdated") {
+            out << ",\"minimum\":0,\"maximum\":1,\"default\":0,\"meaning\":\"1 when the settings may have changed since these words were true\"";
         } else if (type == "string") {
             out << ",\"maxUtf8Bytes\":"
                 << (key == "arguments" ? 160 : operation_name.starts_with("devices.") || operation_name.starts_with("inserts.") ? 96 : 160);
@@ -976,8 +993,8 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
-                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name == "tracks.move" || op.name == "clips.split" ||
-                         op.name == "assets.add-from-library" || op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" ||
+                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-input" || op.name == "tracks.set-midi-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name == "tracks.move" || op.name == "clips.split" ||
+                         op.name == "assets.add-from-library" || op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" || op.name == "devices.set-label" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
                          op.name.starts_with("automation.") || op.name.starts_with("markers."))) continue;
@@ -1195,6 +1212,17 @@ void write_value(std::ostream& stream, const ParameterValue& value) {
 }
 }
 
+void write_device_tags(std::ostream& out, const DeviceTags& tags, const SettingsMark& now) {
+    const auto write = [&](std::string_view key, std::string_view text, const DeviceTag& tag) {
+        if (tag.text.empty()) return;
+        out << ",\"" << key << "\":{\"" << text << "\":" << json_quote(tag.text) << ",\"current\":" << (tag.mark == now ? "true" : "false");
+        if (tag.mark != now) out << ",\"changed\":\"" << (tag.mark.hidden != now.hidden ? "hidden" : "readable") << '"';
+        out << '}';
+    };
+    write("label", "text", tags.label);
+    write("preset", "name", tags.preset);
+}
+
 DeviceView find_device(const Project& project, const DeviceCatalog& devices, std::uint64_t channel, std::uint64_t slot) {
     const auto find = [](const auto& list, std::uint64_t value) -> const auto& {
         const auto at = std::ranges::find_if(list, [&](const auto& item) { return item.id.value == value; });
@@ -1203,7 +1231,9 @@ DeviceView find_device(const Project& project, const DeviceCatalog& devices, std
     };
     DeviceView view;
     if (slot == 0) {
-        view.stored = find(project.tracks, channel).instrument;
+        const auto& track = find(project.tracks, channel);
+        view.stored = track.instrument;
+        view.tags = track.instrument_tags;
         view.effective = devices.effective(view.stored);
         view.provider = devices.resolve(view.effective);
     } else {
@@ -1213,10 +1243,12 @@ DeviceView find_device(const Project& project, const DeviceCatalog& devices, std
         const auto& insert = find(chain, slot);
         if (insert.state.type.empty()) throw Error(ErrorCode::invalid, "This insert has no device parameters");
         view.stored = insert.state;
+        view.tags = insert.tags;
         view.effective = devices.effective_effect(view.stored);
         view.provider = devices.processor_effect(view.effective.type);
     }
     if (!view.provider) throw Error(ErrorCode::missing, "The device provider is unavailable");
+    if (!view.tags.empty()) view.mark = settings_mark(view.stored);
     return view;
 }
 
@@ -1585,7 +1617,14 @@ void write_device_values(std::ostream& stream, const DeviceView& device, std::sp
         if (contains_text(parameters[i].id, filter) || contains_text(parameters[i].label, filter)) matching.push_back(i);
     if (offset > matching.size()) throw Error(ErrorCode::invalid, "Invalid page range");
     const auto end = offset + std::min(limit, matching.size() - offset);
-    stream << "{\"deviceType\":" << std::quoted(device.effective.type) << ",\"items\":[";
+    // Sparse parameters override a state that only the device itself understands.
+    const bool hidden = device.provider->sparse_parameters;
+    stream << "{\"deviceType\":" << std::quoted(device.effective.type) << ",\"hiddenSettings\":" << (hidden ? "true" : "false");
+    if (hidden)
+        stream << ",\"hiddenSettingsNote\":\"This plug-in also keeps settings that KJ cannot read, such as a file it loaded. "
+                  "Read its label, or ask the musician. Do not guess.\"";
+    write_device_tags(stream, device.tags, device.mark);
+    stream << ",\"items\":[";
     for (auto at = offset; at < end; ++at) {
         const auto& parameter = parameters[matching[at]];
         const auto* own = device_value(device.effective, parameter.id);

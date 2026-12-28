@@ -35,12 +35,10 @@ std::string parameter(const ParameterValue& value) {
     }, value);
 }
 
-// FNV-1a 64 of opaque plug-in state: detects change, it is not a content address.
+// Detects a change of opaque plug-in state. It is not a content address.
 std::string opaque(const DeviceBlob& blob) {
-    std::uint64_t hash = 14695981039346656037ULL;
-    for (const auto byte : blob.view()) hash = (hash ^ byte) * 1099511628211ULL;
     std::ostringstream out;
-    out << '"' << blob.size() << ':' << std::hex << std::setw(16) << std::setfill('0') << hash << '"';
+    out << '"' << blob.size() << ':' << std::hex << std::setw(16) << std::setfill('0') << hidden_mark(blob) << '"';
     return out.str();
 }
 
@@ -64,6 +62,18 @@ public:
         for (const auto& b : state.audio_bindings) set(entity, prefix + "audio." + b.id, number(b.asset.value));
     }
 
+    // Absent tags are absent fields, so that a comparison shows only labels that somebody wrote.
+    static void tags(ProjectEntity& entity, const std::string& prefix, const DeviceTags& tags, const SettingsMark& now) {
+        const auto add = [&](const std::string& name, const DeviceTag& tag) {
+            if (tag.text.empty()) return;
+            set(entity, prefix + name, json_text(tag.text));
+            if (tag.mark != now) set(entity, prefix + name + "Outdated", "true");
+        };
+        if (tags.empty()) return;
+        add("label", tags.label);
+        add("preset", tags.preset);
+    }
+
     void inserts(const std::string& owner, const std::vector<Insert>& chain) {
         for (std::size_t i = 0; i < chain.size(); ++i) {
             const auto& insert = chain[i];
@@ -78,6 +88,7 @@ public:
                 set(e, "notes", number(insert.notes.value));
             }
             if (insert.state != DeviceState{}) device(e, "state.", insert.state);
+            if (!insert.tags.empty()) tags(e, "", insert.tags, settings_mark(insert.state, insert.value));
         }
     }
 
@@ -119,6 +130,7 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
     auto& root = b.add("project", "project");
     Builder::set(root, "name", json_text(project.name));
     Builder::set(root, "masterGain", number(project.master_gain));
+    Builder::set(root, "masterEffectsBypass", boolean(project.master_effects_bypass));
     for (const auto& tempo : project.tempos) {
         auto& e = b.add("tempo", "tempo:" + number(tempo.id.value));
         Builder::set(e, "start", number(tempo.start.value));
@@ -190,6 +202,9 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "name", json_text(track.name));
         Builder::set(e, "parent", number(track.parent.value));
         Builder::set(e, "output", number(track.output.value));
+        Builder::set(e, "midiInput", json_text(track.midi.input));
+        Builder::set(e, "midiName", json_text(track.midi.name));
+        Builder::set(e, "midiChannel", number(track.midi.channel));
         Builder::set(e, "role", json_text(std::string(name_of(track.role))));
         Builder::set(e, "gain", number(track.mix.gain));
         Builder::set(e, "pan", number(track.mix.pan));
@@ -199,7 +214,9 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "inputChannels", number(track.input.channels));
         Builder::set(e, "armed", boolean(track.input.armed));
         Builder::set(e, "monitor", boolean(track.input.monitor));
+        Builder::set(e, "effectsBypass", boolean(track.effects_bypass));
         Builder::device(e, "instrument.", track.instrument);
+        if (!track.instrument_tags.empty()) Builder::tags(e, "instrument.", track.instrument_tags, settings_mark(track.instrument));
         for (const auto& clip : track.clips) {
             auto& c = b.add("clip", "clip:" + number(clip.id.value));
             Builder::set(c, "track", number(track.id.value));
@@ -269,6 +286,7 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "position", number(std::uint64_t{i}));
         Builder::set(e, "name", json_text(group.name));
         Builder::set(e, "gain", number(group.gain));
+        Builder::set(e, "effectsBypass", boolean(group.effects_bypass));
         b.inserts(owner, group.inserts);
         b.automation(owner, group.automation);
     }

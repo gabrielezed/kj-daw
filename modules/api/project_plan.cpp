@@ -132,10 +132,10 @@ public:
         check_fields(document, "", {"groups", "tracks", "master"});
         auto groups = entries(document, "", "groups"), tracks = entries(document, "", "tracks");
         for (const auto& group : groups)
-            check_fields(*group.json, group.path, {"as", "id", "name", "gain", "inserts", "automation", "remove"});
+            check_fields(*group.json, group.path, {"as", "id", "name", "gain", "effectsBypass", "inserts", "automation", "remove"});
         for (const auto& track : tracks)
-            check_fields(*track.json, track.path, {"as", "id", "name", "role", "recording", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
-                                                   "instrument", "inserts", "automation", "remove"});
+            check_fields(*track.json, track.path, {"as", "id", "name", "role", "recording", "midiInput", "midiName", "midiChannel", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
+                                                   "instrument", "effectsBypass", "inserts", "automation", "remove"});
         // Names and existing entities first, so that entries may refer to each other in any order.
         for (auto& group : groups) find_channel(group, true);
         for (auto& track : tracks) find_channel(track, false);
@@ -150,7 +150,7 @@ public:
         const auto* master = document.find("master");
         const Entry bus{master, "master", 0};
         if (master) {
-            check_fields(*master, bus.path, {"gain", "inserts", "automation"});
+            check_fields(*master, bus.path, {"gain", "effectsBypass", "inserts", "automation"});
             if (const auto* gain = bus.find("gain"))
                 step(bus.path, "master.set-gain", {number_field("gain", integer(*gain, member(bus.path, "gain")))});
         }
@@ -159,7 +159,12 @@ public:
         if (master) channels.push_back(bus);
         for (const auto* list : {&groups, &tracks})
             for (const auto& entry : *list) if (!entry.flagged("remove")) channels.push_back(entry);
-        for (const auto& channel : channels) set_inserts(channel);
+        for (const auto& channel : channels) {
+            set_inserts(channel);
+            if (const auto* bypass = channel.find("effectsBypass"))
+                step(channel.path, "inserts.bypass-all", {entity_field("channel", channel.id),
+                     number_field("bypass", boolean(*bypass, member(channel.path, "effectsBypass")))});
+        }
         for (const auto& channel : channels) set_automation(channel);
         // Removals come last, when nothing in the document still points at what goes.
         for (const auto& track : tracks)
@@ -335,6 +340,16 @@ private:
         const auto target = entity_field("track", track.id);
         const auto place = [&](std::string_view name) { return member(track.path, name); };
         if (const auto* label = track.find("name")) step(track.path, "tracks.rename", {target, text_field("name", string(*label, place("name")))});
+        const auto* port = track.find("midiInput");
+        const auto* saved = track.find("midiName");
+        const auto* channel = track.find("midiChannel");
+        if (port || saved || channel) {
+            const auto& route = std::ranges::find(project().tracks, TrackId{track.id}, &Track::id)->midi;
+            step(track.path, "tracks.set-midi-input", {target,
+                text_field("midiInput", port ? string(*port, place("midiInput")) : route.input),
+                text_field("midiName", saved ? string(*saved, place("midiName")) : route.name),
+                number_field("midiChannel", channel ? integer(*channel, place("midiChannel")) : route.channel)});
+        }
         if (const auto* role = track.find("role")) step(track.path, "tracks.set-role", {target, text_field("role", string(*role, place("role")))});
         if (const auto* recording = track.find("recording")) {
             const auto path = place("recording");
@@ -452,7 +467,7 @@ private:
             if (!audio_only(instrument_of(track.id))) step(path, "devices.remove-instrument", {target});
             return;
         }
-        check_fields(instrument, path, {"type", "audio", "parameters"});
+        check_fields(instrument, path, {"type", "audio", "parameters", "label"});
         if (const auto* type = instrument.find("type")) {
             const auto wanted = string(*type, member(path, "type"));
             const auto& current = instrument_of(track.id);
@@ -469,6 +484,8 @@ private:
                            [&](std::string_view id) -> const ParameterDescriptor& { return devices_.parameter(state, id); },
                            "devices.set-parameter", {target});
         }
+        if (const auto* label = instrument.find("label"))
+            step(path, "devices.set-label", {target, text_field("label", label->kind == Kind::null ? "" : string(*label, member(path, "label")))});
     }
 
     void set_audio(const Json& audio, const std::string& path, DeviceState state, const std::string& operation, const std::vector<Field>& target) {
@@ -520,7 +537,7 @@ private:
             entry.id = id;
         };
         for (auto& entry : wanted) {
-            check_fields(*entry.json, entry.path, {"as", "id", "type", "value", "bypass", "audio", "parameters", "key", "notes", "remove"});
+            check_fields(*entry.json, entry.path, {"as", "id", "type", "value", "bypass", "audio", "parameters", "key", "notes", "label", "remove"});
             const auto *id = entry.find("id"), *type = entry.find("type");
             if (!id && !type) fail(entry.path, "Give a type or an id");
             if (type) (void)string(*type, member(entry.path, "type"));
@@ -610,6 +627,9 @@ private:
             for (const auto& track : project().tracks) tracks.push_back({track.id, track.name});
             step(path, "inserts.set-notes", {target, slot, entity_field("source", notes->kind == Kind::null ? 0 : refer(*notes, path, tracks))});
         }
+        // Last, because it describes the settings above.
+        if (const auto* label = entry.find("label"))
+            step(entry.path, "inserts.set-label", {target, slot, text_field("label", label->kind == Kind::null ? "" : string(*label, member(entry.path, "label")))});
     }
 
     void set_key(const Entry& entry, const Json& key, const Field& target, const Field& slot, const InsertKey& current) {

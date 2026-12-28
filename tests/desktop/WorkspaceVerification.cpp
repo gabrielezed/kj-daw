@@ -62,6 +62,15 @@ Type* control(juce::Component& parent, const juce::String& name) {
     }
     return nullptr;
 }
+
+template<class Type>
+Type* first_child(juce::Component& parent) {
+    for (auto* child : parent.getChildren()) {
+        if (auto* found = dynamic_cast<Type*>(child); found && found->isVisible()) return found;
+        if (auto* found = first_child<Type>(*child)) return found;
+    }
+    return nullptr;
+}
 } // namespace
 
 bool Workspace::verify_channel_rack(const juce::File& folder) {
@@ -1719,6 +1728,46 @@ bool Workspace::verify_production(const juce::File& folder) {
                     "A device has no preset menu");
             require(image(chain_panel, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
             {
+                // #252: one lamp turns off the whole chain and leaves the switch of each effect alone.
+                const auto before = state.view.project;
+                state.commit(std::array{Command{AddInsert{drums.value, "kj.filter", 0}}, Command{AddInsert{drums.value, "kj.delay", 0}}}, state.view.revision);
+                state.commit({BypassInsert{drums.value, state.view.project->tracks.front().inserts.back().id, true}});
+                const auto name = juce::String(state.view.project->tracks.front().name);
+                const auto kept = state.view.project->tracks.front().inserts;
+                const auto off = [&] { return state.view.project->tracks.front().effects_bypass; };
+                if (arrangement.item_panel) arrangement.item_panel->getParentComponent()->setVisible(false); // It covers the track headers.
+                show_fx(drums.value);
+                auto* chain = control<LampButton>(fx_chain, "Effects of the whole chain");
+                require(chain && chain->getToggleState(), "The FX panel has no lamp for the whole chain");
+                for (juce::Component* view : {static_cast<juce::Component*>(&arrangement), static_cast<juce::Component*>(&mixer)}) {
+                    const auto start = state.view.revision;
+                    auto* lamp = control<ChainPower>(*view, "Bypass all effects of " + name);
+                    require(lamp && lamp->isVisible() && lamp->getToggleState(), "The lamp beside FX is missing");
+                    lamp->onClick();
+                    require(off() && !lamp->getToggleState() && !chain->getToggleState() && state.view.revision == start + 1,
+                            "The lamp did not bypass the chain in one step");
+                    require(state.view.project->tracks.front().inserts == kept, "The lamp changed the switch of an effect");
+                    require(image(*view, run.getChildFile(view == &mixer ? "chain-off-mixer.png" : "chain-off-headers.png"), 2), "Bypassed chain capture failed");
+                    require(image(chain_panel, run.getChildFile("chain-off-panel.png"), 2), "Bypassed panel capture failed");
+                    lamp->onClick();
+                    require(!off() && lamp->getToggleState(), "The lamp did not turn the chain on");
+                }
+                chain->onClick();
+                require(off(), "The lamp of the FX panel did nothing");
+                dispatch(undo);
+                require(!off() && chain->getToggleState(), "Undo did not turn the chain on");
+                show_fx(0);
+                chain->onClick();
+                require(state.view.project->master_effects_bypass, "The master chain has no switch");
+                const auto restored = [&] { // Undo keeps the IDs that were given out.
+                    return state.view.project->tracks == before->tracks && !state.view.project->master_effects_bypass;
+                };
+                for (int i = 0; i < 16 && !restored(); ++i) dispatch(undo);
+                require(restored(), "Undo did not restore the chains");
+                if (arrangement.item_panel) arrangement.item_panel->getParentComponent()->setVisible(true);
+                show_fx(drums.value);
+            }
+            {
                 // #239: a drag moves an effect in one step, a click opens it, and closing changes nothing.
                 const auto before = state.view.project;
                 const std::array commands{Command{AddInsert{0, "kj.compressor", 0}}, Command{AddInsert{0, "kj.filter", 0}},
@@ -1765,6 +1814,21 @@ bool Workspace::verify_production(const juce::File& folder) {
                 require(fx_chain.keyPressed(juce::KeyPress(juce::KeyPress::upKey, juce::ModifierKeys::altModifier, 0)), "Alt+Up is missing");
                 require(state.view.revision == still + 3, "Alt+Up did not move the selected effect");
                 dispatch(undo);
+                {
+                    // #244: the row shows the label, and says when the settings changed after it was written.
+                    const auto& tag = rows[first]->tag;
+                    require(tag.shown.isEmpty(), "An effect without a label shows one");
+                    state.commit({SetInsertLabel{0, initial[first], "Vocal chain"}});
+                    require(tag.shown == "Vocal chain" && !tag.outdated, "The FX chain does not show a new label");
+                    require(image(chain_panel, run.getChildFile("fx-label.png"), 1), "FX label capture failed");
+                    state.commit({SetInsertParameter{0, initial[first], "threshold", -30.0}});
+                    require(tag.outdated && rows[first]->getTooltip().contains("may be out of date"), "The FX chain does not mark an old label");
+                    require(image(chain_panel, run.getChildFile("fx-label-old.png"), 1), "FX old label capture failed");
+                    dispatch(undo);
+                    require(!tag.outdated, "Undo did not make the label current again");
+                    dispatch(undo);
+                    require(tag.shown.isEmpty(), "Undo did not remove the label");
+                }
 
                 const auto kept = state.view.revision;
                 rows[first]->onClick();
@@ -2076,11 +2140,11 @@ void Workspace::verify_settings(const juce::File& run) {
         require(lit(*host, "PRODUCER") && !lit(*host, "SOUND ENGINEER"), "The window missed a layout change in the menu");
 
         panel.show("Editing");
-        require(host->settings_section == "Editing" && lit(*host, "1/16") && lit(*host, "Typing keyboard to piano") &&
+        require(host->settings_section == "Editing" && lit(*host, "1/16") && !lit(*host, "Instrument mode") &&
                     !lit(*host, "Previews follow automation"), "Editing shows wrong values");
-        for (const auto* name : {"1/8T", "Typing keyboard to piano", "Previews follow automation"}) click(*host, name);
-        require(host->snap.getSelectedId() == 7 && host->arrangement.snap == ticks_per_quarter / 3 && !host->roll.typing_keyboard &&
-                    !host->keys_button.getToggleState() && host->transport.auditions_follow_automation(), "Editing was not applied");
+        for (const auto* name : {"1/8T", "Instrument mode", "Previews follow automation"}) click(*host, name);
+        require(host->snap.getSelectedId() == 7 && host->arrangement.snap == ticks_per_quarter / 3 && host->roll.typing_keyboard &&
+                    host->keys_button.getToggleState() && host->transport.auditions_follow_automation(), "Editing was not applied");
         host->dispatch(toggle_snap);
         panel.sync();
         require(lit(*host, "OFF") && !lit(*host, "1/8T"), "The window missed a snap change");
@@ -2092,7 +2156,7 @@ void Workspace::verify_settings(const juce::File& run) {
 
         // Restoring one section leaves the others unchanged.
         click(*host, "Restore Defaults");
-        require(host->snap.getSelectedId() == 1 && host->roll.typing_keyboard && !host->transport.auditions_follow_automation() &&
+        require(host->snap.getSelectedId() == 1 && !host->roll.typing_keyboard && !host->transport.auditions_follow_automation() &&
                     host->layout_choice.getSelectedId() == 1 && host->show_rack, "Restoring Editing went wrong");
         host->dispatch(dark_theme);
         click(*host, "BAR");
@@ -2103,19 +2167,22 @@ void Workspace::verify_settings(const juce::File& run) {
 
         auto* search = control<juce::TextEditor>(panel, "Search settings");
         auto* rows = control<juce::ListBox>(panel, "Settings sections");
-        require(search && rows && rows->getListBoxModel()->getNumRows() == 4, "The sections or the search are missing");
+        require(search && rows && rows->getListBoxModel()->getNumRows() == 5, "The sections or the search are missing");
         const auto type = [&](const char* words) {
             search->setText(words, false);
             search->onTextChange();
             return rows->getListBoxModel()->getNumRows();
         };
         require(type("latency") == 2 && rows->getListBoxModel()->getNameForRow(0) == "Buffer size, Audio", "Search missed the buffer size");
+        require(type("midi inputs") == 1, "Search missed MIDI inputs");
+        search->onReturnKey();
+        require(panel.current().getName() == "MIDI" && !host->transport.attempted_open(), "Browsing MIDI opened audio");
         require(type("follow autom") == 1, "Search missed the previews");
         search->onReturnKey();
         require(panel.current().getName() == "Editing" && !host->transport.attempted_open(), "Search did not open its section");
         require(image(panel, run.getChildFile("settings-search.png"), 2.0f), "Cannot capture the search");
         require(type("nothing like this") == 0, "Search found a missing setting");
-        require(type("") == 4, "Clearing the search lost the sections");
+        require(type("") == 5, "Clearing the search lost the sections");
         // The least window still reaches every control.
         panel.setSize(SettingsPanel::least_width, SettingsPanel::least_height);
         auto* view = panel.current().findParentComponentOfClass<juce::Viewport>();
@@ -2124,7 +2191,7 @@ void Workspace::verify_settings(const juce::File& run) {
         for (const auto* name : {"LIGHT", "SOUND ENGINEER"}) { panel.show("Appearance"); click(*host, name); }
         require(image(panel, run.getChildFile("settings-light.png"), 2.0f), "Cannot capture the light theme");
         panel.show("Editing");
-        for (const auto* name : {"1/4", "Typing keyboard to piano", "Previews follow automation"}) click(*host, name);
+        for (const auto* name : {"1/4", "Instrument mode", "Previews follow automation"}) click(*host, name);
         require(image(panel, run.getChildFile("settings-editing.png"), 2.0f), "Cannot capture Editing");
         panel.show("Saving");
         require(lit(*host, "2 MIN") && host->autosave_minutes == 2, "Autosave does not start at two minutes");
@@ -2143,16 +2210,16 @@ void Workspace::verify_settings(const juce::File& run) {
                     !host->roll.typing_keyboard && host->transport.auditions_follow_automation() && host->autosave_minutes == 5 &&
                     host->projects_folder() == run.getChildFile("Songs"),
                 "A restart lost the settings");
-        for (const auto* key : {"darkTheme", "typingKeyboard", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
+        for (const auto* key : {"darkTheme", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
         prefs.setValue("snapRestore", 99);
     }
     {
         // The destructor above wrote its own values, so damage the file once more before the start.
         juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
-        for (const auto* key : {"darkTheme", "typingKeyboard", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
+        for (const auto* key : {"darkTheme", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
         prefs.setValue("snap", 99);
         const auto host = start(prefs);
-        require(host->dark && host->roll.typing_keyboard && host->layout_choice.getSelectedId() == 0 &&
+        require(host->dark && host->layout_choice.getSelectedId() == 0 &&
                     host->browser_width == default_browser_width && host->snap.getSelectedId() == 1, "A damaged value did not fall back");
         require(host->dock_mixer && host->transport.auditions_follow_automation(), "A damaged value changed a sound one");
     }
@@ -2160,6 +2227,133 @@ void Workspace::verify_settings(const juce::File& run) {
     juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
     const auto host = start(prefs);
     require(host->dark && host->snap.getSelectedId() == 1, "KJ did not start with a damaged settings file");
+}
+
+// #254: with the instrument mode on, the note keys play the selected track wherever the focus is.
+void Workspace::verify_instrument_mode(const juce::File& run) {
+    Workspace host(state.devices, nullptr, true);
+    host.setSize(1280, 800);
+    auto& model = host.state;
+    const auto made = model.commit({AddTrack{"Lead"}, AddTrack{"Bass"}, AddTrack{"Voice"}});
+    const TrackId lead{made[0]}, bass{made[1]}, voice{made[2]};
+    model.commit({RemoveInstrument{voice}, AssignInstrument{lead, "kj.poly-synth"}});
+    const ClipId clip{model.commit({AddClip{lead, "Riff", {}, {4 * 960}}}).front()};
+    model.commit({AddSourceNote{locate(*model.view.project, clip).source->id, {{100}, {240}, 60, 100}}}); // Off the grid, so Quantize would move it.
+
+    // Sends a key the way a window does: its first reader, then the focused component and its parents.
+    const auto send = [&](juce::Component& focused, const juce::KeyPress& key) {
+        host.key_watch.follow(&focused);
+        for (juce::Component* target = &focused; target; target = target->getParentComponent()) {
+            if (host.key_watch.watches(target) && host.key_watch.keyPressed(key, target)) return true;
+            if (target->keyPressed(key)) return true;
+        }
+        return false;
+    };
+    const auto letter = [](char key) { return juce::KeyPress(key, juce::ModifierKeys(), key); };
+    std::vector<unsigned> heard, ended;
+    const auto real_key = host.roll.live_key;
+    host.roll.live_key = [&](unsigned pitch, unsigned velocity) { (velocity ? heard : ended).push_back(pitch); };
+
+    // Everything that a shortcut on a note key could change.
+    const auto layout = [&] {
+        return std::tuple{host.show_mixer, host.dock_mixer, host.show_rack, host.show_patterns, host.show_piano, host.arrangement.automation,
+                          host.properties_popup != nullptr, model.view.revision};
+    };
+    const auto plays_everywhere = [&](juce::Component& focused, const char* place) {
+        const auto before = layout();
+        for (const auto& [key, pitch] : {std::pair{'z', 48u}, {'s', 49u}, {'i', 72u}, {'t', 67u}, {'q', 60u}, {'r', 65u}}) {
+            heard.clear();
+            ended.clear();
+            require(send(focused, letter(key)) && heard == std::vector{pitch}, place);
+            host.roll.release_key(key);
+            require(ended == heard, place);
+        }
+        heard.clear();
+        require(send(focused, letter('a')) && heard.empty() && layout() == before, place);
+        require(send(focused, juce::KeyPress(juce::KeyPress::pageUpKey)) && host.roll.keyboard_base == 60 &&
+                send(focused, juce::KeyPress(juce::KeyPress::pageDownKey)) && host.roll.keyboard_base == 48, place);
+    };
+
+    model.selection.choose(lead, clip, false);
+    model.publish();
+    require(!host.roll.typing_keyboard && !host.keys_button.getToggleState(), "Instrument mode was on at the start");
+    require(send(host.arrangement, letter('i')) && host.properties_popup && heard.empty(), "I did not open the inspector with the mode off");
+    host.close_properties();
+    require(send(host.arrangement, juce::KeyPress('k', juce::ModifierKeys::ctrlModifier, 0)) && host.roll.typing_keyboard &&
+            host.keys_button.getToggleState(), "Ctrl+K did not turn the instrument mode on");
+    require(host.keys_button.getTooltip().contains("Playing Lead from C3"), "The lamp does not name the track and the octave");
+    model.selection.notes = {find_source(*model.view.project, locate(*model.view.project, clip).source->id)->notes.front().id};
+    model.selection.piano = true;
+    plays_everywhere(host.roll, "The Piano Roll");
+    plays_everywhere(host.arrangement, "The arrangement");
+    plays_everywhere(host.play_button, "The transport");
+    host.dispatch(piano_view);
+    require(!host.roll.isVisible(), "The Piano Roll did not close");
+    plays_everywhere(host.arrangement, "The arrangement without the Piano Roll");
+    host.show_instrument(lead);
+    auto* knob = first_child<DeviceKnob>(host.instrument_editor);
+    require(knob, "The instrument panel has no knob");
+    plays_everywhere(*knob, "The instrument panel");
+    require(image(host, run.getChildFile("instrument-mode.png"), 2.0f), "Cannot capture the instrument mode");
+    host.setSize(900, 600);
+    require(host.keys_button.getWidth() >= 60 && !host.keys_button.getBounds().intersects(host.click_button.getBounds()),
+            "The transport has no room for the lamp in a narrow window");
+    require(image(host, run.getChildFile("instrument-mode-narrow.png"), 1.0f), "Cannot capture the narrow transport");
+    host.setSize(1280, 800);
+    host.close_properties();
+    host.show_fx(lead.value);
+    plays_everywhere(host.fx_chain, "The FX chain");
+    host.close_chain();
+    host.dispatch(mixer_view);
+    require(host.keys_button.isVisible(), "The mixer hides the lamp");
+    plays_everywhere(host.mixer, "The mixer");
+    host.dispatch(mixer_view);
+
+    // Shortcuts that are not on note keys keep working.
+    require(send(host.arrangement, juce::KeyPress('b', juce::ModifierKeys::ctrlModifier, 0)) && host.show_patterns && heard.empty(),
+            "Ctrl shortcuts stopped working");
+    host.dispatch(pattern_library);
+
+    // A field for text writes, and ends what is held.
+    heard.clear();
+    ended.clear();
+    require(send(host.arrangement, letter('z')) && heard.size() == 1, "Z did not play");
+    host.name_track({}, 0);
+    host.track_name.selectAll();
+    require(send(host.track_name, letter('z')) && send(host.track_name, letter('s')), "The text field refused a letter");
+    require(host.track_name.getText() == "zs" && heard.size() == 1, "A name was played instead of written");
+    require(ended == heard, "A text field left a note hanging");
+    host.track_name.onEscapeKey();
+    require(send(host.arrangement, letter('z')) && heard.size() == 2, "The mode did not resume after the text field");
+
+    // The next track ends the held note and takes the keyboard.
+    model.selection.choose(bass, {}, false);
+    model.publish();
+    require(ended == heard && host.keys_button.getTooltip().contains("Playing Bass"), "Another track left a note hanging");
+    host.key_watch.follow(nullptr);
+    require(send(host.arrangement, letter('z')) && heard.size() == 3, "The new track does not play");
+    host.key_watch.follow(nullptr);
+    require(ended == heard, "Leaving the window left a note hanging");
+
+    host.roll.live_key = real_key;
+    model.selection.choose(voice, {}, false);
+    model.publish();
+    const auto silent = layout();
+    require(send(host.arrangement, letter('s')) && host.message == "Voice has no instrument to play" && layout() == silent,
+            "A track without an instrument gave no message or a shortcut");
+    host.roll.release_key('s');
+    require(send(host.arrangement, juce::KeyPress('k', juce::ModifierKeys::ctrlModifier, 0)) && !host.roll.typing_keyboard &&
+            send(host.arrangement, letter('a')) && host.arrangement.automation, "Ctrl+K did not turn the instrument mode off");
+    host.dispatch(automation_view);
+
+    // The narrowest window keeps the lamp clear of its neighbours.
+    for (const int width : {850, 999, 1000, 1050, 1280, 1920}) {
+        host.setSize(width, 600);
+        require(host.keys_button.getWidth() >= KeysLamp::least_width && host.keys_button.getX() >= host.playback_target.getRight() &&
+                host.keys_button.getRight() <= host.effective_tempo.getX() && host.snap.getRight() <= host.audio_button.getX() &&
+                host.audio_button.getWidth() >= 60 && host.elapsed.isVisible() == (width >= 1000),
+                "The lamp does not fit the transport");
+    }
 }
 
 // Audio choices wait for Apply, and a device that fails leaves the previous one in use.
@@ -2249,6 +2443,7 @@ bool Workspace::verify(const juce::File& folder) {
         }
         verify_project_files(run);
         verify_settings(run);
+        verify_instrument_mode(run);
         verify_audio_settings(run);
         dispatch(pattern_library);
         show_channel_rack();
@@ -2515,18 +2710,28 @@ bool Workspace::verify(const juce::File& folder) {
             // The computer keyboard plays the piano roll in the FL Studio layout and records step input.
             // It runs after the scripted API mirror steps that name entity ids, since recording allocates new ones.
             std::vector<unsigned> heard;
-            roll.audition = [&](unsigned value, unsigned) { heard.push_back(value); };
+            auto previous_live_key = std::move(roll.live_key);
+            std::vector<unsigned> ended;
+            roll.live_key = [&](unsigned value, unsigned strength) { (strength ? heard : ended).push_back(value); };
             const auto typed_base = state.view.revision;
+            require(!roll.typing_keyboard && !roll.keyPressed(juce::KeyPress('z')) && heard.empty(), "Instrument mode was not off at first");
+            dispatch(typing_keys);
             require(roll.typing_keyboard && roll.keyPressed(juce::KeyPress('z')) && heard == std::vector<unsigned>{48} &&
                     state.view.revision == typed_base, "Typing Z did not play C3 without editing");
             require(roll.press_key('Z') && heard.size() == 1, "Keyboard auto-repeat replayed a held key");
             roll.release_key('Z');
             require(roll.keyPressed(juce::KeyPress('q')) && heard.back() == 60, "Typing Q did not play C4");
             roll.release_key('Q');
+            require(ended == heard, "Typing releases did not reach the live instrument");
             require(!roll.keyPressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)) && heard.size() == 2,
                     "Ctrl shortcuts were captured as notes");
+            require(roll.press_key('Z') && roll.press_key('C'), "Typing chord unavailable");
+            key_watch.follow(nullptr);
+            require(ended.size() == heard.size(), "Focus loss left typing keys held");
+            require(roll.press_key('Z'), "Typing did not resume after focus loss");
             require(roll.keyPressed(juce::KeyPress(juce::KeyPress::pageUpKey)) && roll.keyboard_base == 60,
                     "Page Up did not raise the typing keyboard octave");
+            require(ended.size() == heard.size(), "Octave change left a key held");
             require(roll.keyPressed(juce::KeyPress(juce::KeyPress::pageDownKey)) && roll.keyboard_base == 48,
                     "Page Down did not lower the typing keyboard octave");
             dispatch(record_keys);
@@ -2552,6 +2757,8 @@ bool Workspace::verify(const juce::File& folder) {
             }
             api(recorded);
             dispatch(record_keys);
+            dispatch(typing_keys);
+            roll.live_key = std::move(previous_live_key);
             require(!roll.recording, "Record Keys did not disarm");
             roll.audition = [&](unsigned value, unsigned) { preview_pitch = value; };
         }
@@ -4453,7 +4660,8 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
         const Event synth_crash{CreateEventW(nullptr, FALSE, FALSE, (prefix + "SynthCrash").toWideCharPointer())};
         const Event synth_hang{CreateEventW(nullptr, FALSE, FALSE, (prefix + "SynthHang").toWideCharPointer())};
         require(crash.value && hang.value && synth_crash.value && synth_hang.value &&
-                SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()),
+                SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()) &&
+                SetEnvironmentVariableW(L"KJ_TEST_FX_BUSY_US", L"500"),
                 "Could not arm effect verification");
         setSize(1280, 800);
         const auto track = TrackId{state.commit({AddTrack{"Recovery"}}).front()};
@@ -4639,6 +4847,8 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
             return 0;
         }
         step("editor-hang", [&] {
+            // The loads are measured by now. The render that follows has a time limit and starts its own, quick effect.
+            SetEnvironmentVariableW(L"KJ_TEST_FX_BUSY_US", nullptr);
             SetEnvironmentVariableW(L"KJ_TEST_EDITOR_PHASE", L"Hidle");
             show_fx_editor(track.value, slot);
             wait([&] { return fx_session.phase && fx_session.phase() == EditorPhase::open; });

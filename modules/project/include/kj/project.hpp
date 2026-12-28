@@ -7,6 +7,7 @@
 #include <kj/devices.hpp>
 #include <kj/assets.hpp>
 #include <optional>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -183,6 +184,31 @@ struct InsertKey {
     bool operator==(const InsertKey&) const = default;
 };
 
+// ADR-105: which settings a device had when somebody described them. `readable` covers what every client can read: the
+// value, the parameters and the bound audio. `hidden` covers the opaque state, such as a file that a plug-in loaded.
+// These are change detectors, not content addresses. Zero equals no settings, so such a mark is always out of date.
+struct SettingsMark {
+    std::uint64_t readable{}, hidden{};
+    bool operator==(const SettingsMark&) const = default;
+};
+SettingsMark settings_mark(const DeviceState&, int value = 0);
+std::uint64_t hidden_mark(const DeviceBlob&); // FNV-1a 64, never zero.
+
+// Words about the settings of a device, with the settings they were written for. An empty text is no tag.
+struct DeviceTag {
+    std::string text;
+    SettingsMark mark;
+    bool operator==(const DeviceTag&) const = default;
+};
+struct DeviceTags {
+    DeviceTag label{};  // What a person or an agent wrote, such as the cabinet that a plug-in loaded.
+    DeviceTag preset{}; // The name of the preset applied last. The library can rename or remove it later.
+    bool empty() const noexcept { return label.text.empty() && preset.text.empty(); }
+    bool operator==(const DeviceTags&) const = default;
+};
+// Keeps the tags that were current for `before` current for `after`, when KJ only rewrites the same settings.
+void carry_tags(DeviceTags&, SettingsMark before, SettingsMark after);
+
 // A static kernel insert uses value. A retained processor effect keeps its complete
 // configuration in state, whose type equals the insert type, and ignores value.
 struct Insert {
@@ -193,8 +219,14 @@ struct Insert {
     DeviceState state{};
     InsertKey key{};
     TrackId notes{}; // The track whose notes play this effect (ADR-089). Zero is the insert's own track.
+    DeviceTags tags{};
     bool operator==(const Insert&) const = default;
 };
+
+// The effects of a channel that sound: none while its whole chain is bypassed (ADR-104), and never one that is itself.
+inline auto sounding(const std::vector<Insert>& inserts, bool chain_bypass) {
+    return inserts | std::views::filter([chain_bypass](const Insert& insert) { return !chain_bypass && !insert.bypass; });
+}
 
 // AUTO-001 parameter automation. A lane holds breakpoints in project ticks with linear
 // interpolation between them and the first and last values held outside. Slot zero addresses
@@ -224,6 +256,7 @@ struct Group {
     int gain{};
     std::vector<Insert> inserts{};
     std::vector<Automation> automation{};
+    bool effects_bypass{}; // The whole chain (ADR-104). Every insert keeps its own switch.
     bool operator==(const Group&) const = default;
 };
 
@@ -296,6 +329,12 @@ struct Send {
     bool operator==(const Send&) const = default;
 };
 
+struct MidiRoute {
+    std::string input{}, name{};
+    unsigned channel{}; // Empty pair and channel zero select all.
+    bool operator==(const MidiRoute&) const = default;
+};
+
 // AUDIO-005 (ADR-101): what a track records and hears live. Inputs of the audio device are numbered from one. The project
 // keeps the numbers, because the names belong to one computer.
 inline constexpr unsigned max_recording_input = 256;
@@ -319,8 +358,11 @@ struct Track {
     TrackId parent{};
     std::vector<AudioRegion> regions{};
     std::vector<Automation> automation{};
+    MidiRoute midi{};
     TrackRole role{};
     TrackInput input{};
+    bool effects_bypass{}; // The whole chain (ADR-104). Every insert keeps its own switch.
+    DeviceTags instrument_tags{};
     bool operator==(const Track&) const = default;
 };
 
@@ -343,6 +385,7 @@ struct Project {
     // Inserts on the master bus, applied after group summing and before the master gain. Channel ID 0.
     std::vector<Insert> master_inserts{};
     std::vector<Automation> master_automation{};
+    bool master_effects_bypass{};
     // Ordered by start, then ID.
     std::vector<Marker> markers{};
     std::vector<Relation> relations{}; // Ordered by ID.

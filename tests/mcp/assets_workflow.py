@@ -386,6 +386,7 @@ async def routing_entities(tool, base, track):
     edited = await tool("commit_transaction", base=made["revision"], operations=[
         op("routing.output", track=track, destination=group),
         op("tracks.set-polarity", track=track, inverted=1),
+        op("tracks.set-midi-input", track=track, midiInput="", midiName="", midiChannel=4),
         op("tracks.set-role", track=track, role="instrument"),
         op("tracks.set-input", track=track, input=3, channels=2, armed=1, monitor=1),
         op("relations.add", kind="same-source", **{"from": track}, to=child, state="proposed", author="agent", note="MCP pair"),
@@ -394,6 +395,7 @@ async def routing_entities(tool, base, track):
         op("inserts.add", channel=track, type="kj.drive", value=600),
         op("inserts.add", channel=group, type="kj.drive", value=300),
         op("inserts.add", channel="0", type="kj.drive", value=150),
+        op("inserts.bypass-all", channel=group, bypass=1),
         op("automation.set", channel=track, slot="0", parameter="gain",
            points=[{"tick": 0, "value": -300}, {"tick": 960, "value": 0}]),
         op("devices.assign-instrument", track=child, type="kj.poly-synth"),
@@ -404,8 +406,19 @@ async def routing_entities(tool, base, track):
         op("sources.replace-control-range", source=source, control="cc64", start=0, end=960, points=[{"tick": 0, "value": 127}]),
         op("pattern-lanes.add", pattern=pattern, track=child, name="MCP Lane", source=source),
         op("pattern-placements.add", pattern=pattern, start=0),
+        op("devices.set-label", track=child, label="MCP pad"),
         op("master.set-gain", gain=-150)])
-    return edited["revision"]
+    # #244: a label says what an insert holds, and the reads say when that may have changed.
+    row = next(item for item in await pages(tool, "routing", edited["revision"]) if item["id"] == track)
+    slot = row["inserts"][-1]["id"]
+    label = await tool("commit_transaction", base=edited["revision"], operations=[
+        op("inserts.set-label", channel=track, slot=slot, label="MCP cabinet")])
+    changed = await tool("commit_transaction", base=label["revision"], operations=[
+        op("inserts.set", channel=track, slot=slot, value=610)])
+    rows = await pages(tool, "inserts", changed["revision"])
+    assert next(item for item in rows if item["slot"] == slot)["label"] == {
+        "text": "MCP cabinet", "current": False, "changed": "readable"}, rows
+    return changed["revision"]
 
 
 async def described_project(tool, base):

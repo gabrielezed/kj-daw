@@ -158,7 +158,7 @@ public:
 
     EditingSettings(Theme& appearance, Link owner)
         : SettingsSection(appearance, "Editing"), link(std::move(owner)),
-          typing(appearance, "Typing keyboard to piano", "Plays notes with the computer keyboard while the Piano Roll is in use"),
+          typing(appearance, "Instrument mode", "The computer keyboard plays the selected track, anywhere in KJ (Ctrl+K). Off when KJ starts"),
           previews(appearance, "Previews follow automation", "Note and sample previews use the volume automation at the playhead") {
         fill(snaps, {{"1/16", "Sixteenth notes"}, {"1/8", "Eighth notes"}, {"1/4", "Quarter notes"}, {"BAR", "Whole bars"},
                      {"1/16T", "Sixteenth-note triplets"}, {"1/8T", "Eighth-note triplets"}, {"OFF", "Free positions"}},
@@ -168,7 +168,7 @@ public:
         back.addAndMakeVisible(typing);
         back.addAndMakeVisible(previews);
         entries = {{"Snap to grid", "resolution bar triplet off quantize default", controls(snaps)},
-                   {typing.getName(), "computer keys notes midi", {&typing.lamp}},
+                   {typing.getName(), "typing computer keyboard piano keys notes midi", {&typing.lamp}},
                    {previews.getName(), "audition listen volume", {&previews.lamp}}};
         preferred_height = 74 + gap + 134;
         sync();
@@ -318,7 +318,7 @@ public:
         display(*sections[static_cast<std::size_t>(index)]);
     }
     SettingsSection& current() const { return *open; }
-    void sync() { open->sync(); }
+    void sync() { open->sync(); if (open->getHeight() != open->preferred_height) resized(); }
 
     void apply_theme() {
         search.applyColourToAllText(theme.colors.ink);

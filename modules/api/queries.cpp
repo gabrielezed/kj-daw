@@ -148,13 +148,27 @@ Value device_with_audio(Write&& write) {
     return device;
 }
 
+// ADR-105: the label and the last preset of a device, when it has them.
+void add_tags(ValueMap& row, const DeviceTags& tags, const DeviceState& state, int value = 0) {
+    if (tags.empty()) return;
+    auto found = written([&](std::ostream& out) {
+        out << "{\"tags\":true";
+        write_device_tags(out, tags, settings_mark(state, value));
+        out << '}';
+    });
+    for (auto& [name, item] : std::get<ValueMap>(found.data))
+        if (name != "tags") row.emplace_back(name, std::move(item));
+}
+
 QueryRows track_devices(const Project& project, const DeviceCatalog& devices, bool historical, bool include_audio) {
     return rows_of(project.tracks, [&devices, historical, include_audio](const Track& track) {
         auto instrument = device_with_audio([&](std::ostream& out) { write_instrument_state(out, devices, track.instrument, historical, include_audio); });
+        if (!historical) add_tags(std::get<ValueMap>(instrument.data), track.instrument_tags, track.instrument);
         return table(field("id", id(track.id.value)), field("name", track.name), field("role", name_of(track.role)),
                      field("recording", table(field("input", track.input.first), field("channels", track.input.channels),
                                               field("armed", track.input.armed), field("monitor", track.input.monitor))),
                      field("instrument", std::move(instrument)),
+                     field("midiInput", track.midi.input), field("midiName", track.midi.name), field("midiChannel", track.midi.channel),
                      field("mixer", table(field("gain", track.mix.gain), field("pan", track.mix.pan), field("mute", track.mix.mute),
                                           field("solo", track.mix.solo), field("inverted", track.mix.inverted))));
     });
@@ -168,6 +182,7 @@ ValueList inserts(const std::vector<Insert>& chain, const DeviceCatalog& devices
         const bool available = processor ? provider != nullptr : devices.effect(slot.type) != nullptr;
         auto item = table(field("id", id(slot.id.value)), field("type", slot.type), field("kind", processor ? "processor" : "kernel"),
                           field("value", slot.value), field("bypass", slot.bypass), field("available", available));
+        add_tags(item, slot.tags, slot.state, slot.value);
         if (processor) {
             if (slot.key.channel || (provider && provider->key_input))
                 item.emplace_back("key", Value{table(field("source", id(slot.key.channel)), field("pre", slot.key.pre))});
@@ -208,14 +223,15 @@ ValueMap track_routing(const Project& project, const DeviceCatalog& devices, con
                  field("audioAsset", id(lead ? lead->asset.value : 0)),
                  field("audioStart", id(lead ? static_cast<std::uint64_t>(lead->start.value) : 0)), field("regions", std::move(regions)),
                  field("output", id(track.output.value)), field("send", id(first ? first->destination.value : 0)),
-                 field("sendGain", first ? first->gain : 0), field("sends", std::move(sends)), field("inserts", inserts(track.inserts, devices)));
+                 field("sendGain", first ? first->gain : 0), field("sends", std::move(sends)), field("effectsBypass", track.effects_bypass),
+                 field("inserts", inserts(track.inserts, devices)));
 }
 
 // ADR-099: where every effect is, without its parameters. Tracks, then groups, then the master, each in chain order.
 QueryRows insert_places(const Project& project, const DeviceCatalog& devices, std::optional<std::uint64_t> channel, std::string_view filter) {
     std::vector<ValueMap> rows;
     bool known = !channel;
-    const auto add = [&](std::uint64_t owner, const char* kind, const std::string& name, const std::vector<Insert>& chain) {
+    const auto add = [&](std::uint64_t owner, const char* kind, const std::string& name, const std::vector<Insert>& chain, bool bypass) {
         if (channel && *channel != owner) return;
         known = true;
         for (std::size_t i = 0; i < chain.size(); ++i) {
@@ -227,14 +243,16 @@ QueryRows insert_places(const Project& project, const DeviceCatalog& devices, st
             auto& row = rows.emplace_back(table(field("channel", id(owner)), field("kind", kind), field("channelName", name),
                                                 field("slot", id(slot.id.value)), field("position", i), field("type", slot.type),
                                                 field("name", label), field("bypass", slot.bypass)));
+            if (bypass) row.emplace_back("effectsBypass", one(true)); // Then none of the chain sounds, whatever `bypass` says.
             if (slot.key.channel) row.emplace_back("key", id(slot.key.channel));
             if (slot.notes.value) row.emplace_back("notes", id(slot.notes.value));
+            add_tags(row, slot.tags, slot.state, slot.value);
             if (!processor && !kernel) row.emplace_back("available", one(false));
         }
     };
-    for (const auto& track : project.tracks) add(track.id.value, "track", track.name, track.inserts);
-    for (const auto& group : project.groups) add(group.id.value, "group", group.name, group.inserts);
-    add(0, "master", "Master", project.master_inserts);
+    for (const auto& track : project.tracks) add(track.id.value, "track", track.name, track.inserts, track.effects_bypass);
+    for (const auto& group : project.groups) add(group.id.value, "group", group.name, group.inserts, group.effects_bypass);
+    add(0, "master", "Master", project.master_inserts, project.master_effects_bypass);
     if (!known) throw Error(ErrorCode::missing, "This track or group does not exist");
     return rows_of(std::move(rows), [](const ValueMap& row) { return row; });
 }
@@ -245,10 +263,10 @@ QueryRows routing(const Project& project, const DeviceCatalog& devices) {
         if (index < project.tracks.size()) return {track_routing(project, devices, project.tracks[index])};
         if (index == project.tracks.size() + project.groups.size())
             return {table(field("kind", "master"), field("id", id(0)), field("name", "Master"), field("gain", project.master_gain),
-                          field("inserts", inserts(project.master_inserts, devices)))};
+                          field("effectsBypass", project.master_effects_bypass), field("inserts", inserts(project.master_inserts, devices)))};
         const auto& group = project.groups[index - project.tracks.size()];
         return {table(field("kind", "group"), field("id", id(group.id.value)), field("name", group.name), field("gain", group.gain),
-                      field("output", id(0)), field("inserts", inserts(group.inserts, devices)))};
+                      field("output", id(0)), field("effectsBypass", group.effects_bypass), field("inserts", inserts(group.inserts, devices)))};
     }};
 }
 
@@ -337,6 +355,7 @@ QueryRows instruments(const Project& project, const DeviceCatalog& devices) {
                          field("parameters", changed_parameters(state, defaults)), field("audio", std::move(audio)));
         // Slice markers or the saved state of a plug-in, which no parameter shows.
         if (!(state.opaque == defaults.opaque)) row.emplace_back("ownState", one(true));
+        add_tags(row, track.instrument_tags, track.instrument);
         return row;
     });
 }

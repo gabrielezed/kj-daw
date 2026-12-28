@@ -98,7 +98,12 @@ void write_device_query(std::ostream&, const Project&, const DeviceCatalog&, std
 struct DeviceView {
     const InstrumentProvider* provider{}; // Never null.
     DeviceState stored, effective;
+    DeviceTags tags{};
+    SettingsMark mark{}; // Of the stored settings.
 };
+// ADR-105: `,"label":{"text",...},"preset":{"name",...}` for the tags that exist, each with `current`. When the settings
+// changed since, `changed` says whether something hidden did or only what a client can read.
+void write_device_tags(std::ostream&, const DeviceTags&, const SettingsMark& now);
 DeviceView find_device(const Project&, const DeviceCatalog&, std::uint64_t channel, std::uint64_t slot);
 // A page of the parameters whose ID or label contains `filter`, each with its current value, the text the device shows and
 // where the value comes from: `explicit` in the project, `preset` inside the saved plug-in state, or `default`. `displays`

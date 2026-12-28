@@ -461,6 +461,12 @@ private:
         }
     }
 
+    // ADR-105: labels and preset names, which are absent without one, and their marks.
+    static bool is_tag(std::string_view name) {
+        if (name.starts_with("instrument.")) name.remove_prefix(11);
+        return name == "label" || name == "labelOutdated" || name == "preset" || name == "presetOutdated";
+    }
+
     // Three-way merge of one entity's fields; returns the fields whose value ours should take, or nothing when
     // the entity is unchanged by theirs or in conflict.
     std::optional<Fields> merged(const std::string& kind, const std::string& key) {
@@ -493,6 +499,8 @@ private:
                        (name.starts_with("instrument.parameter.") || name.starts_with("instrument.audio.") ||
                         name == "instrument.opaque")) {
                 // Switching instrument type replaces the previous instrument's parameter set.
+            } else if (is_tag(name)) {
+                result[name] = name.ends_with("Outdated") ? "false" : "\"\"";
             } else {
                 issue(key, name, "Field cannot be cleared by public operations");
             }
@@ -863,22 +871,26 @@ private:
         return mapped(owner);
     }
 
+    static const Insert* insert_in(const Project& project, std::uint64_t channel, std::uint64_t slot) {
+        const auto* chain = channel ? nullptr : &project.master_inserts;
+        for (const auto& track : project.tracks) if (track.id.value == channel) chain = &track.inserts;
+        for (const auto& group : project.groups) if (group.id.value == channel) chain = &group.inserts;
+        if (!chain) return nullptr;
+        const auto insert = std::ranges::find(*chain, SlotId{slot}, &Insert::id);
+        return insert == chain->end() ? nullptr : &*insert;
+    }
+    const Insert* theirs_insert(const std::string& key) const {
+        const auto owner = key.substr(0, key.find('/'));
+        return insert_in(theirs_project_, owner == "master" ? 0 : id_of(owner), id_of_slot(key));
+    }
     // The device state an entity of theirs holds: a track's instrument or an insert's state.
     const DeviceState* theirs_state(const std::string& key) const {
-        const auto owner = key.substr(0, key.find('/'));
-        const std::vector<Insert>* chain = &theirs_project_.master_inserts;
-        if (owner.starts_with("track:")) {
-            const auto track = std::ranges::find(theirs_project_.tracks, id_of(owner), [](const Track& t) { return t.id.value; });
-            if (track == theirs_project_.tracks.end()) return nullptr;
-            if (key == owner) return &track->instrument;
-            chain = &track->inserts;
-        } else if (owner.starts_with("group:")) {
-            const auto group = std::ranges::find(theirs_project_.groups, id_of(owner), [](const Group& g) { return g.id.value; });
-            if (group == theirs_project_.groups.end()) return nullptr;
-            chain = &group->inserts;
+        if (key.find('/') != std::string::npos) {
+            const auto* insert = theirs_insert(key);
+            return insert ? &insert->state : nullptr;
         }
-        const auto insert = std::ranges::find(*chain, id_of_slot(key), [](const Insert& i) { return i.id.value; });
-        return insert == chain->end() ? nullptr : &insert->state;
+        const auto track = std::ranges::find(theirs_project_.tracks, TrackId{id_of(key)}, &Track::id);
+        return track == theirs_project_.tracks.end() ? nullptr : &track->instrument;
     }
 
     const AudioRegion* find_region(const Project& project, std::uint64_t id) const {
@@ -998,6 +1010,21 @@ private:
         }
     }
 
+    // Writes the label of theirs once the settings are merged. It stays current only when the device now has the settings
+    // that theirs described.
+    void set_label(const std::string& key, const Fields& fields, const std::string& prefix, const DeviceTags& now, const SettingsMark& settings,
+                   const DeviceTags& theirs, const SettingsMark& described, std::string operation, std::vector<std::pair<CombineField, std::string>> target) {
+        const bool written = fields.contains(prefix + "label") || fields.contains(prefix + "type"), confirmed = fields.contains(prefix + "labelOutdated");
+        const bool current = theirs.label.mark == described && described == settings;
+        if ((written && now.label.text != theirs.label.text) || ((written || confirmed) && current && now.label.mark != settings)) {
+            target.push_back(text("label", json_quote(theirs.label.text)));
+            target.push_back(flag("outdated", current || theirs.label.text.empty() ? "false" : "true"));
+            step(key, std::move(operation), std::move(target));
+        }
+        if (fields.contains(prefix + "preset") && now.preset.text != theirs.preset.text)
+            issue(key, prefix + "preset", "The name of the last preset changes only when a preset is applied");
+    }
+
     void change(const std::string& kind, const std::string& key, const Fields& fields, bool fresh = false) {
         if (kind == "send") return change_send(key, fields);
         const auto id = mapped(key);
@@ -1008,6 +1035,7 @@ private:
         };
         std::set<std::string> left;
         for (const auto& [name, v] : fields) left.insert(name);
+        std::erase_if(left, is_tag);
         const auto use = [&](std::initializer_list<const char*> names) {
             bool any = false;
             for (const auto* name : names) any = left.erase(name) > 0 || any;
@@ -1015,6 +1043,8 @@ private:
         };
         if (kind == "project") {
             if (use({"masterGain"})) step(key, "master.set-gain", {number("gain", value("masterGain"))});
+            if (use({"masterEffectsBypass"}))
+                step(key, "inserts.bypass-all", {number("channel", std::uint64_t{0}), flag("bypass", value("masterEffectsBypass"))});
             if (use({"name"})) issue(key, "name", "Project name cannot be changed by a transaction");
         } else if (kind == "asset") {
             if (use({"name"})) step(key, "assets.rename", {number("asset", *id), text("name", value("name"))});
@@ -1045,17 +1075,24 @@ private:
             if (use({"length"})) step(key, "markers.resize", {number("marker", *id), number("length", value("length"))});
         } else if (kind == "group") {
             if (use({"gain"})) step(key, "groups.set-gain", {number("group", *id), number("gain", value("gain"))});
+            if (use({"effectsBypass"}))
+                step(key, "inserts.bypass-all", {number("channel", *id), flag("bypass", value("effectsBypass"))});
             if (use({"name"})) issue(key, "name", "Group rename has no public operation");
         } else if (kind == "track") {
             if (use({"name"})) step(key, "tracks.rename", {number("track", *id), text("name", value("name"))});
             if (use({"gain"})) step(key, "tracks.set-gain", {number("track", *id), number("gain", value("gain"))});
             if (use({"pan"})) step(key, "tracks.set-pan", {number("track", *id), number("pan", value("pan"))});
             if (use({"mute"})) step(key, "tracks.set-mute", {number("track", *id), flag("mute", value("mute"))});
+            if (use({"midiInput", "midiName", "midiChannel"}))
+                step(key, "tracks.set-midi-input", {number("track", *id), text("midiInput", value("midiInput")),
+                    text("midiName", value("midiName")), number("midiChannel", value("midiChannel"))});
             if (use({"role"})) step(key, "tracks.set-role", {number("track", *id), text("role", value("role"))});
             if (use({"inverted"})) step(key, "tracks.set-polarity", {number("track", *id), flag("inverted", value("inverted"))});
             if (use({"input", "inputChannels", "armed", "monitor"}))
                 step(key, "tracks.set-input", {number("track", *id), number("input", value("input")), number("channels", value("inputChannels")),
                                                flag("armed", value("armed")), flag("monitor", value("monitor"))});
+            if (use({"effectsBypass"}))
+                step(key, "inserts.bypass-all", {number("channel", *id), flag("bypass", value("effectsBypass"))});
             bool use_output = false;
             if (use({"parent"})) {
                 const auto parent = mapped("track", value("parent"));
@@ -1124,6 +1161,12 @@ private:
                 }
             }
             if (use({"instrument.opaque"})) issue(key, "instrument.opaque", "Opaque plug-in state cannot be written by a transaction");
+            const auto now = scratch_.snapshot().project;
+            const auto live = std::ranges::find(now->tracks, TrackId{*id}, &Track::id);
+            const auto described = std::ranges::find(theirs_project_.tracks, TrackId{id_of(key)}, &Track::id);
+            if (live != now->tracks.end() && described != theirs_project_.tracks.end())
+                set_label(key, fields, "instrument.", live->instrument_tags, settings_mark(live->instrument), described->instrument_tags,
+                          settings_mark(described->instrument), "devices.set-label", {number("track", *id)});
         } else if (kind == "insert") {
             const auto channel = channel_of(key);
             if (!channel) return issue(key, "", "The insert's channel is not in ours");
@@ -1157,6 +1200,12 @@ private:
                 else issue(key, name, "The bound audio asset is not in ours");
             }
             if (use({"state.opaque"})) issue(key, "state.opaque", "Opaque plug-in state cannot be written by a transaction");
+            const auto now = scratch_.snapshot().project;
+            const auto* live = insert_in(*now, *channel, *id);
+            const auto* described = theirs_insert(key);
+            if (live && described)
+                set_label(key, fields, "", live->tags, settings_mark(live->state, live->value), described->tags,
+                          settings_mark(described->state, described->value), "inserts.set-label", {number("channel", *channel), number("slot", *id)});
         } else if (kind == "source") {
             if (use({"name"})) step(key, "sources.rename", {number("source", *id), text("name", value("name"))});
             if (use({"length"})) {
@@ -1290,10 +1339,13 @@ void write_optional(std::ostream& out, const std::optional<std::string>& value) 
 // the same music, so they must not differ in the three-way comparison.
 Project effective(Project project, const DeviceCatalog& devices) {
     upgrade_effects(project, devices);
-    const auto normalize = [&](DeviceState& state, bool effect) {
+    const auto normalize = [&](DeviceState& state, DeviceTags& tags, bool effect) {
         try {
-            if (effect ? devices.processor_effect(state.type) != nullptr : devices.resolve(state) != nullptr)
-                state = effect ? devices.effective_effect(state) : devices.effective(state);
+            if (effect ? devices.processor_effect(state.type) != nullptr : devices.resolve(state) != nullptr) {
+                auto next = effect ? devices.effective_effect(state) : devices.effective(state);
+                if (!tags.empty()) carry_tags(tags, settings_mark(state), settings_mark(next));
+                state = std::move(next);
+            }
         } catch (const Error&) {
             // An invalid or unavailable state stays as stored; the comparison then reports it as it is.
         }
@@ -1302,11 +1354,11 @@ Project effective(Project project, const DeviceCatalog& devices) {
         for (auto& insert : inserts) {
             if (insert.state == DeviceState{} && devices.processor_effect(insert.type))
                 insert.state = devices.effect_defaults(insert.type);
-            else normalize(insert.state, true);
+            else normalize(insert.state, insert.tags, true);
         }
     };
     for (auto& track : project.tracks) {
-        normalize(track.instrument, false);
+        normalize(track.instrument, track.instrument_tags, false);
         chain(track.inserts);
     }
     for (auto& group : project.groups) chain(group.inserts);

@@ -30,6 +30,7 @@ Project monitoring_project(const Project& project, Tick at) {
         track.mix.solo = false;
         track.mix.mute = audibility[i].muted; // Players keep hearing themselves when another track is soloed.
         track.inserts = source.inserts;
+        track.effects_bypass = source.effects_bypass;
         for (auto& insert : track.inserts) {
             insert.key = {};
             insert.notes = {};
@@ -53,7 +54,7 @@ MixPlan prepare_monitoring_mix(const Project& monitoring, const PlaybackPlan& pl
                 continue;
             }
             insert.bypass = true;
-            if (skipped) skipped->push_back({track.id, insert.id, (*lane)->latency});
+            if (skipped && !track.effects_bypass) skipped->push_back({track.id, insert.id, (*lane)->latency});
         }
     }
     auto mix = prepare_mix(direct, plan, true);
@@ -61,6 +62,7 @@ MixPlan prepare_monitoring_mix(const Project& monitoring, const PlaybackPlan& pl
     for (auto& route : mix.routes) {
         route.output_delay = 0;
         route.output_line = no_delay_line;
+        route.effects.line = no_delay_line; // The dry side of a bypassed chain need not wait either.
     }
     mix.compensated_channels.clear();
     mix.compensation.reset();

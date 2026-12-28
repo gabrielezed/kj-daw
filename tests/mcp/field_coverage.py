@@ -13,6 +13,7 @@ EXEMPT = {
     "project.next-ids": "identity allocators; clients receive created IDs in receipts",
     "assets.next-id": "identity allocator; clients receive created asset IDs in receipts",
     "device-blob": "opaque provider checkpoint; its size is public as opaqueBytes, its content is provider-owned",
+    "tag.marks": "fingerprints of the settings that a label describes; `current` and `changed` give what they mean",
 }
 
 PAGED = ("assets", "tempos", "meters", "sources", "resources", "routing", "patterns", "pattern_placements", "automation",
@@ -73,7 +74,8 @@ def compare(text, reads):
             return False
         return True
 
-    source = channel = device = lane = pattern = None
+    source = channel = device = lane = pattern = tagged = None
+    bypassed = set()
     for line in text.splitlines():
         if not line or line.startswith("KJ-PROJECT"):
             continue
@@ -115,6 +117,10 @@ def compare(text, reads):
             for key, value in zip(("from", "to", "delayUs", "inverted", "strength", "clarity", "start", "frames", "version"), fields[7:]):
                 stored = value == "1" if key == "inverted" else value if key in ("from", "to", "start", "frames") else int(value)
                 check(f"{where} measured {key}", stored, measured.get(key))
+        elif record == "midi-input" and arity(fields, 3, record):
+            row = resources.get(channel[1], {})
+            for key, value in zip(("midiInput", "midiName", "midiChannel"), (fields[0], fields[1], int(fields[2]))):
+                check(f"{where} {key}", value, row.get(key))
         elif record == "role" and arity(fields, 1, record):
             check(where, fields[0], resources.get(channel[1], {}).get("role"))
         elif record == "input" and arity(fields, 4, record):
@@ -198,13 +204,19 @@ def compare(text, reads):
             if len(fields) > 5 and fields[5] != "0":
                 check(where + " key", {"source": fields[5], "pre": fields[6] == "1"}, row.get("key"))
             check(where + " kind", "processor" if fields[4] == "1" else "kernel", row.get("kind"))
-            device = row.get("device")
+            device, tagged = row.get("device"), row
         elif record == "insert-device" and arity(fields, 4, record):
             check(where + " device type", fields[0], (device or {}).get("deviceType"))
             check(where + " schema", int(fields[1]), (device or {}).get("schema"))
             check(where + " opaque bytes", int(fields[3]), (device or {}).get("opaqueBytes"))
         elif record == "insert-audio" and arity(fields, 2, record):
             check(where + " asset", fields[1], (device or {}).get("audioBindings", {}).get(fields[0]))
+        elif record in ("insert-label", "insert-preset", "instrument-label", "instrument-preset") and arity(fields, 3, record):
+            owner, kind = record.split("-")
+            tag = (tagged if owner == "insert" else resources.get(channel[1], {}).get("instrument", {})).get(kind, {})
+            check(where + " text", fields[0], tag.get("text" if kind == "label" else "name"))
+            # EXEMPT["tag.marks"]: zero marks are never current.
+            check(where + " current", True, tag.get("current") in ((False,) if fields[1:] == ["0", "0"] else (True, False)))
         elif record == "clip" and arity(fields, 5, record):
             row = by_id(reads["ordinary_clips"].get(channel[1] if channel else "", [])).get(fields[0], {})
             check(where + " name", fields[1], row.get("name"))
@@ -226,6 +238,8 @@ def compare(text, reads):
             check(where + " gain", int(fields[2]), row.get("gain"))
         elif record == "master" and arity(fields, 0, record):
             channel = ("master", "0")
+        elif record == "effects-bypass" and arity(fields, 0, record):
+            bypassed.add(channel)
         elif record == "pattern" and arity(fields, 3, record):
             pattern = fields[0]
             row = patterns.get(pattern, {})
@@ -242,11 +256,13 @@ def compare(text, reads):
             check(where + " start", int(fields[2]), row.get("start"))
         elif record == "end":
             break
-        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "input", "source", "note", "control", "track",
-                            "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device", "insert-audio",
+        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "input", "midi-input", "source", "note", "control", "track",
+                            "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device", "insert-audio", "effects-bypass",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
                             "pattern-placement"):
             problems.append(f"persistent record {record!r} has no public-read mapping")
+    for key, row in channels.items():
+        check(f"{' '.join(key)} effects bypass", key in bypassed, row.get("effectsBypass"))
     # Every stored entity is read, and the reads hold no entity the file lacks.
     for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("marker", markers), ("relation", relations), ("source", sources),
                          ("track", resources), ("pattern", patterns), ("pattern-placement", placements)):

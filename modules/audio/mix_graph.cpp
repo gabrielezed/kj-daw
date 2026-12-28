@@ -40,10 +40,9 @@ struct ActiveInsert {
 // Matches prepare_mix() stage filtering in modules/audio/playback.cpp so each active insert
 // maps 1-to-1 to the corresponding EffectStage index in route/group/master chains.
 std::vector<ActiveInsert> active_inserts(std::uint64_t owner, const std::vector<Insert>& slots,
-                                         const PlaybackPlan& plan) {
+                                         bool bypass, const PlaybackPlan& plan) {
     std::vector<ActiveInsert> result;
-    for (const auto& slot : slots) {
-        if (slot.bypass) continue;
+    for (const auto& slot : sounding(slots, bypass && !plan.runs_bypassed)) {
         if (!slot.state.type.empty()) {
             const auto lane = std::ranges::find_if(plan.effect_lanes, [&](const auto& item) {
                 return item->owner == owner && item->slot == slot.id;
@@ -173,7 +172,7 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
         auto tail = track_idx;
 
         if (found != project.tracks.end()) {
-            const auto inserts = active_inserts(track_id.value, found->inserts, plan);
+            const auto inserts = active_inserts(track_id.value, found->inserts, found->effects_bypass, plan);
             for (std::size_t s = 0; s < inserts.size() && s < mix.routes[channel].chain.size(); ++s) {
                 const auto stage_idx = graph.nodes.size();
                 graph.nodes.push_back({owner_key + "/insert:" + std::to_string(inserts[s].id.value), "insert",
@@ -201,7 +200,7 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
         auto tail = head;
 
         if (found != project.groups.end()) {
-            const auto inserts = active_inserts(group_id.value, found->inserts, plan);
+            const auto inserts = active_inserts(group_id.value, found->inserts, found->effects_bypass, plan);
             for (std::size_t s = 0; s < inserts.size() && s < mix.groups[g].chain.size(); ++s) {
                 const auto stage_idx = graph.nodes.size();
                 graph.nodes.push_back({owner_key + "/insert:" + std::to_string(inserts[s].id.value), "insert",
@@ -217,7 +216,7 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
     const auto master_idx = graph.nodes.size();
     graph.nodes.push_back({"master", "master", "Master", 0, 0, 0, 0, no_graph_index, no_graph_index, no_graph_index});
     auto master_tail = master_idx;
-    const auto master_inserts = active_inserts(0, project.master_inserts, plan);
+    const auto master_inserts = active_inserts(0, project.master_inserts, project.master_effects_bypass, plan);
     for (std::size_t s = 0; s < master_inserts.size() && s < mix.master_chain.size(); ++s) {
         const auto stage_idx = graph.nodes.size();
         graph.nodes.push_back({"master/insert:" + std::to_string(master_inserts[s].id.value), "insert",

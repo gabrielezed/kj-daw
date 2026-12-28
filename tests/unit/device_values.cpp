@@ -124,7 +124,8 @@ TEST_CASE("Values of a hosted effect come from its inspector and name their sour
     write_device_values(page, device, displays, 0, 2, "BAND 1");
     // MSVC does not accept these raw strings inside a macro.
     const std::string expected =
-        R"({"deviceType":"test.hosted","items":[{"id":"p1","label":"Band 1 Frequency","value":0.25,"text":"120 \"Hz\"","unit":"Hz","defaultText":"1.00 kHz","source":"explicit"},)"
+        R"({"deviceType":"test.hosted","hiddenSettings":true,"hiddenSettingsNote":"This plug-in also keeps settings that KJ cannot read, such as a file it loaded. )"
+        R"(Read its label, or ask the musician. Do not guess.","items":[{"id":"p1","label":"Band 1 Frequency","value":0.25,"text":"120 \"Hz\"","unit":"Hz","defaultText":"1.00 kHz","source":"explicit"},)"
         R"({"id":"p2","label":"Band 1 Gain","value":0.75,"text":"+6.0","unit":"dB","defaultText":"0.0","source":"preset"}],"total":2,"offset":0,"nextOffset":null})";
     CHECK(page.str() == expected);
     std::ostringstream next;

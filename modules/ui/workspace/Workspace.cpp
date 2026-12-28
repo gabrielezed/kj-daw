@@ -2,6 +2,7 @@
 #include "AudioImport.hpp"
 #include "AudioSettings.hpp"
 #include "FolderSettings.hpp"
+#include "MidiSettings.hpp"
 #include "../core/FloatingWindow.hpp"
 #include "../core/Paths.hpp"
 #include "../core/Preferences.hpp"
@@ -49,6 +50,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
       arrangement(state, theme), roll(state, theme),
       inspector(state, theme), menu(this),
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
+    if (!silent_audio) transport.midi.start(preferences);
     if (preferences) {
         if (!silent_audio) transport.device_state = preferences->getXmlValue("audioDevice");
         show_mixer = stored_flag(*preferences, "mixing", false);
@@ -62,7 +64,6 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         lower_height = stored_int(*preferences, "editorHeight", lower_height, 202, 8192);
         dock_mixer = stored_flag(*preferences, "mixerDocked", false);
         dock_height = stored_int(*preferences, "mixerDockHeight", dock_height, 220, 8192);
-        roll.typing_keyboard = stored_flag(*preferences, "typingKeyboard", true);
         transport.follow_automation(stored_flag(*preferences, "previewAutomation", false));
         transport.metronome = stored_flag(*preferences, "metronome", false);
         autosave_minutes = stored_int(*preferences, "autosaveMinutes", default_autosave_minutes, 0, 60);
@@ -198,12 +199,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     roll_zoom_out.onClick = [this] { roll.zoom_at_cursor(1 / 1.3); };
     keys_button.onClick = [this] { dispatch(typing_keys); };
     record_button.onClick = [this] { dispatch(record_keys); };
-    keys_button.setTitle("Typing keyboard to piano");
-    keys_button.setTooltip("Play notes with the computer keyboard: Z to / and Q to P, Page Up and Page Down change octave");
     record_button.setTitle("Record keys");
     record_button.setTooltip("Record played keys (Ctrl+E): step input while stopped, live input while playing");
-    // The piano roll keeps keyboard focus so typed notes never reach workspace shortcuts.
-    keys_button.setWantsKeyboardFocus(false);
     record_button.setWantsKeyboardFocus(false);
 
     arrange_zoom_out.setTitle("Zoom arrangement out"); arrange_zoom_in.setTitle("Zoom arrangement in");
@@ -283,6 +280,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.show_relations = [this] { show_relations(); };
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
+    instrument_editor.midi_inputs = [this] {
+        std::vector<MidiRoute> result;
+        for (const auto& port : transport.midi.rows)
+            if (port.connected) result.push_back({port.id, port.name});
+        return result;
+    };
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
     instrument_editor.play = [this](TrackId track, unsigned velocity) { audition_note(60, velocity, track); };
     instrument_editor.hear = [this](TrackId track, std::string_view parameter, const ParameterValue* value) {
@@ -314,12 +317,14 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
             std::visit([&]<class T>(const T& change) {
                 if constexpr (std::is_same_v<T, RemoveTrack> || std::is_same_v<T, AssignInstrument> ||
                               std::is_same_v<T, SetDeviceParameter> || std::is_same_v<T, CheckpointDeviceState> ||
-                              std::is_same_v<T, InvokeDeviceOperation> || std::is_same_v<T, ApplyDevicePreset> || std::is_same_v<T, ResetDeviceParameters> || std::is_same_v<T, BindDeviceAudio>)
+                              std::is_same_v<T, InvokeDeviceOperation> || std::is_same_v<T, ApplyDevicePreset> || std::is_same_v<T, ResetDeviceParameters> || std::is_same_v<T, BindDeviceAudio> ||
+                              std::is_same_v<T, SetDeviceLabel>)
                     instrument |= change.track == edited_track;
                 if constexpr (std::is_same_v<T, RemoveTrack>) effect |= change.track.value == fx_owner;
                 if constexpr (std::is_same_v<T, RemoveGroup>) effect |= change.group.value == fx_owner;
                 if constexpr (std::is_same_v<T, RemoveInsert> || std::is_same_v<T, SetInsertParameter> ||
-                              std::is_same_v<T, InvokeInsertOperation> || std::is_same_v<T, ApplyInsertPreset> || std::is_same_v<T, CheckpointInsertState> || std::is_same_v<T, BindInsertAudio>)
+                              std::is_same_v<T, InvokeInsertOperation> || std::is_same_v<T, ApplyInsertPreset> || std::is_same_v<T, CheckpointInsertState> || std::is_same_v<T, BindInsertAudio> ||
+                              std::is_same_v<T, SetInsertLabel>)
                     effect |= change.channel == fx_owner && change.slot == fx_slot;
             }, command);
         }
@@ -354,6 +359,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                 report("The device has changed or is busy. Check its current status.");
         } catch (const std::exception& e) { report(error_text(e)); }
     };
+    fx_chain.load = [this](std::uint64_t owner, SlotId slot) { return transport.load(owner, slot); };
     instrument_editor.restart = fx_chain.restart;
     fx_chain.apply = [this](Command command, Revision base) {
         try { state.commit(std::span(&command, 1), base); }
@@ -387,12 +393,27 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     inspector.dismiss = [this] { if (properties_popup) properties_popup->dismiss(); };
     roll.playing = [this] { return transport.running(); };
     roll.modes_changed = [this] {
-        keys_button.setToggleState(roll.typing_keyboard, juce::dontSendNotification);
+        const bool switched = keys_button.getToggleState() != roll.typing_keyboard;
         record_button.setToggleState(roll.recording, juce::dontSendNotification);
-        if (preferences) preferences->setValue("typingKeyboard", roll.typing_keyboard);
+        show_keys();
+        if (roll.typing_keyboard) transport.arm_typing();
         if (roll.recording) report("Recording keys from " + pitch_name(roll.keyboard_base), false);
+        else if (switched) report(roll.typing_keyboard ? "Instrument mode on: the computer keyboard plays the selected track"
+                                                       : "Instrument mode off", false);
     };
-    keys_button.setToggleState(roll.typing_keyboard, juce::dontSendNotification);
+    show_keys();
+    key_watch.pressed = [this](const juce::KeyPress& key) { return !state.opening && roll.typing_key(key); };
+    key_watch.left = [this] { roll.release_all_keys(true); };
+    roll.live_key = [this](unsigned pitch, unsigned velocity) {
+        if (velocity && !played_track()) {
+            const auto& tracks = state.view.project->tracks;
+            const auto found = std::ranges::find(tracks, state.selection.track, &Track::id);
+            report(found == tracks.end() ? juce::String("Select a track to play it with the computer keyboard")
+                                         : juce::String(found->name) + " has no instrument to play", false);
+            return;
+        }
+        transport.play_key(pitch, velocity, state.view.project, state.selection.track);
+    };
     roll.audition = [this](unsigned pitch, unsigned velocity) {
         const auto target = state.selection.editing(*state.view.project);
         audition_note(pitch, velocity, target.track ? target.track->id : TrackId{});
@@ -518,7 +539,6 @@ Workspace::~Workspace() {
         preferences->setValue("rackHeight", rack_window.getHeight() ? rack_window.getHeight() : rack_height);
         preferences->setValue("browser", show_assets ? 2 : show_instruments ? 3 : 0);
         preferences->setValue("piano", show_piano);
-        preferences->setValue("typingKeyboard", roll.typing_keyboard);
         preferences->setValue("editorHeight", lower_height);
         preferences->setValue("mixerDocked", dock_mixer);
         preferences->setValue("mixerDockHeight", dock_height);
@@ -578,19 +598,20 @@ void Workspace::resized() {
     auto place = [](juce::Component& c, juce::Rectangle<int>& row, int width) {
         c.setBounds(row.removeFromLeft(width).reduced(2, 1));
     };
-    place(start_button, transport_row, 44);
-    place(end_button, transport_row, 44);
-    place(play_button, transport_row, 44);
-    place(stop_button, transport_row, 44);
-    place(take_button, transport_row, 44);
-    place(click_button, transport_row, 44);
-    transport_row.removeFromLeft(10);
+    // The lamp of the instrument mode keeps its place in the narrowest window, beside six transport buttons.
+    // The elapsed time gives way first.
+    const bool tight = getWidth() < 1000;
+    for (auto* button : {&start_button, &end_button, &play_button, &stop_button, &take_button, &click_button}) place(*button, transport_row, tight ? 40 : 44);
+    transport_row.removeFromLeft(tight ? 4 : 10);
     const int space = getWidth() >= 1050 ? 20 : 0;
     transport_row.removeFromLeft(space);
     place(position, transport_row, 94 + space);
-    place(elapsed, transport_row, 92 + space);
-    place(playback_target, transport_row, 84);
-    transport_row.removeFromLeft(std::max(0, transport_row.getWidth() - 360));
+    elapsed.setVisible(!tight);
+    if (tight) elapsed.setBounds(position.getBounds());
+    else place(elapsed, transport_row, 92 + space);
+    place(playback_target, transport_row, tight ? 72 : 84);
+    const auto keys_room = transport_row.removeFromLeft(std::max(0, transport_row.getWidth() - (tight ? 342 : 360))).reduced(3, 6);
+    keys_button.setBounds(keys_room.withSizeKeepingCentre(std::min(keys_room.getWidth(), KeysLamp::full_width), keys_room.getHeight()));
     transport_row = transport_row.reduced(0, 5);
     place(effective_tempo, transport_row, 90);
     place(meter, transport_row, 55 + space);
@@ -632,7 +653,7 @@ void Workspace::resized() {
         track_name.setVisible(false);
         for (juce::Component* part : std::initializer_list<juce::Component*>{
                 &divider, &patterns, &assets, &instruments.list, &rack_window, &roll, &roll_scroll,
-                &splitter, &piano_button, &context, &roll_zoom_in, &roll_zoom_out, &keys_button, &record_button})
+                &splitter, &piano_button, &context, &roll_zoom_in, &roll_zoom_out, &record_button})
             part->setVisible(false);
         dock_splitter.setVisible(false);
         piano_open = false;
@@ -707,7 +728,6 @@ void Workspace::resized() {
         roll_zoom_out.setBounds(lower_bar.removeFromRight(31).reduced(2, 1));
         lower_bar.removeFromRight(6);
         record_button.setBounds(lower_bar.removeFromRight(46).reduced(2, 1));
-        keys_button.setBounds(lower_bar.removeFromRight(50).reduced(2, 1));
         context.setBounds(lower_bar.reduced(4, 1));
         roll_scroll.setBounds(lower.removeFromBottom(12).withTrimmedLeft(keyboard_width));
         roll.setBounds(lower);
@@ -719,7 +739,6 @@ void Workspace::resized() {
     context.setVisible(piano);
     roll_zoom_in.setVisible(piano);
     roll_zoom_out.setVisible(piano);
-    keys_button.setVisible(piano);
     record_button.setVisible(piano);
     arrange_scroll.setBounds(bounds.removeFromBottom(12).withTrimmedLeft(header_width));
     arrangement.setBounds(bounds);
@@ -808,6 +827,11 @@ void Workspace::refresh() {
     arrange_scroll.sync(arrangement.getWidth() - header_width, layout_end);
     if (show_piano) roll_scroll.sync(roll.getWidth() - keyboard_width, clip_end);
     roll.changed_clip();
+    if (keys_track != state.selection.track) {
+        keys_track = state.selection.track;
+        roll.release_all_keys(false);
+    }
+    show_keys();
     roll.repaint();
     if (properties_popup && properties_popup->isVisible()) {
         if (instrument_editor.isShowing()) instrument_editor.refresh();
@@ -947,6 +971,10 @@ void Workspace::timerCallback() {
     show_editor_wait();
     show_script();
 #endif
+    roll.release_lifted_keys(); // Also when a menu took the key up.
+    transport.service_midi(state.view.project, state.selection.track);
+    if (transport.midi.inputs.missing.exchange(false)) report("Choose a playable instrument for this track.", false);
+    if (transport.midi.inputs.overload.exchange(false)) report("MIDI overload. Live notes released.", false);
     tick_recording();
     transport.update(state.view.project);
     transport.collect();
@@ -995,7 +1023,10 @@ void Workspace::timerCallback() {
     play_button.setToggleState(transport.running(), juce::dontSendNotification);
     auto device_text = transport.error().isNotEmpty() ? transport.error() : transport.device_text();
     const auto records = transport.hosting(*state.view.project);
-    if (instrument_editor.isShowing()) instrument_editor.refresh_host(records);
+    if (instrument_editor.isShowing()) {
+        instrument_editor.refresh_midi();
+        instrument_editor.refresh_host(records);
+    }
     const auto fault = std::ranges::find_if(records, [](const auto& entry) { return *entry.reason != 0; });
     if (fault != records.end()) {
         const auto* provider = fault->slot.value ? state.devices.processor_effect(fault->type) : state.devices.find(fault->type);
@@ -1096,7 +1127,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
         m.addItem(quantize_notes, roll.typing_keyboard ? "Quantize Note Starts    Ctrl+Q" : "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
-        m.addItem(typing_keys, "Typing Keyboard to Piano", show_piano, roll.typing_keyboard);
+        m.addItem(typing_keys, "Instrument Mode    Ctrl+K", true, roll.typing_keyboard);
         m.addItem(preview_automation, "Previews Follow Automation", true, transport.auditions_follow_automation());
         m.addItem(record_keys, "Record Keys    Ctrl+E", show_piano && roll.isVisible(), roll.recording);
         m.addItem(delete_selection, "Delete    Del");
@@ -1178,6 +1209,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
 bool Workspace::keyPressed(const juce::KeyPress& key) {
     if (state.opening) return true;
     if (dynamic_cast<juce::TextEditor*>(getCurrentlyFocusedComponent())) return false;
+    if (roll.typing_key(key)) return true;
     const auto code = key.getKeyCode();
     const bool shift = key.getModifiers().isShiftDown();
     const bool ctrl = key.getModifiers().isCommandDown() || key.getModifiers().isCtrlDown();
@@ -1244,6 +1276,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
             case 'r': dispatch(channel_rack); return true;
             case 'm': dispatch(show_mixer ? mixer_view : mixer_dock); return true;
             case 'g': dispatch(shift ? ungroup_items : group_items); return true;
+            case 'k': dispatch(typing_keys); return true;
             case 'e': if (!roll.isVisible()) return false; dispatch(record_keys); return true;
             case 'q':
                 if (!state.selection.piano || state.selection.notes.empty()) return false;
@@ -1282,6 +1315,22 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     if (code == '+' || code == '=') { dispatch(zoom_in); return true; }
     if (code == '-') { dispatch(zoom_out); return true; }
     return nudge(key);
+}
+
+bool Workspace::keyStateChanged(bool) {
+    roll.release_lifted_keys();
+    return false;
+}
+
+const Track* Workspace::played_track() const {
+    const auto& tracks = state.view.project->tracks;
+    const auto found = std::ranges::find(tracks, state.selection.track, &Track::id);
+    return found != tracks.end() && !audio_only(found->instrument) && state.devices.resolve(found->instrument) ? &*found : nullptr;
+}
+
+void Workspace::show_keys() {
+    const auto* track = played_track();
+    keys_button.show(roll.typing_keyboard, track ? juce::String(track->name) : juce::String(), pitch_name(roll.keyboard_base));
 }
 
 juce::String Workspace::build_details() {
@@ -1528,9 +1577,10 @@ void Workspace::dispatch(int action) {
             } else {
                 arrangement.zoom_at_cursor(action == zoom_in ? 1.3 : 1 / 1.3);
             }
-        } else if (action == typing_keys || action == record_keys) {
-            if (action == typing_keys) roll.set_typing_keyboard(!roll.typing_keyboard);
-            else roll.set_recording(!roll.recording);
+        } else if (action == typing_keys) {
+            roll.set_typing_keyboard(!roll.typing_keyboard);
+        } else if (action == record_keys) {
+            roll.set_recording(!roll.recording);
             if (roll.isVisible()) {
                 state.selection.piano = true;
                 roll.grabKeyboardFocus();
@@ -3552,6 +3602,7 @@ void Workspace::show_settings(const juce::String& section) {
         page->folders.extra = sample_host.open_own;
         pages.push_back(std::move(page));
     }
+    pages.push_back(std::make_unique<MidiSettings>(theme, transport.midi));
     pages.push_back(std::make_unique<AppearanceSettings>(theme, AppearanceSettings::Link{
         [this] { return dark; }, [this] { return layout_choice.getSelectedId(); },
         [this](bool value) { set_dark(value); },
@@ -3573,7 +3624,7 @@ void Workspace::show_settings(const juce::String& section) {
             if (state.opening) return;
             snap_restore = 1;
             snap.setSelectedId(1, juce::sendNotificationSync);
-            roll.set_typing_keyboard(true);
+            roll.set_typing_keyboard(false);
             set_preview_automation(false);
         }}));
     pages.push_back(std::make_unique<SavingSettings>(theme, SavingSettings::Link{

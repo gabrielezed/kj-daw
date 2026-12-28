@@ -99,17 +99,17 @@ Project isolate(const Project& source, const ChannelRenderRequest& request) {
             for (const auto& member : project.tracks)
                 if (plays_into(member, id)) open.push_back(member.id.value);
         if (dry(id) || (!track && !group)) continue;
-        for (const auto& insert : track ? track->inserts : group->inserts)
-            if (insert.key.channel && !insert.bypass) open.push_back(insert.key.channel);
+        for (const auto& insert : track ? sounding(track->inserts, track->effects_bypass) : sounding(group->inserts, group->effects_bypass))
+            if (insert.key.channel) open.push_back(insert.key.channel);
     }
     // Tracks that only lend their notes to an effect keep them and stay silent.
     std::set<std::uint64_t> played;
-    const auto plays = [&](std::uint64_t id, const std::vector<Insert>& inserts) {
+    const auto plays = [&](std::uint64_t id, const std::vector<Insert>& inserts, bool bypass) {
         if (dry(id) || !needed.contains(id)) return;
-        for (const auto& insert : inserts) if (insert.notes.value && !insert.bypass) played.insert(insert.notes.value);
+        for (const auto& insert : sounding(inserts, bypass)) if (insert.notes.value) played.insert(insert.notes.value);
     };
-    for (const auto& track : project.tracks) plays(track.id.value, track.inserts);
-    for (const auto& group : project.groups) plays(group.id.value, group.inserts);
+    for (const auto& track : project.tracks) plays(track.id.value, track.inserts, track.effects_bypass);
+    for (const auto& group : project.groups) plays(group.id.value, group.inserts, group.effects_bypass);
     for (auto& track : project.tracks) {
         const auto id = track.id.value;
         if (id == request.channel) {

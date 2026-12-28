@@ -57,9 +57,13 @@ struct NoteModulation {
     std::shared_ptr<const Modulation> signal{};
     std::uint64_t begin{};
 
+    // A monitor integrates pitch up to begin, then holds the ratio until the next event.
+    const Modulation::Point* live{};
     explicit operator bool() const noexcept { return signal != nullptr; }
     // `travel` counts from the start of the note.
     Modulation::Point at(std::uint64_t offset) const noexcept {
+        if (live) return {live->travel + (static_cast<double>(offset) - static_cast<double>(begin)) * live->ratio,
+                          live->ratio, live->gain};
         if (!signal) return {static_cast<double>(offset), 1, 1};
         auto point = signal->at(begin + offset);
         point.travel -= signal->at(begin).travel;

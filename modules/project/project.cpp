@@ -52,6 +52,45 @@ void carry_solo(Project& to, const Project& from) {
             track.mix.solo = found->mix.solo;
 }
 
+namespace {
+class Fingerprint {
+public:
+    void add(std::uint8_t byte) { hash_ = (hash_ ^ byte) * 1099511628211ULL; }
+    void add(std::string_view text) {
+        for (const auto c : text) add(static_cast<std::uint8_t>(c));
+        add(std::uint8_t{0}); // Between two texts.
+    }
+    std::uint64_t value() const { return hash_ ? hash_ : 1; }
+private:
+    std::uint64_t hash_{14695981039346656037ULL};
+};
+} // namespace
+
+std::uint64_t hidden_mark(const DeviceBlob& blob) {
+    Fingerprint print;
+    for (const auto byte : blob.view()) print.add(byte);
+    return print.value();
+}
+
+SettingsMark settings_mark(const DeviceState& state, int value) {
+    Fingerprint print;
+    print.add(std::to_string(value));
+    for (const auto& parameter : state.parameters) {
+        print.add(parameter.id);
+        print.add(encode_parameter(parameter.value));
+    }
+    for (const auto& binding : state.audio_bindings) {
+        print.add(binding.id);
+        print.add(std::to_string(binding.asset.value));
+    }
+    return {print.value(), hidden_mark(state.opaque)};
+}
+
+void carry_tags(DeviceTags& tags, SettingsMark before, SettingsMark after) {
+    for (auto* tag : {&tags.label, &tags.preset})
+        if (!tag->text.empty() && tag->mark == before) tag->mark = after;
+}
+
 bool same_music(const Project& a, const Project& b) {
     const auto solo = [](const Track& track) { return track.mix.solo; };
     // Copies only when the switches differ, which is rare and never happens while editing notes.
@@ -466,6 +505,11 @@ void validate(const Project& project) {
         }
     }
     if (project.groups.size() > max_groups) throw Error(ErrorCode::limit, "Group limit exceeded");
+    const auto tagged = [](const DeviceTags& tags) {
+        for (const auto* tag : {&tags.label, &tags.preset})
+            require(tag->text.empty() ? tag->mark == SettingsMark{} : valid_name(tag->text),
+                    "A device label or preset name has 1 to 160 bytes and no control characters");
+    };
     std::size_t slots{};
     const auto chain = [&](const std::vector<Insert>& inserts) {
         slots += inserts.size();
@@ -481,6 +525,7 @@ void validate(const Project& project) {
             }
             require(insert.key == InsertKey{} || (insert.key.channel != 0 && !insert.state.type.empty()), "Invalid insert key");
             require(!insert.notes.value || !insert.state.type.empty(), "Invalid note source");
+            tagged(insert.tags);
         }
     };
     GroupId previous{};
@@ -536,6 +581,9 @@ void validate(const Project& project) {
                 require(take.gain >= silent_gain && take.gain <= max_take_gain, "Invalid audio take gain");
             }
         }
+        const auto& route = track.midi;
+        require(route.channel <= 16 && ((route.input.empty() && route.name.empty()) ||
+                (valid_name(route.input) && valid_name(route.name))), "Invalid MIDI input or channel (0 to 16)");
         require(valid_name(track.name), "Invalid track name");
         require((track.input.channels == 1 || track.input.channels == 2) &&
                 track.input.first <= max_recording_input + 1 - track.input.channels, "Invalid recording input");
@@ -554,6 +602,8 @@ void validate(const Project& project) {
             require(send.gain >= silent_gain && send.gain <= max_gain, "Invalid send gain");
         }
         chain(track.inserts);
+        tagged(track.instrument_tags);
+        require(track.instrument_tags.empty() || !audio_only(track.instrument), "A track without an instrument has no instrument label");
         validate_device_state(track.instrument);
         device_bytes += track.instrument.type.size() + track.instrument.opaque.size() +
             track.instrument.parameters.size() * device_parameter_weight;

@@ -238,12 +238,13 @@ public:
         const auto* inserts = shown_chain();
         effects.setEnabled(inserts && inserts->size() < max_chain && effects.getNumItems());
         int index = -1;
+        const bool off = inserts && effects_bypass(*state.view.project, owner);
         if (inserts) for (const auto& item : *inserts) {
             const auto* effect = state.devices.effect(item.type);
             const auto id = count + 1;
             if (item.id == slot) index = id - 1;
             rows[static_cast<std::size_t>(count++)].setButtonText(juce::String(id) + "  " + (effect ? juce::String(std::string(effect->name)) : juce::String(item.type)) +
-                          (item.bypass ? " [off]" : ""));
+                          (item.bypass ? " [off]" : off ? " [chain off]" : ""));
         }
         select(index);
     }
