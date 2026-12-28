@@ -56,9 +56,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         show_mixer = stored_flag(*preferences, "mixing", false);
         browser_width = stored_int(*preferences, "browserWidth", browser_width, 248, 420);
         rack_height = stored_int(*preferences, "rackHeight", rack_height, 210, 1200);
-        const auto browser = stored_int(*preferences, "browser", 0, 0, 3);
+        const auto browser = stored_int(*preferences, "browser", 0, 0, 4);
         show_assets = browser == 2;
         show_instruments = browser == 3;
+        show_library = browser == 4;
         dark = stored_flag(*preferences, "darkTheme", true);
         show_piano = stored_flag(*preferences, "piano", true);
         lower_height = stored_int(*preferences, "editorHeight", lower_height, 202, 8192);
@@ -73,7 +74,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     for (juce::Component* component : std::initializer_list<juce::Component*>{
          &menu, &arrangement, &roll, &splitter, &start_button, &end_button, &play_button, &stop_button, &take_button, &click_button, &add_button,
          &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out, &keys_button, &record_button,
-         &piano_button, &patterns_button, &assets_button, &conductor_button, &audio_button, &snap, &tool, &lane_height,
+         &piano_button, &patterns_button, &assets_button, &library_button, &conductor_button, &audio_button, &snap, &tool, &lane_height,
          &position, &elapsed, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
          &arrange_title, &context, &status, &device_label}) addAndMakeVisible(component);
     for (auto* button : {&production_button, &mixing, &instruments_button, &rack_button, &notes_button})
@@ -105,7 +106,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     rack_button.onClick = [this] { dispatch(channel_rack); };
     notes_button.onClick = [this] { dispatch(piano_view); };
     instruments_button.onClick = [this] {
-        show_patterns = show_assets = false;
+        show_patterns = show_assets = show_library = false;
         show_instruments = !show_instruments;
         instruments.list.updateContent();
         resized();
@@ -191,6 +192,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     piano_button.onClick = [this] { dispatch(piano_view); };
     patterns_button.onClick = [this] { dispatch(pattern_library); };
     assets_button.onClick = [this] { dispatch(assets_view); };
+    library_button.onClick = [this] { dispatch(library_view); };
     conductor_button.onClick = [this] { dispatch(conductor_view); };
     audio_button.onClick = [this] { dispatch(devices); };
     arrange_zoom_in.onClick = [this] { arrangement.zoom_at_cursor(1.3); };
@@ -537,7 +539,7 @@ Workspace::~Workspace() {
         preferences->setValue("mixing", show_mixer);
         preferences->setValue("browserWidth", browser_width);
         preferences->setValue("rackHeight", rack_window.getHeight() ? rack_window.getHeight() : rack_height);
-        preferences->setValue("browser", show_assets ? 2 : show_instruments ? 3 : 0);
+        preferences->setValue("browser", show_assets ? 2 : show_instruments ? 3 : show_library ? 4 : 0);
         preferences->setValue("piano", show_piano);
         preferences->setValue("editorHeight", lower_height);
         preferences->setValue("mixerDocked", dock_mixer);
@@ -647,6 +649,8 @@ void Workspace::resized() {
             &rack_button, &notes_button, &add_button, &tool, &lane_height,
             &arrange_zoom_in, &arrange_zoom_out})
         part->setVisible(!show_mixer);
+    library_button.setVisible(!show_mixer && sounds);
+    if (sounds) sounds->setVisible(show_library && !show_mixer);
     // Tempo and meter changes are edited from the ruler. The lanes stay available from the View menu.
     conductor_button.setVisible(false);
     if (show_mixer) {
@@ -670,6 +674,8 @@ void Workspace::resized() {
     auto arrange_bar = bounds.removeFromTop(header_size).reduced(9, 3);
     place(patterns_button, arrange_bar, 75);
     place(assets_button, arrange_bar, 66);
+    if (sounds) place(library_button, arrange_bar, 66);
+    library_button.setToggleState(show_library, juce::dontSendNotification);
     place(instruments_button, arrange_bar, 100);
     arrange_bar.removeFromLeft(9);
     place(add_button, arrange_bar, 104);
@@ -694,11 +700,12 @@ void Workspace::resized() {
         mixer.setBounds(bounds.removeFromBottom(height));
         dock_splitter.setBounds(bounds.removeFromBottom(6));
     }
-    divider.setVisible(show_patterns || show_assets || show_instruments);
+    divider.setVisible(show_patterns || show_assets || show_instruments || (show_library && sounds));
     if (divider.isVisible()) {
         const auto side = bounds.removeFromLeft(std::clamp(browser_width, 248, std::clamp(getWidth() - 760, 248, 420)));
         patterns.setBounds(side);
         assets.setBounds(side);
+        if (sounds) sounds->setBounds(side);
         instruments.list.setBounds(side);
         divider.setBounds(bounds.removeFromLeft(5));
     }
@@ -757,6 +764,7 @@ void Workspace::change_theme() {
     inspector.apply_theme(theme.colors);
     patterns.apply_theme();
     assets.apply_theme();
+    if (sounds) sounds->apply_theme();
     status.setColour(juce::Label::textColourId, warning ? theme.colors.danger : theme.colors.ink);
     sendLookAndFeelChange();
     if (relations_window) {
@@ -1138,6 +1146,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(pattern_library, "Patterns    Ctrl+B", true, show_patterns);
         m.addItem(channel_rack, "Channel Rack    Ctrl+R", true, show_rack);
         m.addItem(assets_view, "Audio Assets", true, show_assets);
+        if (sounds) m.addItem(library_view, "Sample Library", true, show_library);
         m.addItem(conductor_view, "Tempo and Meter Lanes", true, arrangement.conductor);
         m.addItem(automation_view, "Automation    A", true, arrangement.automation);
         m.addItem(automation_lanes_view, "Automation Lanes    Alt+A", true, arrangement.automation_lanes);
@@ -1405,7 +1414,7 @@ void Workspace::dispatch(int action) {
             name_track(state.selection.track, ruler_height);
         }
         else if (action == import_audio) {
-            show_mixer = show_instruments = false;
+            show_mixer = show_instruments = show_library = false;
             show_assets = true;
             show_patterns = false;
             resized();
@@ -1553,7 +1562,7 @@ void Workspace::dispatch(int action) {
         else if (action == pattern_library) {
             show_patterns = show_mixer || !show_patterns;
             show_mixer = show_instruments = false;
-            if (show_patterns) show_assets = false;
+            if (show_patterns) show_assets = show_library = false;
             resized();
             if (show_patterns) {
                 const auto* source = state.selection.editing(*state.view.project).source;
@@ -1562,10 +1571,16 @@ void Workspace::dispatch(int action) {
         } else if (action == assets_view) {
             show_assets = show_mixer || !show_assets;
             show_mixer = show_instruments = false;
-            if (show_assets) show_patterns = false;
+            if (show_assets) show_patterns = show_library = false;
             else transport.cancel_audition();
             resized();
             assets.refresh();
+        } else if (action == library_view && sounds) {
+            show_library = show_mixer || !show_library;
+            show_mixer = show_instruments = false;
+            if (show_library) show_patterns = show_assets = false;
+            else transport.cancel_audition();
+            resized();
         } else if (action == piano_view) {
             show_piano = show_mixer || !show_piano;
             show_mixer = false;
@@ -1635,7 +1650,7 @@ void Workspace::apply_layout(int preset) {
     // Presets only change presentation. Project, selection, transport and history stay untouched.
     rack.cancel();
     show_mixer = false;
-    show_instruments = false;
+    show_instruments = show_library = false;
     if (preset == 1) {
         // Producer: pattern browser, channel rack and piano roll; the mixer stays one shortcut away.
         dock_mixer = false;
@@ -2983,6 +2998,42 @@ void Workspace::show_instrument(TrackId track) {
     properties_popup->enterModalState(isShowing());
 }
 
+void Workspace::set_sample_host(SampleHost connection) {
+    sounds.reset();
+    sample_host = std::move(connection);
+    if (sample_host.library) {
+        sounds = std::make_unique<LibraryPanel>(*sample_host.library, theme, LibraryPanel::Host{
+            .play = assets.preview_audio,
+            .silence = [this] { transport.cancel_audition(); },
+            .add = [this](const LibrarySound& sound, bool on_track) { add_library_sound(sound, on_track); },
+            .tempo = [this] { return transport.clock(state.elapsed(), state.meter()).milli_bpm / 1000.0; },
+            .open_folders = [this] { dispatch(sample_folders); },
+            .report = arrangement.report});
+        addChildComponent(*sounds);
+        sounds->apply_theme();
+    }
+    resized();
+}
+
+void Workspace::add_library_sound(const LibrarySound& sound, bool on_track) {
+    try {
+        const auto base = state.view.revision;
+        std::vector<Command> commands{AddLibrarySound{sound.id}};
+        const AudioAssetId asset{state.preview(commands, base, 1).created_assets.front()};
+        if (on_track) {
+            commands.emplace_back(AddTrack{sound.name});
+            const TrackId track{state.preview(commands, base, 2).created.front()};
+            commands.emplace_back(RemoveInstrument{track});
+            commands.emplace_back(SetTrackAudio{track, asset, transport.position()});
+            state.commit(commands, base);
+            select_track(track);
+        } else {
+            state.commit(commands, base);
+            report("Added " + juce::String(sound.name) + " to the audio assets of the project", false);
+        }
+    } catch (const std::exception& error) { report(error_text(error)); }
+}
+
 void Workspace::audition_note(unsigned pitch, unsigned velocity, TrackId track) {
     const auto& tracks = state.view.project->tracks;
     const auto found = std::ranges::find(tracks, track, &Track::id);
@@ -3437,7 +3488,7 @@ void Workspace::set_preview_automation(bool value) {
 // The panels of the first start.
 void Workspace::reset_layout() {
     rack.cancel();
-    show_mixer = dock_mixer = show_patterns = show_assets = show_instruments = show_rack = false;
+    show_mixer = dock_mixer = show_patterns = show_assets = show_library = show_instruments = show_rack = false;
     show_piano = true;
     browser_width = default_browser_width;
     lower_height = default_editor_height;

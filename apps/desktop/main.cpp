@@ -372,6 +372,7 @@ public:
             const juce::File folder(juce::String(library.own_folder().wstring().c_str()));
             if (folder.createDirectory().wasOk()) folder.startAsProcess();
         };
+        host.library = &library;
         window->workspace().set_sample_host(std::move(host));
         library.start_scan();
     }

@@ -20,4 +20,4 @@ Status: proposed, first part implemented for [#249](https://github.com/gabrielez
 
 **Reconsider** where a sound is decoded if owner tests show a visible stop, and the limits after a scan of a real collection.
 
-**Evidence.** `tests/unit/sample_library.cpp`, the headless workflow, `tests/mcp/import_workflow.py` and the settings check in `tests/desktop/WorkspaceVerification.cpp`. [Detected tags](0116-detected-tags-of-library-sounds.md) came next. The class of a sound, the Library tab with audition and presets that carry a sample follow.
+**Evidence.** `tests/unit/sample_library.cpp`, the headless workflow, `tests/mcp/import_workflow.py` and the settings check in `tests/desktop/WorkspaceVerification.cpp`. [Detected tags](0116-detected-tags-of-library-sounds.md) came next. The Library tab plays, places and corrects the sounds. The class of a sound and presets that carry a sample follow.

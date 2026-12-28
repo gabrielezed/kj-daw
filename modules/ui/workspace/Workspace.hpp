@@ -14,6 +14,7 @@
 #include "../components/KeyWatch.hpp"
 #include "../components/KeysLamp.hpp"
 #include "AssetLibrary.hpp"
+#include "LibraryPanel.hpp"
 #include "AudioRenderPanel.hpp"
 #include "FolderList.hpp"
 #include "RecoveryPanel.hpp"
@@ -42,7 +43,7 @@ enum Action {
     live_enable, live_review, live_review_import, live_review_file, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
-    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
+    mixer_view, export_reference_wave, assets_view, import_audio, library_view, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, plugin_folders, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties, relations_view,
@@ -125,8 +126,9 @@ public:
     struct SampleHost {
         FolderHost folders;
         std::function<void()> rescan, open_own;
+        SampleLibrary* library{}; // For the Library tab. It must outlive the workspace.
     };
-    void set_sample_host(SampleHost host) { sample_host = std::move(host); }
+    void set_sample_host(SampleHost);
     // Dedicated device panels. They must outlive the workspace.
     void set_device_panels(const DevicePanels& panels) { instrument_editor.panels = device_panels = &panels; }
     // The host's offers changed: load the plug-ins the open project needs.
@@ -243,6 +245,8 @@ private:
     PatternLibrary patterns{state, theme};
     ChannelRack rack{state, theme};
     AssetLibrary assets{state, theme};
+    std::unique_ptr<LibraryPanel> sounds;
+    void add_library_sound(const LibrarySound&, bool on_track);
     std::unique_ptr<juce::CallOutBox> properties_popup;
     void request_editor_close(bool effect, bool discard, std::function<void()> resume = {});
     void service_editor(EditorSession&, bool effect);
@@ -398,7 +402,7 @@ private:
     juce::TextButton play_button{"Play"}, stop_button{"Stop"}, take_button{"Record"}, click_button{"Click"}, add_button{"+ Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
         record_button{"Rec"},
-        piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},
+        piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"}, library_button{"Library"},
         conductor_button{"Conductor"}, audio_button{"Audio"};
     KeysLamp keys_button{theme};
     KeyWatch key_watch{*this};
@@ -442,7 +446,7 @@ private:
     bool dark{true};
     bool show_piano{true};
     bool show_patterns{};
-    bool show_assets{};
+    bool show_assets{}, show_library{};
     bool show_mixer{};
     bool dock_mixer{};
     int dock_height{default_dock_height};

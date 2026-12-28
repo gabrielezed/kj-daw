@@ -14,10 +14,12 @@ Status: proposed, implemented for `kind`, `root`, `key` and `tempo`, [#249](http
 - **One sound at a time.** The thread of the library analyzes after each scan and gives way to a new scan. Recordings over ten minutes stay listed with the reason. The CLI analyzes only when asked, with `library-analyze`.
 - **Filters are words of the search:** `kick kind:one-shot root:36`, `kind:loop key:Am transpose:2 tempo:85-95 confidence:80`. The CLI, live clients, MCP, scripts and the desktop share one syntax. A key also finds its relative, and `transpose` returns the shift. A tempo also finds its half and double. An unknown tag leaves a sound out, and the reply counts these in `unknown`.
 
+- **The desktop shows how sure KJ is.** The Library tab dims what is under 80% and gives the percentage in a tooltip. A drag hands over the file itself, so every place that takes an audio file takes a library sound.
+
 **Alternatives.** A trained classifier needs a data set with a license that KJ can ship, and explains little. Separate parameters for each filter would repeat in five clients. Scores shown as confidence would look exact and mislead.
 
 **Consequences.** The confidences hold for sounds like the measured ones. Real recordings, voices above all, can do worse. The tag of a name is read once, with the audio: renaming a file does not change it until a new analysis.
 
 **Reconsider** the rules and confidences after a real collection of the owner, and add the class of a sound (package L3) with its own published accuracy.
 
-**Evidence.** `tests/unit/sound_tags.cpp`, `tests/unit/sample_library.cpp`, the headless workflow and `tests/mcp/import_workflow.py`.
+**Evidence.** `tests/unit/sound_tags.cpp`, `tests/unit/sample_library.cpp`, the headless workflow `tests/mcp/import_workflow.py` and the library check in `tests/desktop/WorkspaceVerification.cpp`.

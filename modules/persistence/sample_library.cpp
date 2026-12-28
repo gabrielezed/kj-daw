@@ -144,6 +144,7 @@ void SampleLibrary::use_folders(const std::vector<fs::path>& added) {
     std::set<std::string> kept;
     for (const auto& root : roots_) kept.insert(text_of(root.path));
     std::erase_if(files_, [&](const auto& item) { return !kept.contains(item.second.root); });
+    ++changes_;
 }
 
 void SampleLibrary::edit_folders(const std::function<void(std::vector<fs::path>&)>& edit) {
@@ -251,6 +252,7 @@ void SampleLibrary::read_index() const {
     const std::scoped_lock guard(lock_);
     for (const auto& [path, file] : files)
         if (std::ranges::any_of(roots_, [&](const Root& root) { return text_of(root.path) == file.root; })) files_.emplace(path, file);
+    ++changes_;
 }
 
 void SampleLibrary::write_index() const {
@@ -336,6 +338,7 @@ void SampleLibrary::refresh_corrections() const {
         auto corrections = read_corrections();
         const std::scoped_lock guard(lock_);
         corrections_ = std::move(corrections);
+        ++changes_;
     } catch (const Error&) {} // The next correction reports it, and the file stays for the musician to recover.
 }
 
@@ -364,6 +367,7 @@ LibrarySound SampleLibrary::set_tag(std::string_view id, std::string_view field,
         }
         const std::scoped_lock guard(lock_);
         corrections_ = std::move(corrections);
+        ++changes_;
     }
     return find(id);
 }
@@ -372,7 +376,7 @@ LibrarySound SampleLibrary::forget_analysis(std::string_view id) {
     static_cast<void>(find(id));
     {
         const std::scoped_lock guard(lock_);
-        if (const auto known = analyzed_.find(id); known != analyzed_.end()) analyzed_.erase(known);
+        if (const auto known = analyzed_.find(id); known != analyzed_.end()) analyzed_.erase(known), ++changes_;
         if (std::ranges::find(first_, id) == first_.end()) first_.emplace_back(id);
     }
     return find(id);
@@ -436,7 +440,10 @@ void SampleLibrary::run_analysis(const std::stop_token& token, bool background) 
         auto result = analyze_sound(*id, token);
         {
             const std::scoped_lock guard(lock_);
-            if (result) analyzed_.insert_or_assign(*id, std::move(*result));
+            if (result) {
+                analyzed_.insert_or_assign(*id, std::move(*result));
+                ++changes_;
+            }
             if (background && again_) {
                 since_saved += result ? 1 : 0;
                 break;
@@ -534,6 +541,7 @@ void SampleLibrary::run_scan(std::stop_token token) {
 void SampleLibrary::settle(const std::string& root, State state, std::string problem, std::uint64_t number, bool complete) {
     const std::scoped_lock guard(lock_);
     if (complete) std::erase_if(files_, [&](const auto& item) { return item.second.root == root && item.second.seen < number; });
+    ++changes_;
     for (auto& item : roots_)
         if (text_of(item.path) == root) {
             item.state = state;
@@ -713,6 +721,17 @@ LibrarySound SampleLibrary::find(std::string_view id) const {
     return std::move(found.front());
 }
 
+fs::path SampleLibrary::file(std::string_view id) const {
+    std::vector<fs::path> copies;
+    {
+        const std::scoped_lock guard(lock_);
+        for (const auto& [path, file] : files_) if (file.id == id) copies.push_back(path_of(path));
+    }
+    std::error_code ignored;
+    const auto found = std::ranges::find_if(copies, [&](const auto& path) { return fs::is_regular_file(path, ignored); });
+    return found == copies.end() ? fs::path{} : *found;
+}
+
 SampleLibrary::Loaded SampleLibrary::load(std::string_view id) const {
     auto name = find(id).name;
     std::vector<fs::path> copies;
@@ -774,6 +793,7 @@ SampleLibrary::Added SampleLibrary::add(const AudioAssetContent& content, std::s
         files_.insert_or_assign(text_of(target), File{root, text_of(target.filename()), bytes.size(),
             static_cast<std::int64_t>(fs::last_write_time(target, error).time_since_epoch().count()), metadata.digest, "WAV",
             SoundFacts{metadata.rate, metadata.channels, metadata.frames}, scan_number_});
+        ++changes_;
     }
     write_index();
     return {find(metadata.digest), true};
@@ -798,6 +818,7 @@ LibrarySound SampleLibrary::remove(std::string_view id) {
         if (error) throw Error(ErrorCode::io, "Cannot remove the sound: " + error.message());
         const std::scoped_lock guard(lock_);
         files_.erase(path);
+        ++changes_;
     }
     write_index();
     return sound;
