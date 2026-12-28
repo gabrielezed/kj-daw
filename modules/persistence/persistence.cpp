@@ -81,6 +81,7 @@ Project read_records(std::istream& stream, unsigned format) {
     Pattern* pattern = nullptr;
     bool pattern_section = false;
     DeviceState* bound = nullptr; // The effect that insert-audio records belong to.
+    DeviceTags* tagged = nullptr; // Of the insert that the last records describe.
     std::size_t device_bytes{};
     const auto record_limit = (format == 1 ? max_entities : (format >= 10 ? 5 : format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points) +
         (format >= 11 ? max_automation_lanes + max_automation_points : 0) + (format >= 22 ? 2 * max_control_points : 0);
@@ -98,7 +99,13 @@ Project read_records(std::istream& stream, unsigned format) {
                 throw Error(ErrorCode::limit, "Project device state exceeds its limit");
             device.audio_bindings.push_back({std::move(id), {record.integer<std::uint64_t>()}});
         };
+        const auto read_tag = [&](DeviceTag& tag) {
+            if (!tag.text.empty()) throw Error(ErrorCode::format, "A device has one label and one preset name");
+            tag = {record.name(), {record.integer<std::uint64_t>(), record.integer<std::uint64_t>()}};
+            if (tag.text.empty()) throw Error(ErrorCode::format, "Expected a device label or preset name");
+        };
         if (kind != "insert-audio") bound = nullptr;
+        if (kind != "insert-audio" && kind != "insert-label" && kind != "insert-preset") tagged = nullptr;
         if (kind == "end") {
             record.end();
             std::string trailing;
@@ -156,6 +163,7 @@ Project read_records(std::istream& stream, unsigned format) {
             auto& chain = track ? track->inserts : group ? group->inserts : project.master_inserts;
             if (chain.size() >= max_chain) throw Error(ErrorCode::limit, "Too many inserts");
             chain.push_back({{record.integer<std::uint64_t>()}, record.name(), record.integer<int>(), flag(record)});
+            tagged = &chain.back().tags;
             if (format >= 10) {
                 // Format 10 appends the processor effect configuration to every insert record.
                 const auto stateful = record.integer<unsigned>();
@@ -191,6 +199,9 @@ Project read_records(std::istream& stream, unsigned format) {
             read_binding(*bound);
             record.end();
             continue;
+        } else if (format >= 34 && (kind == "insert-label" || kind == "insert-preset") && tagged) {
+            // Format 34 ends an insert with its label and the name of its last preset, each with the marks of the settings.
+            read_tag(kind == "insert-label" ? tagged->label : tagged->preset);
         } else if (group || master) {
             throw Error(ErrorCode::format, "Unexpected record in group section");
         } else if (format >= 9 && kind == "lane" && track && !arranged) {
@@ -302,6 +313,8 @@ Project read_records(std::istream& stream, unsigned format) {
             track->midi = {record.name(), record.name(), record.integer<unsigned>()};
         } else if (format >= 28 && kind == "role" && track && track->clips.empty()) {
             track->role = item_named<TrackRole>(track_roles, record.word());
+        } else if (format >= 34 && (kind == "instrument-label" || kind == "instrument-preset") && track && track->clips.empty()) {
+            read_tag(kind == "instrument-label" ? track->instrument_tags.label : track->instrument_tags.preset);
         } else if (format >= 31 && kind == "input" && track && track->clips.empty()) {
             // Format 31 names the input that a track records from.
             const auto first = record.integer<unsigned>(), channels = record.integer<unsigned>();
@@ -458,6 +471,16 @@ void write_project(std::ostream& stream, const Project& project) {
         });
         device_body(device);
     };
+    const auto write_tags = [&](std::string_view owner, const DeviceTags& tags) {
+        const auto write = [&](std::string_view name, const DeviceTag& tag) {
+            if (!tag.text.empty())
+                emit([&](auto& line) {
+                    line << owner << '-' << name << ' ' << std::quoted(tag.text) << ' ' << tag.mark.readable << ' ' << tag.mark.hidden << '\n';
+                });
+        };
+        write("label", tags.label);
+        write("preset", tags.preset);
+    };
     const auto inserts = [&](const std::vector<Insert>& slots, bool bypass) {
         if (bypass) emit([](auto& line) { line << "effects-bypass\n"; });
         for (const auto& slot : slots) {
@@ -471,6 +494,7 @@ void write_project(std::ostream& stream, const Project& project) {
             if (!slot.state.type.empty()) write_device("insert-device", slot.state);
             for (const auto& binding : slot.state.audio_bindings)
                 emit([&](auto& line) { line << "insert-audio " << binding.id << ' ' << binding.asset.value << '\n'; });
+            write_tags("insert", slot.tags);
         }
     };
     const auto automation = [&](const std::vector<Automation>& lanes) {
@@ -492,6 +516,7 @@ void write_project(std::ostream& stream, const Project& project) {
         device_body(device);
         for (const auto& binding : device.audio_bindings)
             emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
+        write_tags("instrument", track.instrument_tags);
         if (track.midi != MidiRoute{})
             emit([&](auto& line) { line << "midi-input " << std::quoted(track.midi.input) << ' '
                 << std::quoted(track.midi.name) << ' ' << track.midi.channel << '\n'; });

@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 33
+RECORDS = """KJ-PROJECT 34
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40 92308 5 4
@@ -21,6 +21,8 @@ track 4 "Lead" -300 250 1 0 "kj.sampler" 2 1 0 1
 parameter root i:57
 parameter level f:-3.5
 audio-binding sample 1
+instrument-label "Felt piano" 11 12
+instrument-preset "Soft \\"A\\"" 13 14
 midi-input "" "" 7
 role microphone
 input 3 2 1 0
@@ -42,6 +44,8 @@ insert-device "kj.envelope" 1 0 0
 insert 18 "kj.convolver" 0 0 1
 insert-device "kj.convolver" 1 0 0
 insert-audio ir-a 1
+insert-label "Small room" 0 0
+insert-preset "Rooms" 15 16
 pattern 11 "Beat" 3840
 pattern-lane 12 "Kick" 4 1
 pattern-placement 13 11 0
@@ -69,7 +73,9 @@ def reads():
         "resources": [{"id": "4", "name": "Lead", "midiInput": "", "midiName": "", "midiChannel": 7, "role": "microphone", "recording": {"input": 3, "channels": 2, "armed": True, "monitor": False}, "mixer": {"gain": -300, "pan": 250, "mute": True, "solo": False, "inverted": True},
                        "instrument": {"deviceType": "kj.sampler", "schema": 2, "opaqueBytes": 0,
                                       "parameters": {"root": 57, "level": -3.5, "tune": 0},
-                                      "audioBindings": {"sample": "1"}}}],
+                                      "audioBindings": {"sample": "1"},
+                                      "label": {"text": "Felt piano", "current": True},
+                                      "preset": {"name": 'Soft "A"', "current": False, "changed": "hidden"}}}],
         "routing": [
             {"kind": "track", "id": "4", "parent": "9", "output": "8", "send": "8", "sendGain": -600, "effectsBypass": True,
              "sends": [{"id": "15", "destination": "8", "gain": -600, "pre": True, "enabled": False}],
@@ -86,7 +92,9 @@ def reads():
                           "device": {"deviceType": "kj.envelope", "schema": 1, "opaqueBytes": 0, "parameters": {}}},
                          {"id": "18", "type": "kj.convolver", "value": 0, "bypass": False, "kind": "processor",
                           "device": {"deviceType": "kj.convolver", "schema": 1, "opaqueBytes": 0, "parameters": {},
-                                     "audioBindings": {"ir-a": "1"}}}]}],
+                                     "audioBindings": {"ir-a": "1"}},
+                          "label": {"text": "Small room", "current": False, "changed": "hidden"},
+                          "preset": {"name": "Rooms", "current": True}}]}],
         "ordinary_clips": {"4": [{"id": "7", "name": "Phrase", "start": 0, "length": 1920, "sourceId": "1"}]},
         "automation": [{"channelId": "4", "slotId": "6", "parameter": "drive",
                         "points": [{"tick": "0", "value": 100, "curve": -40},
@@ -108,10 +116,12 @@ class FieldCoverageTests(unittest.TestCase):
         changed["automation"][0]["points"].pop()
         changed["routing"][0]["sends"][0]["pre"] = False
         changed["routing"][2]["inserts"][2]["device"]["audioBindings"]["ir-a"] = "2"
+        changed["routing"][2]["inserts"][2]["label"]["current"] = True
+        del changed["resources"][0]["instrument"]["preset"]
         changed["routing"][0]["effectsBypass"] = False
         changed["routing"][1]["effectsBypass"] = True
         problems = compare(RECORDS, changed)
-        self.assertEqual(len(problems), 7, problems)
+        self.assertEqual(len(problems), 10, problems)
 
     def test_older_schemas_are_read_migrated(self):
         older = RECORDS.replace('"kj.sampler" 2 1 0', '"kj.sampler" 1 1 0').replace("parameter level f:-3.5",
