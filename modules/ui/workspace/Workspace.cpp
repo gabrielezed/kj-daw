@@ -580,15 +580,19 @@ void Workspace::resized() {
     auto place = [](juce::Component& c, juce::Rectangle<int>& row, int width) {
         c.setBounds(row.removeFromLeft(width).reduced(2, 1));
     };
-    const bool tight = getWidth() < 950;
-    for (auto* button : {&start_button, &end_button, &play_button, &stop_button}) place(*button, transport_row, tight ? 36 : 44);
+    // The lamp of the instrument mode keeps its place in the narrowest window, beside six transport buttons (#257).
+    // The elapsed time gives way first.
+    const bool tight = getWidth() < 1000;
+    for (auto* button : {&start_button, &end_button, &play_button, &stop_button}) place(*button, transport_row, tight ? 40 : 44);
     transport_row.removeFromLeft(tight ? 4 : 10);
     const int space = getWidth() >= 1050 ? 20 : 0;
     transport_row.removeFromLeft(space);
     place(position, transport_row, 94 + space);
-    place(elapsed, transport_row, 92 + space);
+    elapsed.setVisible(!tight);
+    if (tight) elapsed.setBounds(position.getBounds());
+    else place(elapsed, transport_row, 92 + space);
     place(playback_target, transport_row, tight ? 72 : 84);
-    const auto keys_room = transport_row.removeFromLeft(std::max(0, transport_row.getWidth() - 345)).reduced(3, 6);
+    const auto keys_room = transport_row.removeFromLeft(std::max(0, transport_row.getWidth() - (tight ? 342 : 360))).reduced(3, 6);
     keys_button.setBounds(keys_room.withSizeKeepingCentre(std::min(keys_room.getWidth(), KeysLamp::full_width), keys_room.getHeight()));
     transport_row = transport_row.reduced(0, 5);
     place(effective_tempo, transport_row, 90);

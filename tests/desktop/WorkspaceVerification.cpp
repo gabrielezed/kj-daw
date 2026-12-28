@@ -2287,10 +2287,11 @@ void Workspace::verify_instrument_mode(const juce::File& run) {
     host.dispatch(automation_view);
 
     // The narrowest window keeps the lamp clear of its neighbours.
-    for (const int width : {850, 1000, 1280, 1920}) {
+    for (const int width : {850, 999, 1000, 1050, 1280, 1920}) {
         host.setSize(width, 600);
         require(host.keys_button.getWidth() >= KeysLamp::least_width && host.keys_button.getX() >= host.playback_target.getRight() &&
-                host.keys_button.getRight() <= host.effective_tempo.getX() && host.snap.getRight() <= host.audio_button.getX(),
+                host.keys_button.getRight() <= host.effective_tempo.getX() && host.snap.getRight() <= host.audio_button.getX() &&
+                host.audio_button.getWidth() >= 60 && host.elapsed.isVisible() == (width >= 1000),
                 "The lamp does not fit the transport");
     }
 }
