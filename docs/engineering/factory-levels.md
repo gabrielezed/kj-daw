@@ -2,7 +2,7 @@
 
 The factory sounds of the [Drum](native-drum.md) and the patches of the [Wave Synth](native-wave-synth.md) make a first balance with every fader at 0 dB ([#229](https://github.com/gabrielezed/kj-daw/issues/229)). Each role has a target, and a sound stays within its range, so a dense kick is still louder than a short one.
 
-**Status:** measured. The owner has not yet approved the balance by listening.
+**Status:** measured. The owner approved the balance by listening on December 28, 2026, from before and after renders of House, Warm Classic and Breakcore with a bass, a lead and a pad.
 
 ## Targets
 
