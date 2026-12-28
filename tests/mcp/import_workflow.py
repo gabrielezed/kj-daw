@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -279,6 +280,42 @@ async def run(args):
                        path=str(not_audio), name="NotAudio")
             rev = (await call(writer, "undo", session=session, base=several["revision"]))["revision"]
             rev = (await call(writer, "undo", session=session, base=rev))["revision"]
+            assert (await call(writer, "query", session=session, kind="assets", base=rev))["total"] == 1
+
+            # ADR-115: the library has its own permission. Its sounds enter a project only through a transaction.
+            samples = directory / "samples" / "Drums"
+            samples.mkdir(parents=True)
+            write_tone_wav(samples / "Library tone.wav", freq=220.0)
+            digest = hashlib.sha256((samples / "Library tone.wav").read_bytes()).hexdigest()
+            take = [op("assets.add-from-library", sound=digest)]
+            await call(importer, "library_list", error="permission", session=session)
+            for operations in (take, [dict(take[0], **{"as": "$sound"}), op("assets.rename", asset="$sound", name="Mine")]):
+                refused = await tool("commit_transaction", error="permission", base=rev, operations=operations)
+                assert refused["error"]["details"]["required"] == "library.read", refused
+
+            async def library(**filters):
+                return await call(writer, "library_list", session=session, **filters)
+
+            async def rescan():
+                await call(writer, "library_rescan", session=session)
+                with anyio.fail_after(15):
+                    while (page := await library())["scan"]["running"]:
+                        await anyio.sleep(0.02)
+                return page
+
+            page = await rescan()
+            assert [(item["id"], item["name"]) for item in page["items"]] == [(digest, "Library tone")], page
+            assert str(directory) not in json.dumps(page) and page["folders"][0]["name"] == "KJ Samples", page
+            assert (await library(text="drums tone"))["total"] == 1 and (await library(text="snare"))["total"] == 0
+            taken = await call(writer, "commit_transaction", session=session, base=rev, operations=take)
+            names = [item["name"] for item in (await call(writer, "query", session=session, kind="assets", base=taken["revision"]))["items"]]
+            assert names[-1] == "Library tone" and len(taken["createdAssets"]) == 1, (names, taken)
+            keep = {"session": session, "base": taken["revision"], "asset_id": assets_after["items"][0]["id"], "name": "Kept tone"}
+            assert (await call(writer, "library_add_asset", **keep))["added"] is True
+            assert (await call(writer, "library_add_asset", **keep))["added"] is False
+            assert (directory / "samples" / "Kept tone.wav").is_file() and (await rescan())["total"] == 2
+            assert not any("library" in tool.name and "remove" in tool.name for tool in (await writer.list_tools()).tools)
+            rev = (await call(writer, "undo", session=session, base=taken["revision"]))["revision"]
             assert (await call(writer, "query", session=session, kind="assets", base=rev))["total"] == 1
 
             # Save and reopen preserves and verifies the imported asset.

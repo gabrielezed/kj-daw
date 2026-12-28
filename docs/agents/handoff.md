@@ -1,6 +1,6 @@
 # Handoff
 
-Keep owner projects, listening archives and builds. Every push uploads a `KJ-windows-x64-release` CI artifact.
+Keep owner projects, listening archives and builds. Pushes upload a `KJ-windows-x64-release` CI artifact.
 
 ## In flight
 
@@ -13,9 +13,10 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)): listening, tempo-following lengths.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
-- **API-004-EXPORT and TIME-003** (#78, #82): agent save, export and sections. Check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
+- **API-004-EXPORT, TIME-003** (#78, #82): check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): agent use.
 - **CHOP-002, AGENT-003** (#222, #223, #228, #243, #245): owner check with commercial editors.
+- **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): tags, tab.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 
 - **AUDIO-005** [recording](../verification/recording.md) (#197): real interfaces, then AUDIO-007.

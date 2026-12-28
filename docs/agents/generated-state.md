@@ -22,13 +22,13 @@ Older profiles stay for older clients. New clients use the widest.
 | `discover-devices` | 46 | 1 |
 | `discover-assets` | 51 | 3 |
 | `discover-patterns` | 66 | 7 |
-| `discover-routing` | 142 | 11 |
+| `discover-routing` | 143 | 11 |
 
 ## Operations in `discover-routing`
 
 An arrow names the entity whose ID is the main result.
 
-- **assets**: clear-tempo, remove, rename, set-tempo
+- **assets**: add-from-library → audioAsset, clear-tempo, remove, rename, set-tempo
 - **audio-regions**: add → audioRegion, add-repeats → audioRegion, add-take, align, duplicate → audioRegion, glue → audioRegion, move, place → audioRegion, remove, remove-take, select-take, set-fades, set-group, set-properties, set-snap, set-speed, set-take-gain, set-time-pitch, split → audioRegion, trim
 - **automation**: add-points, remove-range, repeat-range, replace-range, set
 - **clips**: add → clip, duplicate → clip, duplicate-linked → clip, make-unique → source, move, place-source → clip, rebind-source, remove, rename, resize, split → clip
@@ -88,6 +88,10 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless save-preset PROJECT CHANNEL SLOT NAME`
 - `kj-headless rename-preset PRESET_ID NAME`
 - `kj-headless remove-preset PRESET_ID`
+- `kj-headless library-folders | library-add-folder FOLDER | library-change-folder FOLDER NEW_FOLDER | library-remove-folder FOLDER`
+- `kj-headless library-list [TEXT [FOLDER_NAME]]`
+- `kj-headless library-add PROJECT ASSET_ID [NAME]`
+- `kj-headless library-remove SOUND_ID`
 - `kj-headless import-audio PROJECT WAV NAME [--report]`
 - `kj-headless restore-audio PROJECT ASSET_ID WAV`
 - `kj-headless import-midi PROJECT MIDI OUTPUT [--report]`
@@ -108,7 +112,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 
 ## MCP tools
 
-41 tools for the full desktop method table via `services/mcp-worker`. Approval and discovery determine the available subset: `kj_analyze_asset`, `kj_analyze_audio`, `kj_analyze_fit`, `kj_analyze_tracks`, `kj_assets_import`, `kj_assets_import_files`, `kj_audio_discover`, `kj_audio_job`, `kj_commit_transaction`, `kj_connect`, `kj_device_status`, `kj_disconnect`, `kj_discover_operations`, `kj_export_tracks`, `kj_export_wav`, `kj_files_cancel`, `kj_files_status`, `kj_history`, `kj_list_sessions`, `kj_presets_export`, `kj_presets_import`, `kj_presets_remove`, `kj_presets_rename`, `kj_presets_save`, `kj_preview_transaction`, `kj_project_apply`, `kj_project_plan`, `kj_project_save`, `kj_project_save_as`, `kj_query`, `kj_redo`, `kj_render_audio`, `kj_render_to_audio`, `kj_resolve_write`, `kj_run_script`, `kj_runtime_discover`, `kj_session_status`, `kj_transport_control`, `kj_transport_latency`, `kj_transport_status`, `kj_undo`.
+44 tools for the full desktop method table via `services/mcp-worker`. Approval and discovery determine the available subset: `kj_analyze_asset`, `kj_analyze_audio`, `kj_analyze_fit`, `kj_analyze_tracks`, `kj_assets_import`, `kj_assets_import_files`, `kj_audio_discover`, `kj_audio_job`, `kj_commit_transaction`, `kj_connect`, `kj_device_status`, `kj_disconnect`, `kj_discover_operations`, `kj_export_tracks`, `kj_export_wav`, `kj_files_cancel`, `kj_files_status`, `kj_history`, `kj_library_add_asset`, `kj_library_list`, `kj_library_rescan`, `kj_list_sessions`, `kj_presets_export`, `kj_presets_import`, `kj_presets_remove`, `kj_presets_rename`, `kj_presets_save`, `kj_preview_transaction`, `kj_project_apply`, `kj_project_plan`, `kj_project_save`, `kj_project_save_as`, `kj_query`, `kj_redo`, `kj_render_audio`, `kj_render_to_audio`, `kj_resolve_write`, `kj_run_script`, `kj_runtime_discover`, `kj_session_status`, `kj_transport_control`, `kj_transport_latency`, `kj_transport_status`, `kj_undo`.
 
 ## Desktop actions
 

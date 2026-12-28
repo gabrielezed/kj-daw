@@ -41,6 +41,11 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// Whether LocalMediaFile can read files of this folder: not a network share.
+bool on_local_drive(const std::filesystem::path& folder);
+// False for a cloud file that Windows would download first.
+bool stored_locally(const std::filesystem::path& file);
+
 std::vector<std::uint8_t> read_local_file(const std::filesystem::path&, std::size_t limit);
 void write_new_local_file(const std::filesystem::path&, std::span<const std::uint8_t>);
 void reject_managed_output(const std::filesystem::path&);
