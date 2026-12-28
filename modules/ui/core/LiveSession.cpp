@@ -396,6 +396,7 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
     constexpr std::array loop_sources{"playhead", "placement", "initial", "chosen"};
     const auto& loop = transport.loop_tempo();
     constexpr std::array modes{"stopped", "playing", "paused", "ended"};
+    constexpr std::array recording_states{"idle", "preparing", "recording", "finishing"};
     return object({{"session", juce::String(session)}, {"revision", number(snapshot.revision)},
         {"state", modes[static_cast<std::size_t>(position.mode)]}, {"generation", number(position.generation)},
         {"patternId", number(transport.pattern_context().value)}, {"looping", transport.pattern_context().value != 0},
@@ -415,6 +416,9 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
         {"latencyFrames", number(transport.latency_status().latency)},
         {"compensation", transport.latency_status().state},
         {"elapsedMillis", static_cast<juce::int64>(clock.milliseconds)},
+        {"recording", object({{"state", recording_states[static_cast<std::size_t>(transport.recording_state())]},
+            {"originTicks", tick_value(transport.recording_origin())}, {"frames", number(transport.recorded_frames())},
+            {"metronome", transport.metronome.load()}})},
         {"error", transport.playback_failed() ? var("plan") : transport.device_status().failed ? var("device") : var{}}});
 }
 } // namespace
@@ -1983,7 +1987,11 @@ juce::var LiveSession::dispatch(Request& r) {
         return reply(object({{"session", juce::String(session_id)},
             {"state", device.rate ? "active" : device.failed ? "failed" : device.attempted ? "inactive" : "uninitialized"},
             {"available", device.outputs != 0}, {"sampleRateHz", int(device.rate)}, {"blockFrames", int(device.block)},
-            {"outputChannels", int(device.outputs)}, {"playbackReady", device.ready},
+            {"outputChannels", int(device.outputs)}, {"inputChannels", int(transport.input_count())}, {"playbackReady", device.ready},
+            {"roundTrip", object({{"frames", static_cast<juce::int64>(transport.round_trip())},
+                {"source", transport.measured_round_trip ? "measured" : "reported"},
+                {"offsetFrames", static_cast<juce::int64>(transport.recording_offset)}})},
+            {"monitoring", transport.monitoring()},
             {"error", device.failed ? var("device") : var{}}}));
     }
     if (r.method >= transport_play && r.method <= transport_restart_instrument) {
@@ -2022,6 +2030,8 @@ juce::var LiveSession::dispatch(Request& r) {
             grant.runtime_response = failure(r.id, "device", "No usable audio output"); break;
         case TransportError::plan:
             grant.runtime_response = failure(r.id, "plan", "No usable playback plan"); break;
+        case TransportError::recording:
+            grant.runtime_response = failure(r.id, "recording", "A recording is running. Stop it first"); break;
         case TransportError::none:
             grant.runtime_response = reply(object({{"accepted", true},
                 {"changed", before != transport.observation().generation || was_pending != transport.pending_play() ||

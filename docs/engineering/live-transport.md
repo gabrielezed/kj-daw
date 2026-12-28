@@ -16,10 +16,10 @@ All methods use the [live v1 envelope](live-protocol.md) and exact session ID. `
 | --- | --- | --- | --- |
 | `session.permissions` | None | Any valid grant | Session, API/runtime versions and granted scope names. |
 | `runtime.discover` | None | Any valid grant | Runtime version and method descriptors. |
-| `transport.status` | None | `transport.read` | Current transport snapshot. |
+| `transport.status` | None | `transport.read` | Current transport snapshot. `recording` holds `state` (`idle`, `preparing`, `recording`, `finishing`), `originTicks`, `frames` and `metronome`. Seek and loops answer `recording` during a take, while pause and stop end it. |
 | `transport.meters` | `revision offset limit` | `transport.read` and `project.read` | Page of track peaks, master peak and clipping at the observed transport generation. |
 | `transport.latency` | None | `transport.read` and `project.read` | Plug-in delay compensation of the published plan: `latencyFrames` (D), `maximumFrames`, `sampleRateHz`, `state`, `historyClears`, `timingChanges` (latency changes reported by running plug-ins, each of which stopped playback and rebuilt the compensation), `poolBytes` and `poolCapacityBytes` (delay ring memory of all live graphs against the shared 48 MiB budget), master input and chain frames, per-track `inputFrames` (the longest delay among its children), `chainFrames`, `outputDelayFrames` and `sends` with the `delayFrames` of each send ID (`sendDelayFrames` repeats the first), per-group `inputFrames`, `chainFrames` and `outputDelayFrames`, and per-insert `latencyFrames`. Frame counts are decimal strings. `available` is false without a ready plan. |
-| `device.status` | None | `device.read` | Actual active output state, readiness, sample rate in Hz, block size in frames, output channel count and sanitized error. |
+| `device.status` | None | `device.read` | Actual active output state, readiness, sample rate in Hz, block size in frames, output channel count and sanitized error. Also `inputChannels` (0 until the musician uses an input), `monitoring`, and `roundTrip` with `frames`, `offsetFrames` and `source`, `reported` or `measured`. |
 | `transport.play` | None | `transport.control` | Starts or resumes. Rewinds from the end. Already playing is a no-op. |
 | `transport.pause` | None | `transport.control` | Keeps the accepted position. Already inactive is a no-op. |
 | `transport.stop` | None | `transport.control` | Stops and seeks to zero. Already stopped at zero is a no-op. |

@@ -73,7 +73,7 @@ kj_module(scripting modules/scripting/script_run.cpp modules/scripting/script_pr
 kj_module(media modules/media/asset_media.cpp modules/media/sha256.cpp modules/media/mp3_gapless.cpp)
 kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp modules/persistence/preset_library.cpp modules/persistence/autosave.cpp)
 kj_module(audio modules/audio/processor_domain.cpp modules/audio/render.cpp modules/audio/playback.cpp modules/audio/wave_export.cpp modules/audio/track_export.cpp
-    modules/audio/analysis.cpp modules/audio/audio_jobs.cpp modules/audio/channel_render.cpp modules/audio/fit.cpp modules/audio/pair_measurement.cpp modules/audio/listening.cpp modules/audio/listening_table.cpp modules/audio/stretch.cpp modules/audio/mix_graph.cpp providers/analysis/transients.cpp providers/analysis/onsets.cpp)
+    modules/audio/analysis.cpp modules/audio/audio_jobs.cpp modules/audio/channel_render.cpp modules/audio/fit.cpp modules/audio/pair_measurement.cpp modules/audio/listening.cpp modules/audio/listening_table.cpp modules/audio/stretch.cpp modules/audio/mix_graph.cpp modules/audio/recording.cpp modules/audio/latency_probe.cpp modules/audio/metronome.cpp modules/audio/monitoring.cpp providers/analysis/transients.cpp providers/analysis/onsets.cpp)
 target_link_libraries(kj_device_contracts PUBLIC kj_foundation)
 target_link_libraries(kj_signal PUBLIC kj_foundation)
 target_link_libraries(kj_compatibility PUBLIC kj_device_contracts)

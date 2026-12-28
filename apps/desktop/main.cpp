@@ -155,6 +155,14 @@ public:
             quit();
             return;
         }
+        if (args.size() == 2 && (args[0] == "--verify-recording" || args[0] == "--verify-recording-device")) {
+            auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+            const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
+            setApplicationReturnValue(args[0] == "--verify-recording" ? isolated->verify_recording(directory)
+                                                                      : isolated->verify_recording_device(directory));
+            quit();
+            return;
+        }
         if (args.size() == 1 && args[0] == "--verify-continuity") {
             setApplicationReturnValue(verify_continuity());
             quit();
@@ -266,6 +274,7 @@ public:
         window = std::make_unique<Window>(devices, properties.getUserSettings());
         window->workspace().set_device_panels(panels);
         window->workspace().set_autosave(kj::default_autosave_folder());
+        window->workspace().set_recordings(kj::default_recordings_folder());
 #ifdef KJ_VST3_HOST
         external = std::make_unique<kj::vst3::Host>(devices, [this](std::string_view type) { window->workspace().refresh_devices(type); });
         kj::ui::Workspace::PluginHost plugins;

@@ -183,7 +183,8 @@ TEST_CASE("An oversized render is refused before any plug-in process starts", "[
             (void)prepare(first, length);
             FAIL("Expected a limit");
         } catch (const RenderLimitError& error) {
-            CHECK(error.limit == "processorFrames");
+            // The later start leaves room for the effects, but not for the note as well.
+            CHECK(error.limit == (first ? "noteFrames" : "processorFrames"));
             fits = error.fits;
         }
         CHECK(started == 0);
