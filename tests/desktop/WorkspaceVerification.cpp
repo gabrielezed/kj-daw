@@ -11,6 +11,7 @@
 #include <kj/audio_jobs.hpp>
 #include <kj/analysis.hpp>
 #include <kj/asset_media.hpp>
+#include <kj/media_services.hpp>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -3334,7 +3335,19 @@ bool Workspace::verify(const juce::File& folder) {
                 return sha256(bytes);
             };
             const auto low = keep("Deep hit.wav", 55), high = keep("Bright pluck.wav", 440);
-            SampleLibrary library(at(place.getChildFile("Own")), at(place.getChildFile("Data")));
+            // Adding a sound to the project reads the application's library, so the check uses that one, moved here before
+            // its first use. The user's own library must never be touched.
+            const auto own = place.getChildFile("Own");
+            const auto redirect = [](const char* name, const juce::File& to) {
+#ifdef _WIN32
+                return _wputenv_s(juce::String(name).toWideCharPointer(), to.getFullPathName().toWideCharPointer()) == 0;
+#else
+                return setenv(name, to.getFullPathName().toRawUTF8(), 1) == 0;
+#endif
+            };
+            require(redirect("KJ_SAMPLES", own) && redirect("KJ_LIBRARY", place.getChildFile("Data")), "Cannot move the library");
+            auto& library = application_sample_library();
+            require(library.own_folder() == std::filesystem::weakly_canonical(at(own)), "The library was open before the check moved it");
             library.add_folder(at(kit));
             library.scan();
             library.analyze();

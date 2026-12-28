@@ -3022,7 +3022,7 @@ void Workspace::add_library_sound(const LibrarySound& sound, bool on_track) {
         const AudioAssetId asset{state.preview(commands, base, 1).created_assets.front()};
         if (on_track) {
             commands.emplace_back(AddTrack{sound.name});
-            const TrackId track{state.preview(commands, base, 1).created.front()};
+            const TrackId track{state.preview(commands, base, 2).created.front()};
             commands.emplace_back(RemoveInstrument{track});
             commands.emplace_back(SetTrackAudio{track, asset, transport.position()});
             state.commit(commands, base);
