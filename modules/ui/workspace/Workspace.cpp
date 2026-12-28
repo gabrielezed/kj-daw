@@ -281,6 +281,11 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     label(status, "", 12);
     label(device_label, "Audio inactive", 12);
     state.changed = [this] { refresh(); };
+    state.sounds_missing = [this](const std::vector<std::string>& names) {
+        juce::StringArray list;
+        for (const auto& name : names) list.add(juce::String::fromUTF8(name.c_str()));
+        report("Settings applied, but your library no longer has the sound  /  " + list.joinIntoString(", "));
+    };
     state.history_changed = [this] { refresh_versions(); };
     state.history_busy = [this] {
         return asset_busy || export_busy || applying_device || applying_fx || (fx_session.phase && fx_session.phase() != EditorPhase::failed) || state.editor_pending();

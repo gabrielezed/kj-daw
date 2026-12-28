@@ -7,11 +7,13 @@
 #include "AskText.hpp"
 
 #include <kj/api.hpp>
+#include <kj/media_services.hpp>
+#include <kj/sample_library.hpp>
 
 namespace kj::ui {
 
 // ADR-079: the presets of one device, from the user's library. Slot 0 is the track instrument. Applying one is a normal
-// undoable edit. Saving, renaming and removing change only the library.
+// undoable edit. Saving, renaming and removing change only the library. A preset keeps the sound of its device (ADR-120).
 class PresetButton final : public juce::TextButton {
 public:
     struct Target {
@@ -34,7 +36,9 @@ public:
         const std::array guard{command(at, {})};
         state.check_edit(guard);
         const auto device = find_device(*state.view.project, state.devices, at.channel, at.slot.value);
-        state.presets.save(name, at.slot.value != 0, device.effective, device.provider->fingerprint);
+        const auto saved = save_device_preset(state.presets, application_sample_library(), name, at.slot.value != 0, *state.view.project,
+                                              device.effective, device.provider->fingerprint);
+        if (done) done((saved.sounds.empty() ? "Saved the preset  /  " : "Saved the preset with its sound  /  ") + juce::String::fromUTF8(name.c_str()));
     }
 
     static Command command(Target at, const std::string& preset) {

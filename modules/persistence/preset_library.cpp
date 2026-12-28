@@ -4,6 +4,7 @@
 #include <kj/asset_media.hpp>
 #include <kj/atomic_file.hpp>
 #include <kj/preset_library.hpp>
+#include <kj/sample_library.hpp>
 
 #include <chrono>
 #include <cstdlib>
@@ -23,15 +24,26 @@ constexpr std::size_t max_preset_bytes = 2 * device_max_opaque + 256 * 1024;
 
 struct Stored { PresetInfo info; DeviceState state; };
 
+void check_sounds(std::span<const PresetSound> sounds) {
+    if (sounds.size() > device_max_audio_bindings) throw Error(ErrorCode::limit, "The preset holds too many sounds");
+    for (auto sound = sounds.begin(); sound != sounds.end(); ++sound)
+        if (!valid_device_id(sound->binding) || !valid_preset_id(sound->sound) || !valid_name(sound->name) ||
+            std::ranges::find(sounds.begin(), sound, sound->binding, &PresetSound::binding) != sound)
+            throw Error(ErrorCode::format, "Invalid preset sound");
+}
+
 std::string encode(const Stored& preset) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "KJ-PRESET 1\n"
+    // Version 2 adds the sounds. A preset without any stays readable for a KJ that knows only version 1.
+    out << "KJ-PRESET " << (preset.info.sounds.empty() ? 1 : 2) << '\n'
         << "preset " << std::quoted(preset.info.name) << ' ' << (preset.info.effect ? "effect" : "instrument") << ' '
         << preset.info.created << ' ' << (preset.info.build.empty() ? "-" : preset.info.build) << '\n'
         << "device " << std::quoted(preset.state.type) << ' ' << preset.state.schema << ' ' << preset.state.parameters.size()
         << ' ' << preset.state.opaque.size() << '\n';
     write_device_body(preset.state, [&](auto write) { write(out); });
+    for (const auto& sound : preset.info.sounds)
+        out << "sound " << std::quoted(sound.binding) << ' ' << sound.sound << ' ' << std::quoted(sound.name) << '\n';
     auto text = std::move(out).str();
     const auto digest = sha256({reinterpret_cast<const std::uint8_t*>(text.data()), text.size()});
     return text.append(seal).append(digest).append("\n");
@@ -48,7 +60,8 @@ Stored decode(std::string_view id, const fs::path& path) {
     std::istringstream stream(text);
     auto header = next(stream);
     if (header.word() != "KJ-PRESET") throw Error(ErrorCode::format, "This file is not a KJ preset");
-    if (header.integer<unsigned>() != 1) throw Error(ErrorCode::version, "A newer KJ wrote this preset");
+    const auto version = header.integer<unsigned>();
+    if (version != 1 && version != 2) throw Error(ErrorCode::version, "A newer KJ wrote this preset");
     header.end();
     Stored result;
     result.info.id = id;
@@ -67,7 +80,19 @@ Stored decode(std::string_view id, const fs::path& path) {
     std::size_t total{};
     result.state = read_device(device, stream, total);
     device.end();
-    if (stream.peek() != std::istringstream::traits_type::eof()) throw Error(ErrorCode::format, "Unexpected preset data");
+    const auto more = [&] { return stream.peek() != std::istringstream::traits_type::eof(); };
+    while (version == 2 && more()) {
+        auto record = next(stream);
+        if (record.word() != "sound") throw Error(ErrorCode::format, "Expected a preset sound");
+        PresetSound sound;
+        sound.binding = record.name();
+        sound.sound = record.word();
+        sound.name = record.name();
+        record.end();
+        result.info.sounds.push_back(std::move(sound));
+    }
+    if (more()) throw Error(ErrorCode::format, "Unexpected preset data");
+    check_sounds(result.info.sounds);
     result.info.type = result.state.type;
     result.info.schema = result.state.schema;
     result.info.parameters = result.state.parameters.size();
@@ -142,7 +167,8 @@ DevicePreset PresetLibrary::find(std::string_view id) const {
     std::error_code error;
     if (!fs::exists(path, error)) throw Error(ErrorCode::missing, "The library has no such preset");
     auto stored = decode(id, path);
-    return {std::move(stored.info.id), std::move(stored.info.name), stored.info.effect, std::move(stored.state), std::move(stored.info.build)};
+    return {std::move(stored.info.id), std::move(stored.info.name), stored.info.effect, std::move(stored.state), std::move(stored.info.build),
+            std::move(stored.info.sounds)};
 }
 
 PresetInfo PresetLibrary::info(std::string_view id) const {
@@ -159,17 +185,23 @@ void PresetLibrary::require_free_name(const std::string& name, const std::string
         throw Error(ErrorCode::conflict, "This device already has a preset with that name");
 }
 
-PresetInfo PresetLibrary::save(const std::string& name, bool effect, const DeviceState& state, std::string_view build) {
+void PresetLibrary::check_new(const std::string& name, const std::string& type) const {
     check_name(name);
+    require_free_name(name, type, {});
+}
+
+PresetInfo PresetLibrary::save(const std::string& name, bool effect, const DeviceState& state, std::string_view build,
+                               std::vector<PresetSound> sounds) {
+    check_new(name, state.type);
+    check_sounds(sounds);
     if (!build.empty() && !valid_device_id(build)) throw Error(ErrorCode::invalid, "Invalid device build");
     Stored preset{{}, state};
     preset.state.audio_bindings.clear();
     if (preset.state.type.empty() || audio_only(preset.state)) throw Error(ErrorCode::invalid, "There is no device to save");
     validate_device_state(preset.state);
-    require_free_name(name, state.type, {});
     preset.info = {random_id(), name, state.type, effect, state.schema,
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
-        state.parameters.size(), state.opaque.size(), std::string(build)};
+        state.parameters.size(), state.opaque.size(), std::string(build), std::move(sounds)};
     const auto target = file(preset.info.id);
     std::error_code error;
     fs::create_directories(folder_, error);
@@ -196,6 +228,21 @@ void PresetLibrary::remove(std::string_view id) {
     fs::create_directories(removed, error);
     if (!error) fs::rename(path, removed / path.filename(), error);
     if (error) throw Error(ErrorCode::io, "Cannot remove the preset: " + error.message());
+}
+
+PresetInfo save_device_preset(PresetLibrary& presets, SampleLibrary& library, const std::string& name, bool effect,
+                              const Project& project, const DeviceState& state, std::string_view build) {
+    presets.check_new(name, state.type); // Before a copy of any audio.
+    std::vector<PresetSound> sounds;
+    for (const auto& binding : state.audio_bindings) {
+        const auto* asset = find_asset(project, binding.asset);
+        if (!asset) throw Error(ErrorCode::missing, "Audio asset does not exist");
+        if (!asset->content)
+            throw Error(ErrorCode::missing, "The audio of \"" + asset->name + "\" is not available. Reattach its file, then save the preset");
+        library.add(*asset->content, asset->name);
+        sounds.push_back({binding.id, asset->metadata.digest, asset->name});
+    }
+    return presets.save(name, effect, state, build, std::move(sounds));
 }
 
 const InstrumentProvider& preset_file_provider(const DeviceCatalog& devices, std::string_view type) {

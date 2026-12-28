@@ -129,7 +129,8 @@ TEST_CASE("Every operation reads typed fields like a text record and declares wh
         CHECK(candidate.result().created == expected.created);
 
         // The declared kind and the IDs agree. A send level only creates the send when there is none.
-        const auto& [entities, sources, timing, assets] = created;
+        const auto& [entities, sources, timing, assets, missing] = created;
+        CHECK(missing.empty());
         const bool any = !entities.empty() || !sources.empty() || !timing.empty() || !assets.empty();
         if (operation.name == "routing.send") CHECK((!any && operation.creates == "send")); // This track has one already.
         else if (operation.creates.empty()) CHECK_FALSE(any);

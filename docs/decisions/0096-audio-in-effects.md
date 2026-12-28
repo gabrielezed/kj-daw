@@ -17,6 +17,6 @@ Status: proposed, implemented for MIX-011 ([#237](https://github.com/gabrielezed
 
 **Alternatives.** Storing the samples inside the state of the device would hide them from the asset list, from Save As and from agents. Rebuilding the schedule for each new file is what instruments did before ADR-088, and it cuts reverbs.
 
-**Consequences.** An earlier KJ refuses format 29. A preset still leaves bound audio out ([ADR-079](0079-device-presets.md)), so a saved IR Loader preset has no IR.
+**Consequences.** An earlier KJ refuses format 29. A saved IR Loader preset had no IR until [ADR-120](0120-presets-that-keep-their-sound.md).
 
 **Evidence.** `tests/unit/convolver.cpp` binds, clears, undoes, saves, reopens, plans and combines on a track, a group and the master, loses a file, and changes the file of a running effect. `tests/integration/headless.cmake` migrates `lantern-crossing-v28.kj` with identical audio. `tests/mcp/test_field_coverage.py` compares the record with its public read.

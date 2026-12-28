@@ -179,9 +179,18 @@ LiveError missing_scope(const char* scope, unsigned granted, std::string message
 }
 
 // ADR-115: a project that takes a sound of the library shows which sounds the musician keeps, so that needs its permission.
-void require_library(std::span<const Command> commands, unsigned granted) {
+// A preset that keeps its sound does the same (ADR-120).
+bool uses_library(const Command& command, const PresetLibrary& presets) {
+    if (std::holds_alternative<AddLibrarySound>(command)) return true;
+    const auto* device = std::get_if<ApplyDevicePreset>(&command);
+    const auto* insert = std::get_if<ApplyInsertPreset>(&command);
+    if (!device && !insert) return false;
+    try { return !presets.info(device ? device->preset : insert->preset).sounds.empty(); }
+    catch (const Error&) { return false; } // The edit says what is wrong with the preset.
+}
+void require_library(std::span<const Command> commands, unsigned granted, const PresetLibrary& presets) {
     if (!(granted & scope_for("library.read")) &&
-        std::ranges::any_of(commands, [](const Command& command) { return std::holds_alternative<AddLibrarySound>(command); }))
+        std::ranges::any_of(commands, [&](const Command& command) { return uses_library(command, presets); }))
         throw missing_scope("library.read", granted, "Using a sound of the library requires library.read");
 }
 
@@ -537,13 +546,13 @@ struct LiveSession::Request {
     }
 
     // Turns names into the IDs that the commands before them will create.
-    void resolve_names(const PreviewBatch& preview_batch) {
+    void resolve_names(const PreviewBatch& preview_batch, const PresetLibrary& presets) {
         if (named_batch.empty()) return;
         auto resolved = read_named_batch(named_batch, [&](std::span<const Command> before) {
-            require_library(before, granted);
+            require_library(before, granted, presets);
             return preview_batch(before);
         });
-        require_library(resolved.commands, granted);
+        require_library(resolved.commands, granted, presets);
         if (resolved.commands.size() > batch_limit) refuse_batch_size();
         commands = std::move(resolved.commands);
         names = std::move(resolved.names);
@@ -1510,7 +1519,7 @@ void LiveSession::run_preset(PendingFile& request, const std::filesystem::path& 
                 write_preset_file(path, result->bytes, replace);
             }
             std::ostringstream data;
-            write_preset(data, info, state.devices);
+            write_preset(data, info, state.devices, false);
             auto receipt = file_receipt("completed", id, path, state.view.revision);
             receipt.getDynamicObject()->setProperty("preset", juce::JSON::parse(juce::String::fromUTF8(data.str().c_str())));
             record_outcome(file_outcomes, {id, owner, "completed", {}, {}, std::move(receipt)});
@@ -1923,7 +1932,7 @@ juce::var LiveSession::dispatch(Request& r) {
     const auto required = scope_for(methods[r.method].permission);
     if (required && !(grant.scopes & required)) throw missing_scope(methods[r.method].permission, grant.scopes);
     r.granted = grant.scopes;
-    require_library(r.commands, r.granted);
+    require_library(r.commands, r.granted, state.presets);
     if (r.method == disconnect) {
         transport.revoke_intent(grant.client.ticket);
         audio.discard(grant.client.ticket);
@@ -2293,18 +2302,22 @@ juce::var LiveSession::dispatch(Request& r) {
     }
     if (r.method == presets_list || (r.method >= preset_save && r.method <= preset_remove)) {
         std::ostringstream data;
+        const bool name_sounds = (grant.scopes & scope_for("library.read")) != 0;
         if (r.method == presets_list) {
             if (r.count == 0 || r.count > page_limit) throw Error(ErrorCode::limit, "Preset pages hold between 1 and 128 items");
-            write_preset_page(data, state.presets.list(), state.devices, r.device_filter, r.offset, r.count);
+            write_preset_page(data, state.presets.list(), state.devices, r.device_filter, r.offset, r.count, name_sounds);
         } else if (r.method == preset_save) {
             const auto device = find_device(project, state.devices, r.parent, r.slot);
-            write_preset(data, state.presets.save(r.name_arg, r.slot != 0, device.effective, device.provider->fingerprint), state.devices);
+            if (!device.effective.audio_bindings.empty() && !(grant.scopes & scope_for("library.add")))
+                throw missing_scope("library.add", grant.scopes, "This preset keeps its sound in the sample library, which requires library.add");
+            write_preset(data, save_device_preset(state.presets, application_sample_library(), r.name_arg, r.slot != 0, project, device.effective,
+                                                  device.provider->fingerprint), state.devices, name_sounds);
         } else if (r.method == preset_rename) {
-            write_preset(data, state.presets.rename(r.preset, r.name_arg), state.devices);
+            write_preset(data, state.presets.rename(r.preset, r.name_arg), state.devices, name_sounds);
         } else {
             const auto removed = state.presets.info(r.preset);
             state.presets.remove(r.preset);
-            write_preset(data, removed, state.devices);
+            write_preset(data, removed, state.devices, name_sounds);
         }
         auto result = juce::JSON::parse(juce::String::fromUTF8(data.str().c_str()));
         result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
@@ -2371,6 +2384,13 @@ juce::var LiveSession::dispatch(Request& r) {
         write_short_receipt(out, candidate ? snapshot.revision : r.base, edited, candidate, &r.names);
         return juce::JSON::parse(juce::String::fromUTF8(out.str().c_str()));
     };
+    const auto with_missing = [](const EditResult& edited, juce::var receipt) {
+        if (edited.missing_sounds.empty()) return receipt;
+        juce::Array<juce::var> names;
+        for (const auto& name : edited.missing_sounds) names.add(utf8(name));
+        receipt.getDynamicObject()->setProperty("missingSounds", names);
+        return receipt;
+    };
     const auto try_batch = [&](std::span<const Command> commands) {
         load_offered(state, commands);
         return state.preview(commands, r.base, creation_limit);
@@ -2393,14 +2413,14 @@ juce::var LiveSession::dispatch(Request& r) {
         return reply(result);
     }
     if (r.method == preview) {
-        r.resolve_names(try_batch);
+        r.resolve_names(try_batch, state.presets);
         const auto candidate = state.preview(r.commands, r.base, creation_limit);
         if (r.brief) return reply(short_receipt(candidate, true));
-        return reply(object({{"revision", number(snapshot.revision)}, {"candidateRevision", number(candidate.state.revision)},
+        return reply(with_missing(candidate, object({{"revision", number(snapshot.revision)}, {"candidateRevision", number(candidate.state.revision)},
             {"changed", candidate.state.revision != snapshot.revision}, {"created", serialize_ids(candidate.created)},
             {"createdSources", serialize_ids(candidate.created_sources)}, {"createdTiming", serialize_ids(candidate.created_timing)},
             {"createdAssets", serialize_ids(candidate.created_assets)}, {"names", name_map(r.names)},
-            {"soloChanged", candidate.solo_changed}}));
+            {"soloChanged", candidate.solo_changed}})));
     }
     if (r.replayable()) {
         if (r.id == grant.last_write && r.raw == grant.last_request && !grant.last_response.isVoid())
@@ -2422,18 +2442,18 @@ juce::var LiveSession::dispatch(Request& r) {
                     r.commands = plan_commands(plan);
                     r.names = plan.names;
                 } else {
-                    r.resolve_names(try_batch);
+                    r.resolve_names(try_batch, state.presets);
                 }
                 const HistoryStep step{grant.serial, r.step.value_or("")};
                 edited = state.commit_result(r.commands, r.base, creation_limit, r.step ? &step : nullptr);
             }
             else state.history(r.method == redo, r.base);
             if (r.brief) grant.last_response = reply(short_receipt(edited, false));
-            else grant.last_response = reply(object({{"revision", number(snapshot.revision)},
+            else grant.last_response = reply(with_missing(edited, object({{"revision", number(snapshot.revision)},
                 {"changed", previous != snapshot.revision}, {"created", serialize_ids(edited.created)},
                 {"createdSources", serialize_ids(edited.created_sources)}, {"createdTiming", serialize_ids(edited.created_timing)},
                 {"createdAssets", serialize_ids(edited.created_assets)}, {"names", name_map(r.names)},
-                {"soloChanged", edited.solo_changed}}));
+                {"soloChanged", edited.solo_changed}})));
             if (r.method == apply_document)
                 grant.last_response["result"].getDynamicObject()->setProperty("operationCount", int(r.commands.size()));
         } catch (const LiveError& error) {
@@ -2484,8 +2504,8 @@ juce::var LiveSession::dispatch_script(const Request& r, Grant& grant) {
         request.base = state.view;
         request.request = r.script;
         request.publish = r.publish;
-        request.needs_preparation = [&devices = state.devices, scopes = grant.scopes](const Command& command) {
-            if (std::holds_alternative<AddLibrarySound>(command) && !(scopes & scope_for("library.read")))
+        request.needs_preparation = [&devices = state.devices, &presets = state.presets, scopes = grant.scopes](const Command& command) {
+            if (!(scopes & scope_for("library.read")) && uses_library(command, presets))
                 throw Error(ErrorCode::invalid, "Using a sound of the library requires library.read");
             const auto* type = named_device(command);
             return type && !DeviceOffers::loaded(devices, *type);
@@ -2509,12 +2529,13 @@ juce::var LiveSession::dispatch_script(const Request& r, Grant& grant) {
                 for (const auto& offer : state.offers.list()) rows.push_back({offer_fields(offer, state.devices)});
             return Value{std::move(rows)};
         };
-        request.queries["presets"] = [this](const ValueMap& fields) {
+        request.queries["presets"] = [this, name_sounds = (grant.scopes & scope_for("library.read")) != 0](const ValueMap& fields) {
             const auto* type = fields.empty() ? nullptr : find_value(fields, "type");
             const auto* filter = type ? std::get_if<std::string>(&type->data) : nullptr;
             if (fields.size() > 1 || (!fields.empty() && !filter)) throw Error(ErrorCode::format, "Expected only type, the ID of a device type");
             std::ostringstream data;
-            write_preset_page(data, state.presets.list(), state.devices, filter ? *filter : std::string{}, 0, std::numeric_limits<std::size_t>::max());
+            write_preset_page(data, state.presets.list(), state.devices, filter ? *filter : std::string{}, 0, std::numeric_limits<std::size_t>::max(),
+                              name_sounds);
             return *find_value(std::get<ValueMap>(read_json(data.str()).data), "items");
         };
         if (grant.scopes & scope_for("library.read"))

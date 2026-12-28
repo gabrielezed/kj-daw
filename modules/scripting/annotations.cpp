@@ -72,6 +72,7 @@ void write_annotations(std::ostream& out) {
 ---@field createdSources integer[]
 ---@field createdTiming integer[]
 ---@field createdAssets integer[]
+---@field missingSounds string[]|nil Sounds that an applied preset names and nobody has
 
 ---@class KjNote
 ---@field start integer

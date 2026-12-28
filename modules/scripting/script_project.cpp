@@ -125,6 +125,11 @@ private:
         };
         Record receipt{{"created", ids(created.entities)}, {"createdSources", ids(created.sources)}, {"createdTiming", ids(created.timing)},
                        {"createdAssets", ids(created.assets)}};
+        if (!created.missing_sounds.empty()) {
+            List names;
+            for (auto& name : created.missing_sounds) names.push_back({std::move(name)});
+            receipt.emplace_back("missingSounds", Value{std::move(names)});
+        }
         return {main ? Value{main} : Value{}, {std::move(receipt)}};
     }
 

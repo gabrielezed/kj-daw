@@ -698,12 +698,18 @@ struct EffectProvider {
     StereoKernel checked_kernel(int value) const;
 };
 
+// ADR-120: the sound that a preset needs in one audio binding, by the digest that the sample library uses.
+struct PresetSound {
+    std::string binding, sound, name;
+    bool operator==(const PresetSound&) const = default;
+};
 // ADR-079: a named device state in the user's library, for every project. `state` names no project audio.
 struct DevicePreset {
     std::string id, name;
     bool effect{};
     DeviceState state{};
     std::string build{}; // InstrumentProvider::fingerprint when the preset was saved.
+    std::vector<PresetSound> sounds{};
 };
 struct PresetInfo {
     std::string id, name, type; // The device type the preset belongs to.
@@ -712,6 +718,7 @@ struct PresetInfo {
     std::int64_t created{}; // Milliseconds since the Unix epoch, UTC.
     std::size_t parameters{}, opaque_bytes{};
     std::string build{}; // InstrumentProvider::fingerprint when the preset was saved, empty for native devices.
+    std::vector<PresetSound> sounds{};
     bool operator==(const PresetInfo&) const = default;
 };
 

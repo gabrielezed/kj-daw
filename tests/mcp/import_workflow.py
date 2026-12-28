@@ -333,6 +333,36 @@ async def run(args):
             rev = (await call(writer, "undo", session=session, base=taken["revision"]))["revision"]
             assert (await call(writer, "query", session=session, kind="assets", base=rev))["total"] == 1
 
+            # ADR-120: a preset keeps its sound. Applying it brings the sound back, or names the one that is gone.
+            async def commit(base, operations, **expected):
+                return await call(writer, "commit_transaction", session=session, base=base, operations=operations, **expected)
+
+            drum = [dict(op("tracks.add", name="Drum"), **{"as": "$drum"}), op("devices.assign-instrument", track="$drum", type="kj.drum")]
+            built = await commit(rev, [dict(take[0], **{"as": "$sound"}), *drum,
+                                       op("devices.bind-audio", track="$drum", binding="sample", asset="$sound")])
+            saved = await call(writer, "presets_save", session=session, base=built["revision"], channel=built["names"]["$drum"], slot="0", name="Tone hit")
+            assert saved["keepsSound"] and saved["sounds"] == [{"binding": "sample", "sound": digest, "name": "Library tone"}], saved
+            rev = (await call(writer, "undo", session=session, base=built["revision"]))["revision"]
+            built = await commit(rev, drum)
+            rev, recall = built["revision"], [op("devices.apply-preset", track=built["names"]["$drum"], preset=saved["id"])]
+            refused = await tool("commit_transaction", error="permission", base=rev, operations=recall)
+            assert refused["error"]["details"]["required"] == "library.read", refused
+            listed = (await call(importer, "query", session=session, kind="presets", base=rev))["items"]
+            assert [(item["keepsSound"], "sounds" in item) for item in listed] == [(True, False)], listed
+            (samples / "Library tone.wav").rename(directory / "away.wav")
+            await rescan()
+            with anyio.fail_after(15):  # Until the playback lets go of the sound that undo took away.
+                while "missingSounds" not in (gone := await call(writer, "preview_transaction", session=session, base=rev, operations=recall)):
+                    await anyio.sleep(0.05)
+            assert gone["missingSounds"] == ["Library tone"] and gone["createdAssets"] == [], gone
+            (directory / "away.wav").rename(samples / "Library tone.wav")
+            await rescan()
+            back = await commit(rev, recall)
+            assert len(back["createdAssets"]) == 1 and "missingSounds" not in back, back
+            rev = (await call(writer, "undo", session=session, base=back["revision"]))["revision"]
+            rev = (await call(writer, "undo", session=session, base=rev))["revision"]
+            assert (await call(writer, "query", session=session, kind="assets", base=rev))["total"] == 1
+
             # Save and reopen preserves and verifies the imported asset.
             await step(directory, "save-reopen", app)
             await step(directory, "done", app)
