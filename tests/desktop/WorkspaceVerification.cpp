@@ -1,7 +1,7 @@
 #include "workspace/AudioImport.hpp"
 #include "workspace/Workspace.hpp"
 #include "workspace/AudioSettings.hpp"
-#include "workspace/PluginSettings.hpp"
+#include "workspace/FolderSettings.hpp"
 
 #include <utility>
 #include <iostream>
@@ -3020,9 +3020,9 @@ bool Workspace::verify(const juce::File& folder) {
         }
         {
             // #128: the plug-in folders are listed with their state and edited through the host.
-            using State = PluginFolder::State;
+            using State = SearchedFolder::State;
             const auto user = plugin_host;
-            std::vector<PluginFolder> folders{{"C:\\Program Files\\Common Files\\VST3", {}, true, State::found, 41},
+            std::vector<SearchedFolder> folders{{"C:\\Program Files\\Common Files\\VST3", {}, true, State::found, 41},
                 {"C:\\Users\\Musician\\AppData\\Local\\Programs\\Common\\VST3", "Not found", true, State::missing, 0},
                 {"D:\\Plug-ins\\Synths", {}, false, State::found, 12},
                 {"E:\\Studio disk\\VST3", "Not found. It may be renamed, moved or on a disconnected drive", false, State::missing, 0},
@@ -3037,7 +3037,7 @@ bool Workspace::verify(const juce::File& folder) {
             set_plugin_host(std::move(fake));
             dispatch(plugin_folders);
             require(settings_panel && settings_panel->current().getName() == "Plug-ins", "Plug-in Folders did not open its section");
-            auto* folders_panel = &dynamic_cast<PluginSettings&>(settings_panel->current()).folders;
+            auto* folders_panel = &dynamic_cast<FolderSettings&>(settings_panel->current()).folders;
             require(!control<juce::Button>(*settings_panel, "Restore Defaults")->isVisible(), "The folder list offers defaults");
             require(control<juce::Button>(*folders_panel, "Remove " + folders[2].path) &&
                     !control<juce::Button>(*folders_panel, "Remove " + folders[0].path), "Only added folders can be removed");
@@ -3062,6 +3062,55 @@ bool Workspace::verify(const juce::File& folder) {
             settings_panel = nullptr;
             settings_window.reset();
             set_plugin_host(user);
+        }
+        {
+            // #249: the folders of the sample library use the same list. The one of KJ cannot be changed or removed.
+            using State = SearchedFolder::State;
+            std::vector<SearchedFolder> folders{{"C:\\Users\\Musician\\AppData\\Roaming\\KJ\\Samples", {}, true, State::found, 24},
+                {"D:\\Sounds\\Drums", {}, false, State::found, 1812},
+                {"E:\\Studio disk\\Loops", "Not found. It may be renamed, moved or on a disconnected drive", false, State::missing, 96}};
+            int rescans{}, opened{};
+            juce::String progress;
+            SampleHost fake;
+            fake.folders.list = [&folders] { return folders; };
+            fake.folders.progress = [&progress] { return progress; };
+            fake.folders.add = [&folders](const juce::File& folder) { folders.push_back({folder.getFullPathName(), {}, false, State::waiting, 0}); };
+            fake.folders.remove = [&folders](const juce::String& path) {
+                std::erase_if(folders, [&](const auto& item) { return item.path == path; });
+            };
+            fake.rescan = [&rescans] { ++rescans; };
+            fake.open_own = [&opened] { ++opened; };
+            set_sample_host(std::move(fake));
+            dispatch(sample_folders);
+            require(settings_panel && settings_panel->current().getName() == "Samples", "Sample Folders did not open its section");
+            auto* panel = &dynamic_cast<FolderSettings&>(settings_panel->current()).folders;
+            require(control<juce::Button>(*panel, "Remove " + folders[1].path) && !control<juce::Button>(*panel, "Remove " + folders[0].path),
+                    "Only added sample folders can be removed");
+            const bool was_dark = dark;
+            for (const bool shade : {true, false}) {
+                dark = shade;
+                change_theme();
+                require(image(*settings_panel, run.getChildFile(shade ? "sample-folders-dark.png" : "sample-folders-light.png"), 2.0f),
+                        "Cannot capture Sample Folders");
+            }
+            dark = was_dark;
+            change_theme();
+            const auto status_text = [panel] { return control<juce::Component>(*panel, "Sample folder status")->getDescription(); };
+            require(status_text() == "1 folder needs attention", "A missing sample folder was not reported");
+            const auto removed = folders[2].path;
+            panel->remove(removed);
+            panel->add(run);
+            require(folders.size() == 3 && !control<juce::Button>(*panel, "Remove " + removed) &&
+                    control<juce::Button>(*panel, "Remove " + run.getFullPathName()), "The sample folder list did not follow its edits");
+            panel->rescan();
+            panel->extra();
+            require(rescans == 1 && opened == 1, "Rescan or Open KJ Folder did nothing");
+            progress = "Reading sounds: 12 new or changed";
+            panel->sync();
+            require(status_text() == progress && !control<juce::Button>(*panel, "Rescan")->isEnabled(), "The scan is not shown");
+            settings_panel = nullptr;
+            settings_window.reset();
+            set_sample_host({});
         }
         folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders, checkpoints and variants, settings window with staged audio choices and damaged settings files. Artifacts: " + run.getFileName());
         return true;

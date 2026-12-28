@@ -2,6 +2,7 @@
 
 #include <kj/asset_media.hpp>
 #include <kj/mp3_gapless.hpp>
+#include <kj/sample_library.hpp>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <bit>
 #include <cmath>
@@ -58,6 +59,19 @@ inline ConvertedAudio convert(std::span<const std::uint8_t> bytes, bool trim) {
 inline ConvertedAudio convert(std::span<const std::uint8_t> bytes) { return convert(bytes, true); }
 // As imports did before they removed the codec's silence. Restores the recordings of those projects.
 inline ConvertedAudio convert_whole(std::span<const std::uint8_t> bytes) { return convert(bytes, false); }
+
+// What convert would make of the file, without decoding it.
+inline SoundFacts inspect(std::span<const std::uint8_t> bytes) {
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    const std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(std::make_unique<juce::MemoryInputStream>(bytes.data(), bytes.size(), false)));
+    if (!reader) throw Error(ErrorCode::format, "Cannot decode this audio file");
+    require_audio_layout(reader->numChannels, reader->sampleRate, ErrorCode::format);
+    const auto extent = reader->getFormatName() == juce::MP3AudioFormat().getFormatName() ? mp3_extent(bytes) : std::nullopt;
+    const auto frames = extent ? static_cast<std::uint64_t>(extent->frames) : static_cast<std::uint64_t>(std::max<juce::int64>(0, reader->lengthInSamples));
+    if (!frames) throw Error(ErrorCode::format, "The file holds no audio frames");
+    return {static_cast<unsigned>(reader->sampleRate), reader->numChannels, frames};
+}
 
 inline const juce::String filter = "*.wav;*.wave;*.flac;*.mp3;*.ogg;*.aif;*.aiff";
 

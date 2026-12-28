@@ -1,7 +1,9 @@
 #include "workspace/Workspace.hpp"
 #include "core/FloatingWindow.hpp"
+#include "workspace/AudioImport.hpp"
 #include "panels.hpp"
 #include <kj/composition.hpp>
+#include <kj/media_services.hpp>
 #include <kj/preset_library.hpp>
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
 int verify_compensation();
@@ -266,6 +268,7 @@ public:
         window = std::make_unique<Window>(devices, properties.getUserSettings());
         window->workspace().set_device_panels(panels);
         window->workspace().set_autosave(kj::default_autosave_folder());
+        start_samples();
 #ifdef KJ_VST3_HOST
         external = std::make_unique<kj::vst3::Host>(devices, [this](std::string_view type) { window->workspace().refresh_devices(type); });
         kj::ui::Workspace::PluginHost plugins;
@@ -284,10 +287,10 @@ public:
         plugins.offers.prepare = [this](const std::string& type) { external->prepare(type); };
         plugins.rescan = [this] { external->rescan(); };
         plugins.folders.list = [this] {
-            std::vector<kj::ui::PluginFolder> folders;
+            std::vector<kj::ui::SearchedFolder> folders;
             for (const auto& folder : external->folders()) {
                 using From = kj::vst3::SearchedFolder::State;
-                using To = kj::ui::PluginFolder::State;
+                using To = kj::ui::SearchedFolder::State;
                 folders.push_back({folder.path, folder.problem, folder.standard,
                                    folder.state == From::found ? To::found : folder.state == From::missing ? To::missing :
                                    folder.state == From::incomplete ? To::incomplete : To::waiting, folder.plugins});
@@ -321,6 +324,44 @@ public:
                 {[this](const kj::ui::LoadStep& step) { if (splash) splash->set(step); }, [this] { finish_start(); }});
         else finish_start();
     }
+    // ADR-115: the sound library reads its folders on its own thread, beside the plug-in scan.
+    void start_samples() {
+        auto& library = kj::application_sample_library();
+        library.use_formats({kj::ui::audio_import::inspect, kj::ui::audio_import::convert});
+        const auto path = [](const juce::String& text) { return std::filesystem::path(text.toWideCharPointer()); };
+        kj::ui::Workspace::SampleHost host;
+        host.folders.list = [&library] {
+            std::vector<kj::ui::SearchedFolder> folders;
+            for (const auto& folder : library.folders()) {
+                using From = kj::LibraryFolder::State;
+                using To = kj::ui::SearchedFolder::State;
+                folders.push_back({juce::String(folder.path.wstring().c_str()), juce::String::fromUTF8(folder.problem.c_str()), folder.own,
+                                   folder.state == From::found ? To::found : folder.state == From::missing ? To::missing :
+                                   folder.state == From::incomplete ? To::incomplete : To::waiting, static_cast<int>(folder.sounds)});
+            }
+            return folders;
+        };
+        host.folders.progress = [&library] {
+            const auto scan = library.progress();
+            return scan.running ? "Reading sounds: " + juce::String(static_cast<juce::int64>(scan.read)) + " new or changed" : juce::String();
+        };
+        host.folders.add = [&library, path](const juce::File& folder) {
+            library.add_folder(path(folder.getFullPathName()));
+            library.start_scan();
+        };
+        host.folders.change = [&library, path](const juce::String& from, const juce::File& to) {
+            library.change_folder(path(from), path(to.getFullPathName()));
+            library.start_scan();
+        };
+        host.folders.remove = [&library, path](const juce::String& folder) { library.remove_folder(path(folder)); };
+        host.rescan = [&library] { library.start_scan(); };
+        host.open_own = [&library] {
+            const juce::File folder(juce::String(library.own_folder().wstring().c_str()));
+            if (folder.createDirectory().wasOk()) folder.startAsProcess();
+        };
+        window->workspace().set_sample_host(std::move(host));
+        library.start_scan();
+    }
     void finish_start() {
         window->present();
         splash.reset();
@@ -334,6 +375,7 @@ public:
         timeline_verification.reset();
 #endif
         splash.reset();
+        if (window) kj::application_sample_library().stop();
         window.reset();
 #ifdef KJ_VST3_HOST
         external.reset();

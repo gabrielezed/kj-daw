@@ -74,6 +74,10 @@ constexpr auto usage =
     "kj-headless save-preset PROJECT CHANNEL SLOT NAME\n"
     "kj-headless rename-preset PRESET_ID NAME\n"
     "kj-headless remove-preset PRESET_ID\n"
+    "kj-headless library-folders | library-add-folder FOLDER | library-change-folder FOLDER NEW_FOLDER | library-remove-folder FOLDER\n"
+    "kj-headless library-list [TEXT [FOLDER_NAME]]\n"
+    "kj-headless library-add PROJECT ASSET_ID [NAME]\n"
+    "kj-headless library-remove SOUND_ID\n"
     "kj-headless import-audio PROJECT WAV NAME [--report]\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
     "kj-headless import-midi PROJECT MIDI OUTPUT [--report]\n"
@@ -631,6 +635,37 @@ int run_script(const std::vector<std::string>& args, const kj::DeviceCatalog& de
     return failure->code == "script_cancelled" ? 130 : 1;
 }
 
+// ADR-115. Each call reads what changed in the folders first, because no desktop runs beside it.
+void library_command(const std::vector<std::string>& args) {
+    using namespace kj;
+    auto& library = application_sample_library();
+    const auto& op = args[0];
+    const auto size = args.size();
+    if (op == "library-add-folder" && size == 2) library.add_folder(path(args[1]));
+    else if (op == "library-change-folder" && size == 3) library.change_folder(path(args[1]), path(args[2]));
+    else if (op == "library-remove-folder" && size == 2) library.remove_folder(path(args[1]));
+    else if (!(op == "library-folders" && size == 1) && !(op == "library-list" && size <= 3) && !(op == "library-add" && (size == 3 || size == 4)) &&
+             !(op == "library-remove" && size == 2))
+        throw Error(ErrorCode::invalid, "Unknown library command or wrong arguments. Run kj-headless for the usage");
+    library.scan();
+    if (op == "library-list") {
+        write_library_page(std::cout, library, {size > 1 ? args[1] : std::string{}, size > 2 ? args[2] : std::string{}}, 0, max_library_files);
+    } else if (op == "library-add") {
+        const auto project = load_project(path(args[1]));
+        const auto asset = std::ranges::find(project.assets, AudioAssetId{number(args[2])}, &AudioAsset::id);
+        if (asset == project.assets.end() || !asset->content) throw Error(ErrorCode::missing, "The project has no such audio asset, or its audio is unavailable");
+        const auto kept = library.add(*asset->content, size == 4 ? args[3] : asset->name);
+        std::cout << "{\"added\":" << (kept.added ? "true" : "false") << ",\"sound\":";
+        write_library_sound(std::cout, kept.sound);
+        std::cout << '}';
+    } else if (op == "library-remove") {
+        write_library_sound(std::cout, library.remove(args[1]));
+    } else {
+        write_library_folders(std::cout, library, true);
+    }
+    std::cout << '\n';
+}
+
 int run(const std::vector<std::string>& args) {
     using namespace kj;
     auto devices = make_application_devices();
@@ -739,6 +774,8 @@ int run(const std::vector<std::string>& args) {
     } else if (op == "remove-preset" && size == 2) {
         presets->remove(args[1]);
         std::cout << "removed\n";
+    } else if (op.starts_with("library-")) {
+        library_command(args);
     } else if (op == "import-audio" && (size == 4 || (size == 5 && args[4] == "--report"))) {
         ProjectStorage project(path(args[1]));
         auto current = project.open();

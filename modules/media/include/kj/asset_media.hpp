@@ -32,6 +32,9 @@ struct ImportedAudio {
     std::optional<CodecDelay> delay{};
 };
 
+// The identity and layout of a WAV file, without decoding its samples. Throws what an import would throw.
+AudioAssetMetadata inspect_wave(std::span<const std::uint8_t>);
+
 class AssetMedia {
 public:
     // The local client obtains explicit file selection before calling import.
@@ -75,7 +78,9 @@ public:
     StagedAudioImport& operator=(const StagedAudioImport&) = delete;
 
     const AudioFileProbe& info() const;
-    ImportedAudio admit(AssetMedia::Converter convert = nullptr);
+    std::vector<std::uint8_t> read() const; // The whole file. It stays open.
+    // With a digest, refuses a file with other bytes.
+    ImportedAudio admit(AssetMedia::Converter convert = nullptr, std::string_view digest = {});
     void release() noexcept;
 
 private:

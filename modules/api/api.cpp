@@ -323,6 +323,8 @@ constexpr std::array operations{
         "devices.reset-parameters", "track:trackId"),
     operation<[](Input& r) { return ApplyDevicePreset{entity<TrackId>(r), r.word()}; }>(
         "devices.apply-preset", "track:trackId preset:digest"),
+    operation<[](Input& r) { return AddLibrarySound{r.word(), r.given() ? r.name() : std::string{}}; }>(
+        "assets.add-from-library", "sound:digest name:string?", "audioAsset"),
     operation<[](Input& r) { return RenameAudioAsset{entity<AudioAssetId>(r), r.name()}; }>(
         "assets.rename", "asset:audioAssetId name:string"),
     operation<[](Input& r) {
@@ -616,7 +618,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (type == "noteIds" || type == "audioRegionIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
         } else if (type == "digest") {
-            out << ",\"pattern\":\"^[0-9a-f]{64}$\",\"query\":\"presets.list\"";
+            out << ",\"pattern\":\"^[0-9a-f]{64}$\",\"query\":\"" << (key == "sound" ? "library.list" : "presets.list") << '"';
         } else if (const auto choices = field_choices(operation_name, key); !choices.empty()) {
             out << ",\"choices\":[";
             for (std::size_t i = 0; i < choices.size(); ++i) out << (i ? "," : "") << '"' << choices[i] << '"';
@@ -954,6 +956,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         stream << "  {\"name\":\"" << name << "\",\"input\":\"" << input
                << "\",\"permission\":\"project.write\",\"fields\":";
         fields();
+        if (name == "assets.add-from-library") stream << ",\"alsoRequires\":[\"library.read\"]";
         if (!creates.empty()) stream << ",\"creates\":\"" << creates << '"';
         stream << ",\"output\":\"snapshot and created IDs\",\"history\":\"one step per changed batch\""
                   ",\"errors\":[\"format\",\"missing\",\"invalid\",\"limit\",\"conflict\"]}";
@@ -963,7 +966,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
                          op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name == "tracks.move" || op.name == "clips.split" ||
-                         op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" ||
+                         op.name == "assets.add-from-library" || op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
                          op.name.starts_with("automation.") || op.name.starts_with("markers."))) continue;

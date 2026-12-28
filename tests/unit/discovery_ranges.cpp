@@ -121,7 +121,7 @@ TEST_CASE("Every operation reads typed fields like a text record and declares wh
         text = commands;
         text.push_back(fixture.read(sample->first + ' ' + sample->second).front());
 
-        Candidate candidate(base, fixture.devices, application_media_services());
+        Candidate candidate(base, fixture.devices, services_with_library());
         for (const auto& command : commands) candidate.apply(command);
         const auto created = candidate.apply(read_command(operation.name, fields));
         const auto expected = fixture.session.preview(base.revision, text);
@@ -166,7 +166,7 @@ TEST_CASE("Every operation reads typed fields like a text record and declares wh
 TEST_CASE("A candidate gives the project and the IDs of one batch", "[contract]") {
     Fixture fixture;
     const auto base = fixture.session.snapshot();
-    Candidate candidate(base, fixture.devices, application_media_services());
+    Candidate candidate(base, fixture.devices, services_with_library());
     CHECK(candidate.result().state.revision == base.revision);
     std::size_t refused = 0;
     std::vector<std::uint64_t> entities;
@@ -196,7 +196,7 @@ TEST_CASE("A candidate gives the project and the IDs of one batch", "[contract]"
             CHECK_THROWS_AS(candidate.check(), Error);
             const std::vector<Command> kept(candidate.commands().begin(), candidate.commands().end() - 1);
             entities.resize(entities.size() - created.size());
-            candidate = Candidate(base, fixture.devices, application_media_services());
+            candidate = Candidate(base, fixture.devices, services_with_library());
             for (const auto& earlier : kept) candidate.apply(earlier);
             CHECK(candidate.project() == before);
         }
@@ -261,7 +261,7 @@ TEST_CASE("Typed fields accept what a script naturally writes", "[contract]") {
 
     // The first ID of a split is the new clip, not a copied note.
     const auto split = read_command("clips.split", {{"clip", number("clip")}, {"at", {std::int64_t{600}}}});
-    Candidate candidate(fixture.session.snapshot(), fixture.devices, application_media_services());
+    Candidate candidate(fixture.session.snapshot(), fixture.devices, services_with_library());
     const auto id = main_created("clip", candidate.apply(split));
     const auto& clips = candidate.project().tracks.front().clips;
     const auto found = std::ranges::find(clips, id, [](const auto& clip) { return clip.id.value; });
