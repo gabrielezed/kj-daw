@@ -187,6 +187,8 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "endFrame", "type": "integer", "optional": true},
 					obj{"name": "summary", "type": "flag", "optional": true},
 					obj{"name": "phraseOffset", "type": "integer", "optional": true},
+					obj{"name": "cuts", "type": "flag", "optional": true},
+					obj{"name": "cutOffset", "type": "integer", "optional": true},
 				}},
 				obj{"name": "analysis.fit", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
 					obj{"name": "regionId", "type": "id", "optional": false},
@@ -1118,7 +1120,20 @@ func TestAssetAnalysis(t *testing.T) {
 	if got := p.call("analyze_asset", args, ""); got["record"] != "7 3 frames 4800 96000 summary 128" {
 		t.Fatalf("unexpected asset summary: %#v", got)
 	}
+	args["cuts"], args["cut_offset"] = true, 256
+	if got := p.call("analyze_asset", args, ""); got["record"] != "7 3 frames 4800 96000 summary 128 cuts 256" {
+		t.Fatalf("unexpected asset summary+cuts: %#v", got)
+	}
 	delete(args, "summary")
+	delete(args, "phrase_offset")
+	if got := p.call("analyze_asset", args, ""); got["record"] != "7 3 frames 4800 96000 cuts 256" {
+		t.Fatalf("unexpected asset cuts: %#v", got)
+	}
+	delete(args, "cuts")
+	p.call("analyze_asset", args, "arguments")
+	delete(args, "cut_offset")
+	args["phrase_offset"] = 128
+	p.call("analyze_asset", args, "arguments")
 	delete(args, "phrase_offset")
 	args["frame_range"] = obj{"start": 4800}
 	p.call("analyze_asset", args, "arguments")
