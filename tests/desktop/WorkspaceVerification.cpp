@@ -2101,6 +2101,40 @@ private:
 };
 } // namespace
 
+// The Agents section with clients that a verification run cannot connect.
+void verify_agent_settings(const juce::File& run) {
+    Theme theme;
+    theme.apply(true);
+    bool access = true, at_start = false, alerts = true;
+    std::vector<AgentSettings::Client> clients;
+    std::vector<std::unique_ptr<SettingsSection>> pages;
+    pages.push_back(std::make_unique<AgentSettings>(theme, AgentSettings::Link{
+        [&] { return access; }, [&] { return at_start; }, [&] { return alerts; },
+        [] { return juce::String("No alert sent yet"); }, [&] { return clients; },
+        [&](bool value) { access = value; }, [&](bool value) { at_start = value; }, [&](bool value) { alerts = value; },
+        [&] { clients.clear(); }, [&] { at_start = false; alerts = true; }}));
+    SettingsPanel panel(theme, std::move(pages));
+    panel.setLookAndFeel(&theme);
+    panel.show("Agents");
+    auto* revoke = control<juce::Button>(panel, "Revoke All");
+    auto* start = control<juce::Button>(panel, "Local access when KJ starts");
+    require(revoke && !revoke->isEnabled() && start && !start->getToggleState(), "Agents starts with wrong values");
+    const auto height = panel.current().getHeight();
+    clients = {{"Claude Code - Allow All", "Read musical material, Edit musical material and use shared undo, Control playback"},
+               {"Codex", "Read musical material"}};
+    start->setToggleState(true, juce::sendNotificationSync);
+    panel.sync();
+    require(at_start && revoke->isEnabled() && panel.current().getHeight() > height, "The connected clients are not listed");
+    require(image(panel, run.getChildFile("settings-agents.png"), 2.0f), "Cannot capture Agents");
+    theme.apply(false);
+    panel.apply_theme();
+    require(image(panel, run.getChildFile("settings-agents-light.png"), 2.0f), "Cannot capture the light Agents");
+    revoke->onClick();
+    panel.sync();
+    require(clients.empty() && !revoke->isEnabled() && panel.current().getHeight() == height && access, "Revoking did not clear the list");
+    panel.setLookAndFeel(nullptr);
+}
+
 // #171: the Settings window, the menus and the toolbar show one value, which survives a restart.
 void Workspace::verify_settings(const juce::File& run) {
     const auto file = run.getChildFile("window.settings");
@@ -2168,7 +2202,12 @@ void Workspace::verify_settings(const juce::File& run) {
 
         auto* search = control<juce::TextEditor>(panel, "Search settings");
         auto* rows = control<juce::ListBox>(panel, "Settings sections");
-        require(search && rows && rows->getListBoxModel()->getNumRows() == 5, "The sections or the search are missing");
+#ifdef _WIN32
+        constexpr int section_count = 6; // Agents reach KJ only on Windows.
+#else
+        constexpr int section_count = 5;
+#endif
+        require(search && rows && rows->getListBoxModel()->getNumRows() == section_count, "The sections or the search are missing");
         const auto type = [&](const char* words) {
             search->setText(words, false);
             search->onTextChange();
@@ -2183,7 +2222,7 @@ void Workspace::verify_settings(const juce::File& run) {
         require(panel.current().getName() == "Editing" && !host->transport.attempted_open(), "Search did not open its section");
         require(image(panel, run.getChildFile("settings-search.png"), 2.0f), "Cannot capture the search");
         require(type("nothing like this") == 0, "Search found a missing setting");
-        require(type("") == 5, "Clearing the search lost the sections");
+        require(type("") == section_count, "Clearing the search lost the sections");
         // The least window still reaches every control.
         panel.setSize(SettingsPanel::least_width, SettingsPanel::least_height);
         auto* view = panel.current().findParentComponentOfClass<juce::Viewport>();
@@ -2194,13 +2233,34 @@ void Workspace::verify_settings(const juce::File& run) {
         panel.show("Editing");
         for (const auto* name : {"1/4", "Instrument mode", "Previews follow automation"}) click(*host, name);
         require(image(panel, run.getChildFile("settings-editing.png"), 2.0f), "Cannot capture Editing");
-        panel.show("Saving");
+        panel.show("Projects");
+        require(lit(*host, "NEW PROJECT") && !lit(*host, "LAST PROJECT") && !host->opens_last(), "KJ does not start with a new project");
+        click(*host, "LAST PROJECT");
+        require(host->opens_last() && lit(*host, "LAST PROJECT") && !lit(*host, "NEW PROJECT"), "The project at the start was not chosen");
         require(lit(*host, "2 MIN") && host->autosave_minutes == 2, "Autosave does not start at two minutes");
         click(*host, "5 MIN");
         require(host->projects_folder().getFileName() == "KJ Projects", "New projects have no folder of their own");
         host->set_projects_folder(run.getChildFile("Songs"));
         panel.sync();
-        require(image(panel, run.getChildFile("settings-saving.png"), 2.0f), "Cannot capture Saving");
+        require(image(panel, run.getChildFile("settings-projects.png"), 2.0f), "Cannot capture Projects");
+#ifdef _WIN32
+        panel.show("Agents");
+        require(!host->live.enabled() && !lit(*host, "Local access") && !lit(*host, "Local access when KJ starts") &&
+                    lit(*host, "System notifications"), "Agents shows wrong values");
+        host->start_live();
+        require(!host->live.enabled(), "Local access started without the musician's choice");
+        for (const auto* name : {"Local access when KJ starts", "System notifications", "Local access"}) click(*host, name);
+        require(host->live.enabled() && !host->notifications.is_enabled(), "Agents was not applied");
+        host->dispatch(system_notifications);
+        host->dispatch(live_disable);
+        panel.sync();
+        require(lit(*host, "System notifications") && !lit(*host, "Local access"), "The window missed a change in the Session menu");
+        host->dispatch(live_enable);
+        click(*host, "Restore Defaults");
+        require(host->live.enabled() && !lit(*host, "Local access when KJ starts") && host->opens_last(),
+                "Restoring Agents ended the access of now or changed another section");
+        for (const auto* name : {"Local access when KJ starts", "System notifications"}) click(*host, name);
+#endif
         require(host->state.view.project == project && !host->state.dirty() && !host->state.history_available(false),
                 "A setting changed the project");
     }
@@ -2209,20 +2269,32 @@ void Workspace::verify_settings(const juce::File& run) {
         const auto host = start(prefs);
         require(!host->dark && host->dock_mixer && host->layout_choice.getSelectedId() == 2 && host->snap.getSelectedId() == 3 &&
                     !host->roll.typing_keyboard && host->transport.auditions_follow_automation() && host->autosave_minutes == 5 &&
-                    host->projects_folder() == run.getChildFile("Songs"),
+                    host->projects_folder() == run.getChildFile("Songs") && host->opens_last(),
                 "A restart lost the settings");
+#ifdef _WIN32
+        require(!host->live.enabled() && !host->notifications.is_enabled(), "A restart lost the notifications setting");
+        host->start_live();
+        require(host->live.enabled() && host->live.connections().empty(), "Local access did not start with KJ");
+        host->stop_live();
+#endif
         for (const auto* key : {"darkTheme", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
         prefs.setValue("snapRestore", 99);
     }
     {
         // The destructor above wrote its own values, so damage the file once more before the start.
         juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
-        for (const auto* key : {"darkTheme", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
+        for (const auto* key : {"darkTheme", "workspaceLayout", "browserWidth", "audioDevice", "openLastProject", "localAccessAtStart"})
+            prefs.setValue(key, "damaged");
         prefs.setValue("snap", 99);
         const auto host = start(prefs);
         require(host->dark && host->layout_choice.getSelectedId() == 0 &&
                     host->browser_width == default_browser_width && host->snap.getSelectedId() == 1, "A damaged value did not fall back");
         require(host->dock_mixer && host->transport.auditions_follow_automation(), "A damaged value changed a sound one");
+        host->start_live();
+        require(!host->opens_last(), "A damaged value opens the last project");
+#ifdef _WIN32
+        require(!host->live.enabled(), "A damaged value gave local access");
+#endif
     }
     require(file.replaceWithText("<PROPERTIES><VALUE name="), "Cannot damage the settings file");
     juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
@@ -2444,6 +2516,7 @@ bool Workspace::verify(const juce::File& folder) {
         }
         verify_project_files(run);
         verify_settings(run);
+        verify_agent_settings(run);
         verify_instrument_mode(run);
         verify_audio_settings(run);
         dispatch(pattern_library);
@@ -4078,7 +4151,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                 require(live.connections().size() == 2, "Expected the reader and the client with Allow All");
                 live.advance_grant_clock(31min);
                 live.tick();
-                require(live.connections().size() == 1 && live.connections()[0].contains("Allow All"),
+                require(live.connections().size() == 1 && live.connections()[0].client.contains("Allow All"),
                         "Only the client with Allow All should outlive the ordinary time limit");
             });
             checkpoint("exited-client", [&] {
@@ -4090,7 +4163,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             });
             checkpoint("ask-again", [&] {
                 dispatch(live_revoke);
-                require(live.connections().isEmpty(), "Revoke All Access kept Allow All");
+                require(live.connections().empty(), "Revoke All Access kept Allow All");
             });
             checkpoint("pair-again", [&] { approve(false); });
             checkpoint("cancel-export", [&] {

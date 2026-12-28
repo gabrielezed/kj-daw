@@ -1638,12 +1638,13 @@ juce::String LiveSession::status() const {
         (std::ranges::any_of(grants, &Grant::allow_all) ? ", Allow All is on" : "");
 }
 
-juce::StringArray LiveSession::connections() const {
-    juce::StringArray clients;
+std::vector<LiveSession::Connection> LiveSession::connections() const {
+    std::vector<Connection> clients;
     for (const auto& grant : grants) {
         auto client = grant.client;
         client.scopes = grant.scopes;
-        clients.add(juce::String(client.label) + (grant.allow_all ? " - Allow All" : "") + " (" + client.scope_description().replace("\n", ", ") + ")");
+        clients.push_back({juce::String(client.label) + (grant.allow_all ? " - Allow All" : ""),
+                           client.scope_description().replace("\n", ", ")});
     }
     return clients;
 }

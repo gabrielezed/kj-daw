@@ -6,7 +6,7 @@ Status: proposed, implemented for [#219](https://github.com/gabrielezed/kj-daw/i
 
 **Decision.**
 
-- **A new folder.** The first file of such a project goes into a new folder inside the projects folder, by default `KJ Projects` in the user's documents, chosen in Settings > Saving. A Save As names the folder after the file, an export after the project. A name that exists becomes `Name 2`, so the folder is never shared.
+- **A new folder.** The first file of such a project goes into a new folder inside the projects folder, by default `KJ Projects` in the user's documents, chosen in Settings > Projects. A Save As names the folder after the file, an export after the project. A name that exists becomes `Name 2`, so the folder is never shared.
 - **One question.** KJ asks about that first file even with Allow All. The musician can choose another place. Later requests follow the client's usual rule.
 - **It stays the project's folder.** Until the project is saved, KJ remembers the folder and puts its next files there. A place chosen for an export counts too, unless a KJ project already lies in it. The memory ends when the project is replaced or closed.
 - **Nothing before the answer.** The folder is created when the musician agrees, and removed if the save or export could not start.

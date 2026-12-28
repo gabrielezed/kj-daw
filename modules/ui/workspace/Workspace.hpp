@@ -69,6 +69,8 @@ public:
     void request_replace(std::function<void()> continuation);
     void request_app_close(std::function<void()> continuation);
     void stop_live();
+    // Turns local access on when the musician chose that for each start.
+    void start_live();
     // PERSIST-002: keeps recovery copies of unsaved work in this folder and offers the ones that an ended KJ left there.
     void set_autosave(std::filesystem::path folder);
     // AUDIO-005: writes takes below this folder and offers the ones that an ended KJ left there.
@@ -82,6 +84,8 @@ public:
     // Opens a project and its plug-ins without blocking the message thread. Editing, playback and live requests
     // wait until it has finished.
     void open(const juce::File& file, Startup startup = {});
+    // A start without a file: the project used last when the musician chose that, otherwise the new one already here.
+    void open_at_start(Startup startup);
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     void verify_export_close(Project, WaveDestination);
     bool capture(const juce::File& folder);
@@ -221,6 +225,7 @@ private:
     juce::Component::SafePointer<juce::AlertWindow> connection_dialog, import_dialog, file_review;
     std::string prompted_ticket, prompted_import_id, prompted_file_id;
     void update_notifications();
+    void set_notifications(bool);
     juce::TextButton live_request{"Review Connection"};
     void show_live_request();
     juce::Label editor_wait;
@@ -338,6 +343,8 @@ private:
     void set_autosave_minutes(int);
     juce::File projects_folder() const; // Holds one folder for each project that an agent saves first.
     void set_projects_folder(const juce::File&); // Empty for the default.
+    bool opens_last() const;
+    void set_opens_last(bool);
     void tick_autosave();
     void find_unsaved_work(bool asked);
     void show_unsaved_work(std::vector<AutosaveInfo>);
