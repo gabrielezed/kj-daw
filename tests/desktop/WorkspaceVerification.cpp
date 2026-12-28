@@ -2273,6 +2273,49 @@ bool Workspace::verify(const juce::File& folder) {
         setSize(1280, 800);
         require(dark && !rack_window.isVisible() && !patterns.isVisible(), "Unexpected startup workspace");
         {
+            // Drive the real transport without a driver. The stamp is shared by
+            // the typing producer and the callback, independent of runner load.
+            auto studio = std::make_unique<Workspace>(state.devices, nullptr, true);
+            studio->setSize(1280, 800);
+            auto& engine = studio->transport;
+            engine.verify_device(48000, 480);
+            auto& model = studio->state;
+            const TrackId destination{model.commit({AddTrack{"Take"}}).front()};
+            model.selection.track = destination;
+            const auto prior = model.view.revision;
+            engine.count_in = true;
+            engine.verify_stamp = 1000000;
+            studio->dispatch(record_midi);
+            for (int attempt = 0; attempt < 4000 && !engine.running(); ++attempt) {
+                studio->timerCallback();
+                juce::Thread::sleep(1);
+            }
+            require(engine.running() && engine.counting(), "MIDI count-in unavailable on an empty track");
+            std::array<float, 480> left{}, right{};
+            const auto advance = [&](int blocks) {
+                for (int i = 0; i < blocks; ++i) {
+                    engine.verify_stamp += 10000;
+                    engine.verify_callback(left, right);
+                }
+            };
+            for (int i = 0; i < 2000 && engine.counting(); ++i) advance(1);
+            require(!engine.counting() && engine.position().value == 0, "Count-in moved the playhead");
+            advance(10);
+            require(studio->roll.press_key('Z'), "Typing on an empty track failed");
+            advance(50);
+            require(model.view.revision == prior && !engine.midi_pass()->capture.events().empty(), "Held note was lost or committed early");
+            studio->roll.release_key('Z');
+            advance(5);
+            studio->dispatch(record_midi);
+            studio->timerCallback();
+            require(model.view.revision == prior + 1 && model.view.project->sources.size() == 1, "MIDI take did not commit once");
+            const auto& keys = model.view.project->sources.front().notes;
+            const TempoIndex clock(model.view.project->tempos, 48000);
+            require(keys.size() == 1 && std::abs(keys.front().data.duration.value -
+                    (clock.tick({28800}).value - clock.tick({4800}).value)) <= 1, "Typing release missed the held length");
+            engine.verify_device_stop();
+        }
+        {
             juce::PropertiesFile prefs(run.getChildFile("legacy.settings"), juce::PropertiesFile::Options{});
             prefs.setValue("dark", false);
             prefs.setValue("rackVisible", true);

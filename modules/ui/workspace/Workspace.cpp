@@ -202,8 +202,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     record_button.onClick = [this] { dispatch(record_keys); };
     keys_button.setTitle("Typing keyboard to piano");
     keys_button.setTooltip("Play notes with the computer keyboard: Z to / and Q to P, Page Up and Page Down change octave");
-    record_button.setTitle("Record keys");
-    record_button.setTooltip("Record played keys (Ctrl+E): step input while stopped, live input while playing");
+    record_button.setTitle("Step input");
+    record_button.setTooltip("Step input (Ctrl+E). For live notes use Audio > Record MIDI");
     // The piano roll keeps keyboard focus so typed notes never reach workspace shortcuts.
     keys_button.setWantsKeyboardFocus(false);
     record_button.setWantsKeyboardFocus(false);
@@ -394,12 +394,11 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&arrangement, p)); };
     roll.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&roll, p)); };
     inspector.dismiss = [this] { if (properties_popup) properties_popup->dismiss(); };
-    roll.playing = [this] { return transport.running(); };
     roll.modes_changed = [this] {
         keys_button.setToggleState(roll.typing_keyboard, juce::dontSendNotification);
         record_button.setToggleState(roll.recording, juce::dontSendNotification);
         if (preferences) preferences->setValue("typingKeyboard", roll.typing_keyboard);
-        if (roll.recording) report("Recording keys from " + pitch_name(roll.keyboard_base), false);
+        if (roll.recording) report("Step input from " + pitch_name(roll.keyboard_base), false);
     };
     keys_button.setToggleState(roll.typing_keyboard, juce::dontSendNotification);
     roll.live_key = [this](unsigned pitch, unsigned velocity) {
@@ -976,7 +975,7 @@ void Workspace::timerCallback() {
     const auto now = transport.position();
     const auto preview = transport.pattern_context();
     const auto in_arrangement = preview.value == 0;
-    playback_target.setText(transport.recording() ? "REC" : in_arrangement ? "SONG" : "PATTERN", juce::dontSendNotification);
+    playback_target.setText(transport.counting() ? "COUNT" : transport.midi_pass() ? "MIDI REC" : transport.recording() ? "REC" : in_arrangement ? "SONG" : "PATTERN", juce::dontSendNotification);
     if (arrangement.show_arrangement_playhead != in_arrangement || (in_arrangement && arrangement.playhead != now)) {
         arrangement.show_arrangement_playhead = in_arrangement;
         if (in_arrangement) arrangement.playhead = now;
@@ -1116,7 +1115,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(typing_keys, "Typing Keyboard to Piano", show_piano, roll.typing_keyboard);
         m.addItem(preview_automation, "Previews Follow Automation", true, transport.auditions_follow_automation());
-        m.addItem(record_keys, "Record Keys    Ctrl+E", show_piano && roll.isVisible(), roll.recording);
+        m.addItem(record_keys, "Step Input    Ctrl+E", show_piano && roll.isVisible() && !transport.midi_pass(), roll.recording);
         m.addItem(delete_selection, "Delete    Del");
         m.addSeparator();
         m.addItem(settings_view, "Settings...    Ctrl+,");
@@ -1167,6 +1166,11 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(stop, "Stop");
         m.addSeparator();
         m.addItem(record_audio, transport.recording() ? "Stop Recording    R" : "Record Armed Tracks    R");
+        m.addItem(record_midi, transport.midi_pass() ? "Stop MIDI Recording" : "Record MIDI on Selected Track",
+                  !pending_midi && (!transport.recording() || transport.midi_pass()));
+        m.addItem(replace_midi, "Replace MIDI in Recorded Range", !transport.recording() && !pending_midi, replace_input);
+        if (pending_midi) m.addItem(recover_midi, "Recover MIDI as New Clip on Selected Track");
+        m.addItem(count_recording, "Count One Bar Before Recording", !transport.recording(), transport.count_in);
         m.addItem(metronome_click, "Metronome", true, transport.metronome.load());
         m.addSeparator();
         m.addItem(devices, "Audio Settings...");
@@ -1414,6 +1418,10 @@ void Workspace::dispatch(int action) {
             // Playback continues from the new position when it is running.
             if (arrangement.seek) arrangement.seek(action == go_start ? Tick{} : playback_extent(*state.view.project));
         }
+        else if (action == record_midi) toggle_midi();
+        else if (action == replace_midi && !transport.recording() && !pending_midi) replace_input = !replace_input;
+        else if (action == recover_midi) finish_midi(true);
+        else if (action == count_recording && !transport.recording()) transport.count_in = !transport.count_in;
         else if (action == record_audio) toggle_recording();
         else if (action == metronome_click) set_metronome(!transport.metronome.load());
         else if (action == devices) show_settings("Audio");
@@ -1548,6 +1556,7 @@ void Workspace::dispatch(int action) {
             }
         } else if (action == typing_keys || action == record_keys) {
             if (action == typing_keys) roll.set_typing_keyboard(!roll.typing_keyboard);
+            else if (transport.midi_pass()) report("Stop the MIDI take before entering steps.");
             else roll.set_recording(!roll.recording);
             if (roll.isVisible()) {
                 state.selection.piano = true;
@@ -1938,6 +1947,20 @@ void Workspace::decide_file(const std::string& id, bool allow, const std::filesy
 #endif
 
 void Workspace::request_close(std::function<void()> continuation) {
+    if (transport.midi_pass()) {
+        transport.pause();
+        finish_midi();
+        if (transport.midi_pass()) {
+            juce::Timer::callAfterDelay(20, [guard = juce::Component::SafePointer<Workspace>(this), next = std::move(continuation)]() mutable {
+                if (guard) guard->request_close(std::move(next));
+            });
+            return;
+        }
+    }
+    if (pending_midi) {
+        report("Recover the pending MIDI take from the Audio menu before closing.");
+        return;
+    }
     settle_takes();
     if (!synchronize_device(true)) {
         const auto stalled = [](const EditorSession& editor) {

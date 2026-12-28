@@ -15,7 +15,7 @@ target_sources(kj-tests PRIVATE unit/argument_errors.cpp unit/discovery_ranges.c
 target_sources(kj-tests PRIVATE unit/transient_validation.cpp)
 target_sources(kj-tests PRIVATE unit/sample_library.cpp)
 target_sources(kj-tests PRIVATE unit/dynamics_effects.cpp)
-target_sources(kj-tests PRIVATE unit/midi_file.cpp unit/live_midi.cpp unit/request_notifications.cpp)
+target_sources(kj-tests PRIVATE unit/midi_file.cpp unit/live_midi.cpp unit/midi_take.cpp unit/request_notifications.cpp)
 target_sources(kj-tests PRIVATE unit/effect_units.cpp unit/rhythm_effects.cpp unit/sidechain.cpp unit/sends.cpp unit/parent_tracks.cpp unit/polarity.cpp unit/effects_bypass.cpp unit/relations.cpp unit/stretch.cpp unit/expression.cpp)
 target_sources(kj-tests PRIVATE unit/markers.cpp unit/output_name.cpp unit/solo_listening.cpp unit/wave_export.cpp unit/track_export.cpp unit/channel_render.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_params.cpp)
