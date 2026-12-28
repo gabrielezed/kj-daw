@@ -301,6 +301,8 @@ public:
         TempoIndex timing;
         std::uint64_t epoch;
         bool started{};
+        std::atomic<std::uint64_t> cutoff{};
+        std::atomic<bool> drained{};
     };
     bool count_in{};
     bool counting() const { return lead.current() && !lead.current()->done.load(); }
@@ -332,6 +334,10 @@ public:
 
     std::shared_ptr<MidiPass> finished_midi() {
         if (!pass || !pass->started || running()) return {};
+        if (pass->cutoff.load() && !pass->drained.load()) {
+            if (pass->epoch == device_epoch.load() && midi_time() < drain_deadline) return {};
+            midi.inputs.reset();
+        }
         if (writing.current()) writing.publish({});
         writing.collect();
         if (writing.busy()) return {};
@@ -946,18 +952,14 @@ public:
     }
 
     void pause() {
-        if (pass) pass->started = true;
-        if (lead.current()) lead.publish({});
-        midi.inputs.reset();
+        end_input();
         cancel_intent();
         if (recording_request) drop_request();
         cursor.control([](auto& p) { if (p.mode == TransportMode::playing) p.mode = TransportMode::paused; });
     }
 
     void stop() {
-        if (pass) pass->started = true;
-        if (lead.current()) lead.publish({});
-        midi.inputs.reset();
+        end_input();
         cancel_intent();
         if (recording_request) drop_request();
         cursor.control([](auto& p) { p.mode = TransportMode::stopped; p.tick = {}; p.processed = false; });
@@ -1189,6 +1191,20 @@ private:
     std::shared_ptr<MidiPass> pass;
     Handover<std::shared_ptr<MidiPass>> writing;
     std::atomic<unsigned> output_delay{};
+
+    std::uint64_t drain_deadline{};
+    void end_input() {
+        if (pass && pass->started && running() && !counting() && !pass->cutoff.load()) {
+            auto stop_time = midi_time();
+            drain_deadline = stop_time + 500000;
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+            if (verify_stamp) stop_time = verify_stamp;
+#endif
+            pass->cutoff.store(stop_time);
+        } else if (!pass || !pass->cutoff.load()) midi.inputs.reset();
+        if (pass) pass->started = true;
+        if (lead.current()) lead.publish({});
+    }
 
     void prepare_lead(Tick start) {
         if (!count_in) return;
@@ -1834,7 +1850,25 @@ private:
             compensation_state.store(0, std::memory_order_relaxed);
             click_sound.stop();
         }
-        if (!midi_done) render_midi(midi_time(started), callback_rate, output, right);
+        if (!midi_done) {
+            auto now = midi_time(started);
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+            if (verify_stamp) now = verify_stamp;
+#endif
+            auto* holder = writing.acquire();
+            auto* final_pass = holder ? holder->get() : nullptr;
+            const auto cutoff = final_pass ? final_pass->cutoff.load() : 0;
+            if (cutoff && !final_pass->drained.load()) {
+                final_pass->capture.finish(now, cutoff);
+                midi.inputs.capture = &final_pass->capture;
+                render_midi(now, callback_rate, output, right);
+                midi.inputs.capture = nullptr;
+                final_pass->capture.advance(0);
+                midi.inputs.reset();
+                final_pass->drained.store(true);
+            } else render_midi(now, callback_rate, output, right);
+            writing.release();
+        }
         capture_take(inputs, heard, frames);
         render_monitor(inputs, heard, output, right);
         render_audition(output, right);

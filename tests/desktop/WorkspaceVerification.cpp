@@ -2320,14 +2320,24 @@ bool Workspace::verify(const juce::File& folder) {
             advance(50);
             require(model.view.revision == prior && !engine.midi_pass()->capture.events().empty(), "Held note was lost or committed early");
             studio->roll.release_key('Z');
-            advance(5);
             studio->dispatch(record_midi);
+            advance(1);
             studio->timerCallback();
             require(model.view.revision == prior + 1 && model.view.project->sources.size() == 1, "MIDI take did not commit once");
             const auto& keys = model.view.project->sources.front().notes;
             const TempoIndex clock(model.view.project->tempos, 48000);
             require(keys.size() == 1 && std::abs(keys.front().data.duration.value -
                     (clock.tick({28800}).value - clock.tick({4800}).value)) <= 1, "Typing release missed the held length");
+            model.selection.choose(destination, model.view.project->tracks.front().clips.front().id, false);
+            studio->roll.set_recording(true);
+            studio->roll.step_cursor = 0;
+            studio->roll.snap = 120;
+            for (const int code : {'Z', 'X', 'C', 'V'}) {
+                studio->roll.chord_start -= 100.0;
+                require(studio->roll.press_key(code), "Overlapping step key failed");
+            }
+            require(studio->roll.step_cursor == 360, "Legato steps collapsed into one chord");
+            studio->roll.set_recording(false);
             engine.verify_device_stop();
         }
         {

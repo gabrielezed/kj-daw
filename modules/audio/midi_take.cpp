@@ -16,6 +16,7 @@ MidiPerformance finish_midi(const MidiCapture& capture, const TempoIndex& timing
     };
     const auto end = std::max<std::int64_t>(1, tick(capture.end.load()));
     result.length = {period ? loop.value : end};
+    result.covered = {std::min(end, result.length.value)};
     std::map<std::uint64_t, MidiCapture::Entry> held;
     std::map<unsigned, std::map<std::int64_t, int>> lanes;
     const auto close = [&](const MidiCapture::Entry& key, std::int64_t until) {
@@ -29,7 +30,8 @@ MidiPerformance finish_midi(const MidiCapture& capture, const TempoIndex& timing
             first += length;
         }
     };
-    auto events = std::vector<MidiCapture::Entry>(capture.events().begin(), capture.events().end());
+    const auto prefix = capture.events();
+    auto events = std::vector<MidiCapture::Entry>(prefix.begin(), prefix.end());
     std::stable_sort(events.begin(), events.end(), [](const auto& a, const auto& b) { return a.frame < b.frame; });
     for (const auto& event : events) {
         const auto time = std::min(end - 1, tick(event.frame));
@@ -47,6 +49,11 @@ MidiPerformance finish_midi(const MidiCapture& capture, const TempoIndex& timing
     std::ranges::stable_sort(result.notes, {}, &NoteData::start);
     for (const auto& [number, samples] : lanes) {
         auto& points = result.controls.emplace_back(ControlLane{number, {}}).points;
+        // Avoid extending the first pedal, pressure or bend backwards to
+        // the start of the clip (lanes hold before their first point).
+        const auto first = samples.begin()->first;
+        if (const auto rest = control_rest(number); first && rest && *rest != samples.begin()->second)
+            points.push_back({{first - 1}, *rest});
         // Exact collinear reduction. Switches hold until the tick before
         // their next transition, continuous controls interpolate linearly.
         for (const auto& [time, value] : samples) {
@@ -59,6 +66,14 @@ MidiPerformance finish_midi(const MidiCapture& capture, const TempoIndex& timing
                     points.pop_back();
             }
             points.push_back({{time}, value});
+        }
+        if (number == 64 && points.back().value >= 64) {
+            const auto last = result.covered.value - 1;
+            if (points.back().at.value == last) points.back().value = 0;
+            else {
+                if (points.back().at.value < last - 1) points.push_back({{last - 1}, points.back().value});
+                points.push_back({{last}, 0});
+            }
         }
     }
     return result;

@@ -404,6 +404,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     };
     keys_button.setToggleState(roll.typing_keyboard, juce::dontSendNotification);
     roll.live_key = [this](unsigned pitch, unsigned velocity) {
+        if (velocity && transport.midi_pass() && (!transport.running() || transport.counting()))
+            report("Key not recorded. Wait for MIDI REC.");
         transport.play_key(pitch, velocity, state.view.project, state.selection.track);
     };
     roll.audition = [this](unsigned pitch, unsigned velocity) {
@@ -1960,7 +1962,17 @@ void Workspace::request_close(std::function<void()> continuation) {
         }
     }
     if (pending_midi) {
-        report("Recover the pending MIDI take from the Audio menu before closing.");
+        const auto guard = juce::Component::SafePointer<Workspace>(this);
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions()
+            .withIconType(juce::MessageBoxIconType::WarningIcon)
+            .withTitle("Uncommitted MIDI take")
+            .withMessage("Return to the project and choose Audio > Recover MIDI as New Clip, or discard the take.")
+            .withButton("Discard Take").withButton("Return to Project"), [guard, next = std::move(continuation)](int answer) mutable {
+                if (guard && answer == 1) {
+                    guard->pending_midi.reset();
+                    guard->request_close(std::move(next));
+                }
+            });
         return;
     }
     settle_takes();
@@ -1993,6 +2005,7 @@ void Workspace::request_close(std::function<void()> continuation) {
 }
 
 void Workspace::request_replace(std::function<void()> continuation) {
+    if (transport.midi_pass() || pending_midi) { request_close(std::move(continuation)); return; }
     settle_takes();
     // A pending editor checkpoint may itself be the first unsaved change.
     if (!synchronize_device(true)) return;

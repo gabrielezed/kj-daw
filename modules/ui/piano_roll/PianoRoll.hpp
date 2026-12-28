@@ -558,7 +558,6 @@ private:
     std::optional<Gesture> gesture;
     struct Held {
         unsigned pitch{};
-
     };
     std::map<int, Held> held_keys;
     bool step_chord{};

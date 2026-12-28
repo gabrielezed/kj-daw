@@ -35,7 +35,7 @@ void Workspace::toggle_midi() {
     roll.set_recording(false);
     midi_base = state.view.revision;
     transport.record_midi(state.view.project, state.selection.track);
-    report(replace_input ? "MIDI • Replace the recorded range. R stops." : "MIDI • Add notes. R stops.", false);
+    report(replace_input ? "MIDI • Replace the recorded range. Space stops." : "MIDI • Add notes. Space stops.", false);
     timerCallback();
 }
 
@@ -95,12 +95,13 @@ void Workspace::paintOverChildren(juce::Graphics& g) {
         const auto& key = events[i - 1];
         if (key.kind != ProcessorEventKind::note) continue;
         if (!key.on) {
-            if (key.frame + window > end) releases[key.token] = key.frame;
+            releases[key.token] = key.frame;
             continue;
         }
         const auto off = releases.find(key.token);
-        if (off == releases.end() && key.frame + window <= end) continue;
         const auto until = off == releases.end() ? end : off->second;
+        if (off != releases.end()) releases.erase(off);
+        if (until + window <= end) continue;
         const auto y = strip.getCentreY() + (60 - static_cast<int>(key.pitch)) / 2;
         g.fillRect(x(key.frame), std::clamp(y, strip.getY(), strip.getBottom() - 2), std::max(2, x(until) - x(key.frame)), 2);
     }

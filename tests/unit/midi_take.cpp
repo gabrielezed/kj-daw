@@ -47,10 +47,10 @@ TEST_CASE("A fake port records on the compensated audio clock as one undo step",
         CHECK(std::abs(take.notes[0].duration.value - 681) <= 1);
         CHECK(std::abs(take.notes[1].duration.value - 48) <= 1);
         REQUIRE(take.controls.size() == 4);
-        CHECK(take.controls[0].points.front().value == 123);
+        CHECK(take.controls[0].points.back().value == 123);
         CHECK(take.controls[1].points.back().value == 0);
-        CHECK(take.controls[2].points.front().value == 4096);
-        CHECK(take.controls[3].points.front().value == 77);
+        CHECK(take.controls[2].points.back().value == 4096);
+        CHECK(take.controls[3].points.back().value == 77);
         const auto edit = midi_edit(*initial.project, {track, {}}, take);
         const auto recorded = session.commit(initial.revision, edit.commands, max_bulk_notes).state;
         REQUIRE(recorded.project->sources.front().notes.size() == 2);
@@ -113,6 +113,49 @@ TEST_CASE("Capture exhaustion retains a closed prefix and the public creation bu
     const auto edit = midi_edit(*initial.project, {{1}, {}}, take);
     CHECK(edit.skipped_notes == 2);
     CHECK(session.commit(initial.revision, edit.commands, max_bulk_notes).state.project->sources.front().notes.size() == max_bulk_notes - 2);
+}
+
+TEST_CASE("A partial first pass replaces only the played part of a pattern", "[unit][midi-take]") {
+    const auto catalog = make_application_devices();
+    Session session{Project{"Loop", 120000, 1, {}}, catalog};
+    const auto initial = session.commit(0, std::array<Command, 4>{AddTrack{"Keys"}, AddPattern{"Loop", {960}},
+        AddPatternLane{{2}, {1}, "Keys"}, AddSourceNote{{1}, {{500}, {100}, 71, 100}}}).state;
+    const MidiPerformance take{{960}, {{{}, {240}, 62, 80}}, {}, false, {240}};
+    const auto edit = midi_edit(*initial.project, {{1}, {}, {2}, true}, take);
+    const auto preview = session.preview(initial.revision, edit.commands, max_bulk_notes).state;
+    const auto recorded = session.commit(initial.revision, edit.commands, max_bulk_notes).state;
+    CHECK(*preview.project == *recorded.project);
+    CHECK(recorded.project->sources.front().notes.size() == 2);
+}
+
+TEST_CASE("Dense lanes split at the decoder limit and extend the same clip", "[unit][midi-take]") {
+    const auto catalog = make_application_devices();
+    Session session{Project{"Controls", 120000, 1, {}}, catalog};
+    const auto initial = session.commit(0, std::array<Command, 2>{AddTrack{"Keys"}, AddClip{{1}, "A", {}, {960}}}).state;
+    MidiPerformance take{{70000}, {}, {{1, {}}}};
+    for (int i = 0; i < 70000; ++i) take.controls.front().points.push_back({{i}, i % 128});
+    const auto edit = midi_edit(*initial.project, {{1}, {960}}, take);
+    REQUIRE(edit.commands.size() == 3);
+    const auto recorded = session.commit(initial.revision, edit.commands, max_bulk_notes).state;
+    CHECK(recorded.project->tracks.front().clips.front().length.value == 70960);
+    REQUIRE(recorded.project->sources.front().controls.size() == 1);
+    CHECK(recorded.project->sources.front().controls.front().points.size() == 70000);
+}
+
+TEST_CASE("The last drain retains releases through Stop and excludes later attacks", "[unit][midi-take]") {
+    MidiCapture capture(4);
+    capture.begin(10000, 48000, 0);
+    capture.append({0, 60, 110, 1, true});
+    capture.advance(480);
+    capture.finish(20000, 18000);
+    capture.arrival(17500);
+    capture.append({0, 60, 0, 1, false});
+    capture.arrival(18500);
+    capture.append({0, 64, 110, 2, true});
+    capture.advance(0);
+    REQUIRE(capture.events().size() == 2);
+    CHECK(capture.events().back().frame == 360);
+    CHECK(capture.end.load() == 384);
 }
 
 } // namespace

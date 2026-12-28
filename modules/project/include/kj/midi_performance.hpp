@@ -9,6 +9,7 @@ struct MidiPerformance {
     std::vector<NoteData> notes;
     std::vector<ControlLane> controls;
     bool limited{};
+    Tick covered{}; // A first partial loop covers less than the source length.
 };
 
 } // namespace kj

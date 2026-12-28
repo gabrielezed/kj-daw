@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <cmath>
 
 namespace kj {
 
@@ -53,7 +54,8 @@ MidiEdit midi_edit(const Project& project, MidiDestination target, const MidiPer
                 batch.emplace_back(ResizeClip{clip->id, {offset + take.length.value}});
         }
     }
-    const auto end = offset + take.length.value;
+    const auto end = offset + (take.covered.value ? take.covered.value : take.length.value);
+    const auto length = std::max(prior ? prior->length.value : 0, offset + take.length.value);
     const bool replace = prior && target.replace;
     std::vector<NoteData> notes;
     if (replace) for (const auto& item : prior->notes) {
@@ -93,6 +95,27 @@ MidiEdit midi_edit(const Project& project, MidiDestination target, const MidiPer
             else points[point.at.value] = point;
         }
     }
+    // Anchor the old lane immediately outside the punch. Clearing a
+    // section must not join distant points across the recorded silence.
+    if (prior) for (const auto& lane : prior->controls) {
+        if (!lanes.contains(lane.control)) continue;
+        auto& points = lanes[lane.control];
+        const Automation old{{}, {}, lane.points};
+        const auto anchor = [&](std::int64_t tick) {
+            if (tick < 0 || tick >= prior->length.value || points.contains(tick)) return;
+            if (!available) { ++result.skipped_points; return; }
+            --available;
+            points.emplace(tick, AutomationPoint{{tick}, static_cast<int>(std::lround(automation_value(old, {tick})))});
+        };
+        anchor(offset - 1);
+        anchor(end);
+        if (replace && (offset || end < prior->length.value)) {
+            if (const auto rest = control_rest(lane.control)) {
+                if (available) { points[offset] = {{offset}, *rest}; --available; }
+                if (available && end > offset + 1) { points[end - 1] = {{end - 1}, *rest}; --available; }
+            }
+        }
+    }
     for (const auto& lane : take.controls) {
         auto& points = lanes[lane.control];
         for (auto point : lane.points) {
@@ -108,7 +131,18 @@ MidiEdit midi_edit(const Project& project, MidiDestination target, const MidiPer
         if (points.empty() && (!prior || std::ranges::find(prior->controls, number, &ControlLane::control) == prior->controls.end())) continue;
         SetSourceControl set{id, number, {}};
         for (const auto& item : points) set.points.push_back(item.second);
-        batch.emplace_back(std::move(set));
+        if (set.points.size() <= max_automation_points) batch.emplace_back(std::move(set));
+        else {
+            // The public decoder admits 65,536 points per command.
+            Tick from{};
+            for (std::size_t first = 0; first < set.points.size(); first += max_automation_points) {
+                const auto next = std::min(first + max_automation_points, set.points.size());
+                const auto until = next == set.points.size() ? Tick{length} : set.points[next].at;
+                const auto part = std::span(set.points).subspan(first, next - first);
+                batch.emplace_back(ReplaceSourceControlRange{id, number, from, until, {part.begin(), part.end()}});
+                from = until;
+            }
+        }
     }
     return result;
 }

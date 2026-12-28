@@ -8,7 +8,7 @@ Scope is MIDI-IO-001 A, [ADR-102](../decisions/0102-live-midi-input.md). At a4b7
 2. On a new instrument track without clips, play soft and hard chords. Release one key, bend the others and try the pedal. Repeat with the Piano Roll typing keys, then click away. The typing keys should release independently of USB.
 3. Play and loop, change a clip while holding notes, try an insert and a send, then stop. Test native instruments and a VST3. On an audio-only track check the message.
 4. Save a port and channel in Track Instrument. Disconnect while holding a note and pedal. Check silence, the saved missing name, reconnection and channel filtering.
-5. Recording and undo, synth offset and program recall belong to later increments.
+5. Check [recording and undo](windows-midi-recording.md). Synth offset and program recall follow separately.
 
 ## Measurement protocol
 

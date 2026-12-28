@@ -106,6 +106,7 @@
 | [ADR-104](0104-one-switch-for-a-whole-chain.md) | One switch for all the effects of a track, group or the master, format 32 | Proposed, implemented, #252 |
 | [ADR-105](0105-device-labels.md) | Labels for settings that KJ cannot read, with a mark when they may be old, format 34 | Proposed, implemented, #244 |
 | [ADR-115](0115-sample-library.md) | A library of the user's sounds, in their own folders, with one permission for agents | Proposed, first part implemented, #249 |
+| [ADR-116](0116-midi-recording.md) | MIDI recording on the audio clock | Proposed, #170 and #253 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 
