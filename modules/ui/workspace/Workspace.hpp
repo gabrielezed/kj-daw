@@ -47,7 +47,7 @@ enum Action {
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, plugin_folders, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties, relations_view,
-    split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
+    split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, previous_take, implode_takes,
     typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications,
     clear_recent, settings_view, recover_unsaved, record_audio, metronome_click, sample_folders,
     recent_project = 2000 // And the ones after it, one per entry of the list.
