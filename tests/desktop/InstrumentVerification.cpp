@@ -137,6 +137,22 @@ bool Workspace::verify_instrument(const juce::File& folder) {
         dispatch(undo);
         instrument_editor.refresh();
         require(state.view.project->tracks.front().instrument == plain && patches->getSelectedId() == 0, "Undo did not restore the sound");
+        {
+            // #244: the label of the instrument, and its lamp once the sound changed.
+            auto* tag = control<TagButton>(instrument_editor, "Add label");
+            require(tag && !tag->getBounds().isEmpty(), "The instrument has no label field");
+            state.commit({SetDeviceLabel{track, "Verse pad"}});
+            instrument_editor.refresh();
+            require(tag->shown().shown == "Verse pad" && !tag->shown().outdated, "The instrument does not show its label");
+            state.commit({SetDeviceParameter{track, "tune", 5.0}});
+            instrument_editor.refresh();
+            require(tag->shown().outdated && tag->getTooltip().contains("may be out of date"), "The instrument does not mark an old label");
+            capture("label", 1.0f);
+            dispatch(undo);
+            dispatch(undo);
+            instrument_editor.refresh();
+            require(tag->shown().shown.isEmpty(), "Undo did not remove the label");
+        }
 
         // One control of each section reaches the public state, in one revision each.
         const auto stored = [&](std::string_view parameter) {

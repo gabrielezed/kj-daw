@@ -17,6 +17,7 @@ inline void paint_tag(juce::Graphics& g, const TagText& tag, juce::Rectangle<int
         g.fillEllipse(lamp);
         g.setColour(colors.backdrop);
         g.drawEllipse(lamp, 1.0f);
+        area.removeFromRight(6);
     }
     text(g, tag.shown, area, ink, 12, false, align);
 }
