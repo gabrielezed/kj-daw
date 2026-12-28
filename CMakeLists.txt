@@ -122,6 +122,10 @@ if(MINGW)
     target_link_options(kj-headless PRIVATE -municode)
 endif()
 
+add_executable(kj-midi-input-bench EXCLUDE_FROM_ALL benchmarks/midi_input.cpp)
+kj_configure(kj-midi-input-bench)
+target_link_libraries(kj-midi-input-bench PRIVATE kj_audio Threads::Threads)
+
 add_executable(kj-wave-synth-bench benchmarks/wave_synth_bench.cpp)
 kj_configure(kj-wave-synth-bench)
 target_include_directories(kj-wave-synth-bench PRIVATE "${PROJECT_SOURCE_DIR}/providers/native")

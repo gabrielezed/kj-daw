@@ -134,7 +134,7 @@ public:
         for (const auto& group : groups)
             check_fields(*group.json, group.path, {"as", "id", "name", "gain", "effectsBypass", "inserts", "automation", "remove"});
         for (const auto& track : tracks)
-            check_fields(*track.json, track.path, {"as", "id", "name", "role", "recording", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
+            check_fields(*track.json, track.path, {"as", "id", "name", "role", "recording", "midiInput", "midiName", "midiChannel", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
                                                    "instrument", "effectsBypass", "inserts", "automation", "remove"});
         // Names and existing entities first, so that entries may refer to each other in any order.
         for (auto& group : groups) find_channel(group, true);
@@ -340,6 +340,16 @@ private:
         const auto target = entity_field("track", track.id);
         const auto place = [&](std::string_view name) { return member(track.path, name); };
         if (const auto* label = track.find("name")) step(track.path, "tracks.rename", {target, text_field("name", string(*label, place("name")))});
+        const auto* port = track.find("midiInput");
+        const auto* saved = track.find("midiName");
+        const auto* channel = track.find("midiChannel");
+        if (port || saved || channel) {
+            const auto& route = std::ranges::find(project().tracks, TrackId{track.id}, &Track::id)->midi;
+            step(track.path, "tracks.set-midi-input", {target,
+                text_field("midiInput", port ? string(*port, place("midiInput")) : route.input),
+                text_field("midiName", saved ? string(*saved, place("midiName")) : route.name),
+                number_field("midiChannel", channel ? integer(*channel, place("midiChannel")) : route.channel)});
+        }
         if (const auto* role = track.find("role")) step(track.path, "tracks.set-role", {target, text_field("role", string(*role, place("role")))});
         if (const auto* recording = track.find("recording")) {
             const auto path = place("recording");

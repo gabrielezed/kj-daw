@@ -298,6 +298,8 @@ Project read_records(std::istream& stream, unsigned format) {
                                      record.integer<unsigned>(), record.integer<unsigned>(), record.integer<std::uint64_t>(),
                                      record.integer<std::uint64_t>(), record.integer<unsigned>()};
             project.relations.push_back(std::move(relation));
+        } else if (format >= 33 && kind == "midi-input" && track && track->clips.empty() && track->midi == MidiRoute{}) {
+            track->midi = {record.name(), record.name(), record.integer<unsigned>()};
         } else if (format >= 28 && kind == "role" && track && track->clips.empty()) {
             track->role = item_named<TrackRole>(track_roles, record.word());
         } else if (format >= 31 && kind == "input" && track && track->clips.empty()) {
@@ -490,6 +492,9 @@ void write_project(std::ostream& stream, const Project& project) {
         device_body(device);
         for (const auto& binding : device.audio_bindings)
             emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
+        if (track.midi != MidiRoute{})
+            emit([&](auto& line) { line << "midi-input " << std::quoted(track.midi.input) << ' '
+                << std::quoted(track.midi.name) << ' ' << track.midi.channel << '\n'; });
         if (track.role != TrackRole::none)
             emit([&](auto& line) { line << "role " << name_of(track.role) << '\n'; });
         if (track.input != TrackInput{})

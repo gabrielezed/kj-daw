@@ -15,9 +15,26 @@ void add(const Tone& tone, const void*, std::uint64_t offset, std::span<float> o
     }
 }
 
+void live_add(const Tone& tone, const void*, const NoteModulation& modulation, std::uint64_t offset,
+              std::span<float> output, std::span<float>) noexcept {
+    for (auto& sample : output) {
+        const auto moved = modulation.at(offset);
+        const auto ramp = std::min<std::uint64_t>({offset, tone.length - offset - 1, tone.fade});
+        sample += static_cast<float>(std::sin(tone.angle * moved.travel) * tone.level * moved.gain *
+                                     (static_cast<double>(ramp) / tone.fade));
+        ++offset;
+    }
+}
+
 PreparedNote prepare(NoteRequest note, double peak) {
     const auto hz = 440.0 * std::exp2((static_cast<double>(note.pitch) - 69) / 12);
     if (hz >= note.rate / 2.0) return {};
+    if (note.modulation.live) {
+        const auto fade = std::max(1u, note.rate / 200);
+        const auto end = note.held_frames + fade + 1;
+        return PreparedNote::make_modulated<Tone, live_add>(end,
+            {end, 2 * std::numbers::pi * hz / note.rate, peak * note.velocity / 127, fade}, {}, note.modulation, false);
+    }
     return PreparedNote::make<Tone, add>(note.held_frames, {note.held_frames,
         2 * std::numbers::pi * hz / note.rate, peak * note.velocity / 127, std::max(1u, note.rate / 200)});
 }

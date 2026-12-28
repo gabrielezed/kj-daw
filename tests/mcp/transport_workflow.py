@@ -41,6 +41,7 @@ async def verify(exe, reports):
             await call(legacy, "transport_control", session=session, action="play", error="permission")
             assert session == await connect(observer, "observer", ["transport.read"])
             assert "projectName" not in await call(observer, "session_status")
+            await call(observer, "midi_inputs", session=session, error="permission")
             await call(observer, "device_status", session=session, error="permission")
             await call(observer, "transport_control", session=session, action="seek", position_ticks=10,
                        error="permission")
@@ -72,6 +73,8 @@ async def verify(exe, reports):
                         await anyio.sleep(0.02)
 
             initial = await status()
+            ports = await call(operator, "midi_inputs", session=session)
+            assert ports["version"] == 1 and isinstance(ports["inputs"], list)
             device = await call(operator, "device_status", session=session)
             assert device["state"] == "uninitialized" and initial["positionTicks"] == 0
             assert initial["state"] == "stopped" and initial["positionSource"] == "requested"

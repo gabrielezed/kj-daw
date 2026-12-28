@@ -175,7 +175,7 @@ TEST_CASE("ITEM-001 the snap point is stored, compared and read by older files",
     std::stringstream file;
     write_project(file, *work.state.project);
     const auto text = file.str();
-    CHECK(text.starts_with("KJ-PROJECT 32\n"));
+    CHECK(text.starts_with("KJ-PROJECT 33\n"));
     CHECK(read_project(file).tracks[0].regions == work.items());
     // Format 29 has no such field, and refuses one.
     auto newer = text;
