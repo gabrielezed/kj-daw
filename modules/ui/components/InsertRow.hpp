@@ -2,6 +2,7 @@
 
 #include "../core/WorkspaceState.hpp"
 #include "../theme/Theme.hpp"
+#include "TagButton.hpp"
 
 namespace kj::ui {
 
@@ -81,6 +82,8 @@ private:
 class InsertRow final : public juce::TextButton {
 public:
     std::function<void()> menu; // Right-click.
+    TagText tag;                // What the effect is labelled with, at the right of its name.
+    const Palette* colors{};
 
     void attach(InsertDrag& reorder, std::size_t position) {
         drag = &reorder;
@@ -116,7 +119,15 @@ public:
             for (int i = 0; i < 6; ++i)
                 g.fillEllipse(8.0f + 4.0f * static_cast<float>(i % 2), static_cast<float>(getHeight()) * 0.5f - 5.5f + 4.0f * static_cast<float>(i / 2), 2.2f, 2.2f);
         }
-        ui::text(g, getButtonText(), getLocalBounds().withTrimmedLeft(22).withTrimmedRight(6), ink, 13);
+        auto area = getLocalBounds().withTrimmedLeft(22).withTrimmedRight(6);
+        if (colors && tag.shown.isNotEmpty()) {
+            // The name gives way first, but keeps half of the row.
+            const auto name = static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(font(13), getButtonText()))) + 2;
+            const auto left = area.removeFromLeft(std::min(name, area.getWidth() / 2));
+            paint_tag(g, tag, area.withTrimmedLeft(10), ink.withMultipliedAlpha(tag.outdated ? 0.6f : 0.85f), *colors);
+            area = left;
+        }
+        ui::text(g, getButtonText(), area, ink, 13);
     }
 
 private:

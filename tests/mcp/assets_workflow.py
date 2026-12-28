@@ -406,8 +406,19 @@ async def routing_entities(tool, base, track):
         op("sources.replace-control-range", source=source, control="cc64", start=0, end=960, points=[{"tick": 0, "value": 127}]),
         op("pattern-lanes.add", pattern=pattern, track=child, name="MCP Lane", source=source),
         op("pattern-placements.add", pattern=pattern, start=0),
+        op("devices.set-label", track=child, label="MCP pad"),
         op("master.set-gain", gain=-150)])
-    return edited["revision"]
+    # #244: a label says what an insert holds, and the reads say when that may have changed.
+    row = next(item for item in await pages(tool, "routing", edited["revision"]) if item["id"] == track)
+    slot = row["inserts"][-1]["id"]
+    label = await tool("commit_transaction", base=edited["revision"], operations=[
+        op("inserts.set-label", channel=track, slot=slot, label="MCP cabinet")])
+    changed = await tool("commit_transaction", base=label["revision"], operations=[
+        op("inserts.set", channel=track, slot=slot, value=610)])
+    rows = await pages(tool, "inserts", changed["revision"])
+    assert next(item for item in rows if item["slot"] == slot)["label"] == {
+        "text": "MCP cabinet", "current": False, "changed": "readable"}, rows
+    return changed["revision"]
 
 
 async def described_project(tool, base):

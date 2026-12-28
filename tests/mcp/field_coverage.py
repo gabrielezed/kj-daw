@@ -13,6 +13,7 @@ EXEMPT = {
     "project.next-ids": "identity allocators; clients receive created IDs in receipts",
     "assets.next-id": "identity allocator; clients receive created asset IDs in receipts",
     "device-blob": "opaque provider checkpoint; its size is public as opaqueBytes, its content is provider-owned",
+    "tag.marks": "fingerprints of the settings that a label describes; `current` and `changed` give what they mean",
 }
 
 PAGED = ("assets", "tempos", "meters", "sources", "resources", "routing", "patterns", "pattern_placements", "automation",
@@ -73,7 +74,7 @@ def compare(text, reads):
             return False
         return True
 
-    source = channel = device = lane = pattern = None
+    source = channel = device = lane = pattern = tagged = None
     bypassed = set()
     for line in text.splitlines():
         if not line or line.startswith("KJ-PROJECT"):
@@ -203,13 +204,19 @@ def compare(text, reads):
             if len(fields) > 5 and fields[5] != "0":
                 check(where + " key", {"source": fields[5], "pre": fields[6] == "1"}, row.get("key"))
             check(where + " kind", "processor" if fields[4] == "1" else "kernel", row.get("kind"))
-            device = row.get("device")
+            device, tagged = row.get("device"), row
         elif record == "insert-device" and arity(fields, 4, record):
             check(where + " device type", fields[0], (device or {}).get("deviceType"))
             check(where + " schema", int(fields[1]), (device or {}).get("schema"))
             check(where + " opaque bytes", int(fields[3]), (device or {}).get("opaqueBytes"))
         elif record == "insert-audio" and arity(fields, 2, record):
             check(where + " asset", fields[1], (device or {}).get("audioBindings", {}).get(fields[0]))
+        elif record in ("insert-label", "insert-preset", "instrument-label", "instrument-preset") and arity(fields, 3, record):
+            owner, kind = record.split("-")
+            tag = (tagged if owner == "insert" else resources.get(channel[1], {}).get("instrument", {})).get(kind, {})
+            check(where + " text", fields[0], tag.get("text" if kind == "label" else "name"))
+            # EXEMPT["tag.marks"]: zero marks are never current.
+            check(where + " current", True, tag.get("current") in ((False,) if fields[1:] == ["0", "0"] else (True, False)))
         elif record == "clip" and arity(fields, 5, record):
             row = by_id(reads["ordinary_clips"].get(channel[1] if channel else "", [])).get(fields[0], {})
             check(where + " name", fields[1], row.get("name"))

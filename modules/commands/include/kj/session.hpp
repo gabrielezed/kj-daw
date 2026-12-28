@@ -134,6 +134,10 @@ struct SetInsert { std::uint64_t channel; SlotId slot; int value; };
 struct SetInsertKey { std::uint64_t channel; SlotId slot; InsertKey key; }; // Key channel zero removes the key.
 struct BindInsertAudio { std::uint64_t channel; SlotId slot; std::string binding; AudioAssetId asset; }; // Asset zero clears.
 struct SetInsertNotes { std::uint64_t channel; SlotId slot; TrackId source; }; // Source zero is the insert's own track.
+// ADR-105: words about the settings of a device as they are now. An empty text removes them. `outdated` says that the
+// settings may have changed since, as when a label is copied from another version of the project.
+struct SetInsertLabel { std::uint64_t channel; SlotId slot; std::string text; bool outdated{}; };
+struct SetDeviceLabel { TrackId track; std::string text; bool outdated{}; };
 struct SetInsertParameter {
     std::uint64_t channel;
     SlotId slot;
@@ -270,7 +274,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions,
                              SetRegionSnap, PlaceAudioRegion, AlignAudioRegion, DuplicateAudioRegion, RepeatAudioRegion,
                              AddInstrumentFromItem,
-                             InvokeDeviceOperation, InvokeInsertOperation, ApplyDevicePreset, ApplyInsertPreset,
+                             InvokeDeviceOperation, InvokeInsertOperation, ApplyDevicePreset, ApplyInsertPreset, SetDeviceLabel, SetInsertLabel,
                              AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker,
                              SetMidiInput, SetTrackRole, AddRelation, SetRelationState, SetRelationNote, MeasureRelation, RemoveRelation>;
 using Revision = std::uint64_t;

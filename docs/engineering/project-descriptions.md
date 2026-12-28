@@ -34,9 +34,9 @@ A description states how the mix should be. KJ finds the fewest operations that 
 | Entry | Fields |
 | --- | --- |
 | Group | `as`, `id`, `name`, `gain`, `effectsBypass`, `inserts`, `automation`, `remove` |
-| Track | the same, and `parent`, `pan`, `mute`, `solo`, `inverted`, `role`, `output`, `sends` (`to`, `gain`, `pre`, `enabled`, `remove`) or `send` (`to`, `gain`), `instrument` (`type`, `audio`, `parameters`) |
+| Track | the same, and `parent`, `pan`, `mute`, `solo`, `inverted`, `role`, `output`, `sends` (`to`, `gain`, `pre`, `enabled`, `remove`) or `send` (`to`, `gain`), `instrument` (`type`, `audio`, `parameters`, `label`) |
 | Master | `gain`, `effectsBypass`, `inserts`, `automation` |
-| Insert | `as`, `id`, `type`, `value`, `bypass`, `parameters`, `key` (`source`, `pre`), `audio` (binding names with an asset, or `null` to clear), `notes` (a track, or `null` for the own one), `remove` |
+| Insert | `as`, `id`, `type`, `value`, `bypass`, `parameters`, `key` (`source`, `pre`), `audio` (binding names with an asset, or `null` to clear), `notes` (a track, or `null` for the own one), `label`, `remove` |
 | Automation lane | `insert`, `parameter`, `points` with `tick`, `value` and optional `curve` |
 
 - Gains, pan and automation values use the units of the matching operations, such as centi-dB for `gain`. Parameter values are numbers, booleans, the label of a choice, or a number with its unit.
@@ -47,6 +47,7 @@ A description states how the mix should be. KJ finds the fewest operations that 
 - Listed inserts take the listed order. Other inserts and all existing tracks keep their place.
 - `sends` matches entries by their group and keeps those it does not list. `send` describes a track with one send, `null` for none, and cannot stand beside `sends`.
 - A lane holds all its points. An empty list removes the lane.
+- `label` says what KJ cannot read in a device and is written after its settings. `null` removes it ([ADR-105](../decisions/0105-device-labels.md)).
 - `audio` binds project assets to the instrument, for example `{"sample": "Kick 01"}`.
 
 ## Answer
