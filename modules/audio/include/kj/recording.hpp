@@ -30,6 +30,9 @@ std::uint64_t longest_take_frames(unsigned channels) noexcept;
 
 class TakeRecorder {
 public:
+    // A take that runs through a loop (ADR-117). The first pass begins `delay` frames after the first sample, which may be negative.
+    // When the take ends inside a later pass that has lasted for `least` frames, silence completes that pass.
+    struct Passes { std::int64_t delay{}; std::uint64_t length{}, least{}; };
     struct Options {
         std::filesystem::path folder;    // Exists, on a local disk.
         std::string stem;                // Of the file names, plain ASCII. The recorder adds the position of the source.
@@ -37,6 +40,7 @@ public:
         std::vector<TakeSource> sources; // 1 to 64, each mono or stereo.
         std::uint64_t limit{~std::uint64_t{}}; // Frames. Never more than longest_take_frames().
         double queue_seconds{10};        // How long the disk may stall before audio is lost.
+        Passes passes{};                 // A length of zero means that the take has none.
         std::function<void()> before_write{}; // Runs on the worker before each write. It may throw, as a full disk does.
     };
     struct Take { TakeSource source; std::filesystem::path file; };
@@ -64,6 +68,7 @@ public:
     const std::vector<Take>& takes() const noexcept { return takes_; }
     std::uint64_t written() const noexcept { return written_; } // Frames in each file.
     std::uint64_t lost() const noexcept { return lost_; }       // Of those, replaced by silence because the queue was full.
+    std::uint64_t completed() const noexcept { return completed_; } // Of those, silence that completes the last pass.
     bool reached_limit() const noexcept { return full_.load(std::memory_order_relaxed); }
     const std::string& failure() const noexcept { return failure_; }
 
@@ -74,7 +79,8 @@ private:
 
     void run(std::stop_token);
     void write_audio(std::uint64_t frames);
-    void write_silence(std::uint64_t frames);
+    std::uint64_t write_silence(std::uint64_t frames); // How many the disk took.
+    void complete_pass();
 
     Options options_;
     std::vector<Take> takes_;
@@ -87,7 +93,7 @@ private:
     std::atomic<std::uint64_t> received_{}, missing_{};     // `missing_` is the gap that still waits at the end.
     std::atomic<bool> ended_{}, failed_{}, ready_{}, full_{};
     std::uint64_t pending_gap_{}, tail_{~std::uint64_t{}};  // Audio thread.
-    std::uint64_t written_{}, lost_{};                      // Worker.
+    std::uint64_t written_{}, lost_{}, completed_{};                      // Worker.
     std::string failure_;
     std::jthread worker_;
 };
@@ -101,6 +107,23 @@ struct TakePlacement {
     bool operator==(const TakePlacement&) const = default;
 };
 std::optional<TakePlacement> place_take(const TempoIndex& timing, Tick origin, std::int64_t delay, std::uint64_t frames);
+
+// ADR-117: how much of the arrangement a take covers. It covers everything that is played, a range with music before and after it,
+// or a range that repeats, where every pass becomes a take of one item.
+enum class RecordingMode { free, punch, loop };
+
+// The part of a take that answers `from` to `to`. Its first sample arrived with the arrangement frame `began`.
+std::optional<TakePlacement> place_take(const TempoIndex& timing, Tick from, Tick to, std::uint64_t began, std::int64_t delay,
+                                        std::uint64_t frames);
+
+// Where the whole passes of a loop begin in a recording of `frames`, the newest `most` of them, in the order they were played.
+// The last pass that was played to its end is the chosen one. Empty when no pass is whole.
+struct LoopTakes {
+    std::vector<std::uint64_t> offsets;
+    std::uint32_t chosen{};
+    std::uint64_t passes{}; // Whole ones, with those that `most` leaves out.
+};
+LoopTakes loop_takes(std::int64_t delay, std::uint64_t length, std::uint64_t frames, std::uint64_t completed, std::size_t most);
 
 // The recordings of this process, in a folder of its own that stays locked while it runs. Recordings of a KJ that ended
 // before their project was saved move here when the store opens.

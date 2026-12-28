@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- #197: **punch and loop recording**. Drag on the ruler to select a range and light **PUNCH** or **LOOP** beside the metronome. Punch plays up to one bar before the range, replaces only what is inside it and stops by itself. Loop repeats the range until you stop, and every pass becomes a take of one item: **T** steps through them. The old recording is silent while you replace it and stays under the new one, muted. One Undo removes everything. A take that starts where the arrangement ends no longer lands at the beginning ([ADR-117](docs/decisions/0117-punch-and-loop-recording.md)). Not yet tried with real interfaces.
 - #171: two more parts of Settings. **Projects** chooses whether KJ starts with a new project or the one you used last, beside autosave and the projects folder. **Agents** turns local access and system notifications on or off, lists the connected clients with what they may do, and can enable local access at every start. That is off unless you choose it, and you still answer every connection request.
 - KJ no longer crashes when you close it while it listens to a sound of the library.
 - #254: **instrument mode**. Press **Ctrl+K** or click the **KEYS** lamp in the transport, and the computer keyboard plays the selected track wherever you clicked last: arrangement, mixer, instrument panel or Piano Roll. Note keys no longer trigger shortcuts while it is on. The lamp shows the track and the octave. The mode replaces the **Keys** button of the Piano Roll and is off when KJ starts.

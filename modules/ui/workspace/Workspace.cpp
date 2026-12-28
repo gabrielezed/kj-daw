@@ -72,7 +72,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     setWantsKeyboardFocus(true);
     setLookAndFeel(&theme);
     for (juce::Component* component : std::initializer_list<juce::Component*>{
-         &menu, &arrangement, &roll, &splitter, &start_button, &end_button, &play_button, &stop_button, &take_button, &click_button, &add_button,
+         &menu, &arrangement, &roll, &splitter, &start_button, &end_button, &play_button, &stop_button, &take_button, &click_button, &punch_button, &loop_button, &add_button,
          &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out, &keys_button, &record_button,
          &piano_button, &patterns_button, &assets_button, &library_button, &conductor_button, &audio_button, &snap, &tool, &lane_height,
          &position, &elapsed, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
@@ -124,6 +124,13 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     click_button.setComponentID("transport-click");
     take_button.onClick = [this] { dispatch(record_audio); };
     click_button.onClick = [this] { dispatch(metronome_click); };
+    punch_button.setComponentID("transport-punch");
+    loop_button.setComponentID("transport-loop");
+    punch_button.onClick = [this] { dispatch(punch_recording); };
+    loop_button.onClick = [this] { dispatch(loop_recording); };
+    punch_button.setTitle("Punch recording");
+    loop_button.setTitle("Loop recording");
+    punch_button.warns = loop_button.warns = true;
     click_button.setTitle("Metronome");
     click_button.setTooltip("Metronome. It is not recorded and not exported");
     arrangement.arm_track = [this](TrackId track, bool list, juce::Component& at) { arm_track(track, list, at); };
@@ -606,6 +613,15 @@ void Workspace::resized() {
     // The elapsed time gives way first.
     const bool tight = getWidth() < 1000;
     for (auto* button : {&start_button, &end_button, &play_button, &stop_button, &take_button, &click_button}) place(*button, transport_row, tight ? 40 : 44);
+    // Narrow windows offer both modes in the Audio menu alone.
+    const bool modes = getWidth() >= 1180;
+    punch_button.setVisible(modes);
+    loop_button.setVisible(modes);
+    if (modes) {
+        auto lamps = transport_row.removeFromLeft(142).reduced(2, 6);
+        punch_button.setBounds(lamps.removeFromLeft(72).reduced(1, 0));
+        loop_button.setBounds(lamps.reduced(1, 0));
+    }
     transport_row.removeFromLeft(tight ? 4 : 10);
     const int space = getWidth() >= 1050 ? 20 : 0;
     transport_row.removeFromLeft(space);
@@ -999,7 +1015,9 @@ void Workspace::timerCallback() {
     const auto now = transport.position();
     const auto preview = transport.pattern_context();
     const auto in_arrangement = preview.value == 0;
-    playback_target.setText(transport.counting() ? "COUNT" : transport.midi_pass() ? "MIDI REC" : transport.recording() ? "REC" : in_arrangement ? "SONG" : "PATTERN", juce::dontSendNotification);
+    playback_target.setText(transport.counting() ? "COUNT" : transport.midi_pass() ? "MIDI REC" :
+                            transport.recording_pass() ? "TAKE " + juce::String(static_cast<juce::int64>(transport.recording_pass())) :
+                            transport.recording() ? "REC" : in_arrangement ? "SONG" : "PATTERN", juce::dontSendNotification);
     if (arrangement.show_arrangement_playhead != in_arrangement || (in_arrangement && arrangement.playhead != now)) {
         arrangement.show_arrangement_playhead = in_arrangement;
         if (in_arrangement) arrangement.playhead = now;
@@ -1195,6 +1213,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
                   !pending_midi && (!transport.recording() || transport.midi_pass()));
         m.addItem(replace_midi, "Replace MIDI in Recorded Range", !transport.recording() && !pending_midi, replace_input);
         if (pending_midi) m.addItem(recover_midi, "Recover MIDI as New Clip on Selected Track");
+        m.addItem(punch_recording, "Punch In and Out at Time Selection", !transport.recording(), transport.recording_mode == RecordingMode::punch);
+        m.addItem(loop_recording, "Loop Time Selection into Takes", !transport.recording(), transport.recording_mode == RecordingMode::loop);
         m.addItem(count_recording, "Count One Bar Before Recording", !transport.recording(), transport.count_in);
         m.addItem(metronome_click, "Metronome", true, transport.metronome.load());
         m.addSeparator();
@@ -1464,6 +1484,8 @@ void Workspace::dispatch(int action) {
         else if (action == replace_midi && !transport.recording() && !pending_midi) replace_input = !replace_input;
         else if (action == recover_midi) finish_midi(true);
         else if (action == count_recording && !transport.recording()) transport.count_in = !transport.count_in;
+        else if (action == punch_recording) set_recording_mode(RecordingMode::punch);
+        else if (action == loop_recording) set_recording_mode(RecordingMode::loop);
         else if (action == record_audio) toggle_recording();
         else if (action == metronome_click) set_metronome(!transport.metronome.load());
         else if (action == devices) show_settings("Audio");
