@@ -90,7 +90,7 @@ Queued cancellation discards inputs without starting work. Running cancellation 
 | `render.submit` | `revision\|candidate\|run baseRevision sampleRateHz full\|ticks [startTick endTick] [runId]` |
 | `analysis.submit` | `renderId waveformBins full\|frames [startFrame endFrame] [analyzers all\|ID,... [bars] [events] [compare renderId\|stems trackId,...]]` |
 | `analysis.tracks` | `baseRevision sampleRateHz full\|ticks\|section [startTick endTick \| "section"] barsPerSection all\|ID,... [trackId,...]` |
-| `analysis.asset` | `baseRevision assetId full\|frames [startFrame endFrame] [summary [phraseOffset]]` |
+| `analysis.asset` | `baseRevision assetId full\|frames [startFrame endFrame] [summary [phraseOffset]] [cuts [cutOffset]]` |
 | `analysis.fit` | `baseRevision regionId milliBpm\|0 [trackId,...]` |
 | `render.list`, `analysis.list` | — |
 | `render.status`, `analysis.status` | `jobId` |

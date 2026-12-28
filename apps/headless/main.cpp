@@ -64,7 +64,7 @@ constexpr auto usage =
     "kj-headless query PROJECT KIND [NAME=VALUE...]\n"
     "kj-headless list-assets PROJECT [AFTER_ID LIMIT]\n"
     "kj-headless item-levels PROJECT\n"
-    "kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]]\n"
+    "kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]] [--cuts [OFFSET LIMIT]]\n"
     "kj-headless fit PROJECT REGION_ID [--base TRACK[,TRACK...]] [--bpm BPM]\n"
     "kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS\n"
     "kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS\n"
@@ -681,22 +681,42 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 2 && op == "item-levels") {
         write_project_item_levels(std::cout, load_project(path(args[1])));
         std::cout << '\n';
-    } else if (op == "analyze-asset" && size >= 3 && size <= 8) {
-        const auto summary = std::ranges::find(args, "--summary");
-        const auto given = static_cast<std::size_t>(summary - args.begin()), page = args.size() - given;
-        if ((given != 3 && given != 5) || (page != 0 && page != 1 && page != 3))
-            throw Error(ErrorCode::format, "Usage: analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]]");
-        std::optional<SamplePage> phrases;
-        if (page) phrases = page == 3 ? SamplePage{number(summary[1]), number(summary[2])} : SamplePage{0, sample_phrase_page};
-        if (phrases && (phrases->limit == 0 || phrases->limit > sample_phrase_page))
-            throw Error(ErrorCode::limit, "Pages contain between 1 and " + std::to_string(sample_phrase_page) + " phrases");
+    } else if (op == "analyze-asset" && size >= 3 && size <= 11) {
+        const auto analyze_usage = "Usage: analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]] [--cuts [OFFSET LIMIT]]";
+        std::size_t at = 3;
+        std::optional<FrameRange> given_range;
+        if (at < args.size() && args[at] != "--summary" && args[at] != "--cuts") {
+            if (at + 1 >= args.size()) throw Error(ErrorCode::format, analyze_usage);
+            given_range = FrameRange{number(args[at]), number(args[at + 1])};
+            at += 2;
+        }
+        std::optional<SamplePage> phrases, cuts;
+        while (at < args.size()) {
+            const auto flag = args[at++];
+            const bool is_summary = flag == "--summary", is_cuts = flag == "--cuts";
+            if ((!is_summary && !is_cuts) || (is_summary && phrases) || (is_cuts && cuts))
+                throw Error(ErrorCode::format, analyze_usage);
+            const auto max_page = is_summary ? sample_phrase_page : sample_cut_page;
+            SamplePage page{0, max_page};
+            if (at < args.size() && args[at] != "--summary" && args[at] != "--cuts") {
+                if (at + 1 >= args.size() || args[at + 1] == "--summary" || args[at + 1] == "--cuts")
+                    throw Error(ErrorCode::format, analyze_usage);
+                page = {number(args[at]), number(args[at + 1])};
+                at += 2;
+            }
+            if (page.limit == 0 || page.limit > max_page)
+                throw Error(ErrorCode::limit, "Pages contain between 1 and " + std::to_string(max_page) +
+                                                  (is_summary ? " phrases" : " cuts"));
+            (is_summary ? phrases : cuts) = page;
+        }
         const auto project = load_project(path(args[1]));
         const auto content = available_asset(project, {number(args[2])});
         const auto& media = content->metadata();
-        const auto range = given == 5 ? FrameRange{number(args[3]), number(args[4])} : FrameRange{0, media.frames};
+        const auto range = given_range.value_or(FrameRange{0, media.frames});
         std::cout << std::setprecision(10);
         write_sample_analysis(std::cout, analyze_sample({content->samples(), media.rate, media.channels, range},
-                                                        sample_context(*find_asset(project, {number(args[2])}))), phrases);
+                                                        sample_context(*find_asset(project, {number(args[2])}))),
+                              phrases, cuts);
         std::cout << '\n';
     } else if (op == "fit" && size >= 3 && size % 2 == 1 && size <= 7) {
         FitRequest request{{number(args[2])}};

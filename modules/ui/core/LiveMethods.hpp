@@ -212,7 +212,7 @@ inline constexpr struct MethodInfo {
     {"render.release", "audio.render", "jobId"},
     {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames|section [startFrame endFrame | \"section\"] [analyzers all|ID,... [bars] [events] [compare renderId|stems trackId,...]]"},
     {"analysis.tracks", "audio.analyze", "baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] barsPerSection all|ID,... [mixOnly | trackId,...] [+ KJ-EDIT batch for candidate]"},
-    {"analysis.asset", "audio.analyze", "baseRevision assetId full|frames [startFrame endFrame] [summary [phraseOffset]]"},
+    {"analysis.asset", "audio.analyze", "baseRevision assetId full|frames [startFrame endFrame] [summary [phraseOffset]] [cuts [cutOffset]]"},
     {"analysis.fit", "audio.analyze", "baseRevision regionId milliBpm|0 [trackId,...]"},
     {"analysis.list", "audio.analyze", ""},
     {"analysis.status", "audio.analyze", "jobId"},
@@ -451,7 +451,8 @@ inline juce::Array<var> method_fields(Method method) {
             return result;
         };
         return {base, field("assetId", "id"), choices("range", {"full", "frames"}), frame("startFrame"), frame("endFrame"),
-            field("summary", "flag", true), field("phraseOffset", "integer", true)};
+            field("summary", "flag", true), field("phraseOffset", "integer", true),
+            field("cuts", "flag", true), field("cutOffset", "integer", true)};
     }
     case analysis_fit: {
         auto tempo = field("milliBpm", "integer");

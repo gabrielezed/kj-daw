@@ -6,9 +6,9 @@ What a recorded sample contains musically: notes, likely keys, scales, phrases, 
 | --- | --- |
 | Desktop, Sampler | **Analyze** in the Analysis panel under a sampler's waveform, over the played part |
 | Desktop, audio items | **Analyze** in Item Properties (F2), over the part of the recording that the item plays. No instrument is needed |
-| Live | `analysis.asset`: `baseRevision assetId full\|frames [startFrame endFrame] [summary [phraseOffset]]`, then the [analysis job methods](render-analysis.md#live-methods) |
-| MCP | `kj_analyze_asset` (`summary`, `phrase_offset`), then `kj_audio_job` with kind analysis |
-| Headless | `kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]]` |
+| Live | `analysis.asset`: `baseRevision assetId full\|frames [startFrame endFrame] [summary [phraseOffset]] [cuts [cutOffset]]`, then the [analysis job methods](render-analysis.md#live-methods) |
+| MCP | `kj_analyze_asset` (`summary`, `phrase_offset`, `cuts`, `cut_offset`), then `kj_audio_job` with kind analysis |
+| Headless | `kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]] [--cuts [OFFSET LIMIT]]` |
 
 The live job result holds `source` (session, revision and asset) and `sample`. Every frame is a position in the asset at its own rate.
 
@@ -26,13 +26,13 @@ The live job result holds `source` (session, revision and asset) and `sample`. E
 | `scales` | Every set of seven notes that holds nearly all of the sound, best first: `names` (the same notes as major, minor, modes or harmonic minor), `notes`, `insidePercent`, `outside` (heard, not in the scale) and `unused` (in the scale, never heard) |
 | `phrases` | Sounding stretches with at least 150 ms of pause between them |
 | `bar`, `beat`, `beats` | On phrases and, without `beats`, on cuts, once the tempo is confirmed. Bar 1 starts at the confirmed first beat; a pickup lies in bar 0 |
-| `summary` | On request, instead of note segments, phrases and cuts: pages of up to 128 phrases with `total`, `offset`, `nextOffset` and `items`. Each has its range, position, `lowest` and `highest` note, and per `bar` up to four main `notes` with their percent |
-| `cuts.items` | `frame`, `kind` (`phrase` or `note`) and `strength`: 50 to 100 for a phrase, growing with the pause, below 50 for a note or attack |
+| `summary` | On request, instead of note segments and unpaged phrases: pages of up to 128 phrases with `total`, `offset`, `nextOffset` and `items`. Each has its range, position, `lowest` and `highest` note, and per `bar` up to four main `notes` with their percent |
+| `cuts` | Proposed cuts with `total`, `truncated`, `items` (`frame`, `kind` as `phrase` or `note`, and `strength`: 50 to 100 for a phrase, growing with the pause, below 50 for a note or attack). Unpaged replies return up to 1,024 cuts with `offset`, `nextOffset` and, when `truncated` is true, `coveredEndFrame` (the last frame covered by the kept cuts). Requesting `cuts` pages all cuts in order (256 per page in live/MCP, also past 1,024) with `offset` and `nextOffset`, omitting raw note segments and unpaged phrases; it can be used alone or with `summary`. `summary` alone leaves `cuts.items` empty with the real `total` |
 | `tempo.confirmed` | `bpm`, `firstBeatFrame` and `beatsPerBar` that somebody confirmed, or null |
-| `tempo.candidates` | Up to three: `bpm`, `confidence` (0 to 100, how regularly attacks repeat), `firstBeatFrame`, `loopBeats` (the length in quarters when the range holds whole bars, or null), `firstBarFrame`, `beatsPerBar` and `origin`: `rhythm`, `length` (also a whole loop), `file` (also written in the name or file) or `voice` (note starts alone, a weak hint) |
+| `tempo.candidates` | Up to three, ordered best first by `score`: `bpm`, `confidence` (0 to 100, how regularly attacks repeat), `score` (the ranking score that decides the order, combining `confidence` with tempo preference, loop-length fit, beat alignment and matching file/name hints; unbounded above 100), `firstBeatFrame`, `loopBeats` (the length in quarters when the range holds whole bars, or null), `firstBarFrame`, `beatsPerBar` and `origin`: `rhythm`, `length` (also a whole loop), `file` (also written in the name or file) or `voice` (note starts alone, a weak hint). Follow the candidate order (or `score`), not `confidence`: a half- or double-tempo candidate can have a higher `confidence` while ranking lower |
 | `tempo.variable` | When the tempo moves: `slowestBpm`, `fastestBpm` and `beatFrames`. Null otherwise |
 
-Lists carry `total` and `truncated`. Limits: 600 seconds, 2,048 segments and 1,024 cuts. Notes shorter than 60 ms are not reported, and up to 50 ms of unpitched sound right before a note, such as a consonant, belongs to it. A part is silent below -60 dBFS or 50 dB under the loudest moment. A pause lies 30 dB under the loud parts, or just above louder background noise.
+Lists carry `total` and `truncated`. Limits: 600 seconds, 2,048 unpaged segments and 1,024 unpaged cuts (paged cuts reach every cut in the analyzed range). Notes shorter than 60 ms are not reported, and up to 50 ms of unpitched sound right before a note, such as a consonant, belongs to it. A part is silent below -60 dBFS or 50 dB under the loudest moment. A pause lies 30 dB under the loud parts, or just above louder background noise.
 
 ## Confirming the tempo
 

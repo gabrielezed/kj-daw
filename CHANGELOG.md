@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- #220 (cuts and tempo order): sample analysis now pages all proposed cuts (`--cuts`, `cuts` and `cut_offset`), including past 1,024 cuts, reports `coveredEndFrame` when an unpaged cut list is truncated, and publishes `score` on `tempo.candidates` so callers can see what determines candidate order alongside `confidence`.
 - #245: an open plug-in window with changes no longer stops an agent from rendering or measuring. The agent hears the saved settings and is told which windows it did not hear. An export asks whether to apply the changes first. When an edit has to wait, KJ names the track, the slot and the plug-in, and the footer shows which agent waits, with **Apply** and **Close** ([ADR-100](docs/decisions/0100-open-plug-in-windows-and-agents.md)).
 - #243: agents can measure the loudness and peaks of a whole song without a file, also for changes that nobody has committed (`kj_analyze_tracks` with `mix_only` and `operations`, `analyze --table mix`). Two minutes with 40 effects now fit in one render, and a range that is too long is answered with the longest one that fits.
 - #228: shorter replies for agents. `inserts` finds an effect among all tracks in one read, `instruments` lists only what differs from the defaults, `short` returns a brief receipt, and `detail: "short"` sends repeated choices once. Clients that do not ask get the same replies as before ([ADR-099](docs/decisions/0099-short-replies.md)).
