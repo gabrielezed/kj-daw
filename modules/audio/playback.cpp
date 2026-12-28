@@ -702,6 +702,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
                 });
                 if (lane == plan.effect_lanes.end()) continue;
                 stages.push_back({{}, lane->get()});
+                stages.back().slot = slot.id;
                 const auto played = slot.notes.value ? slot.notes : TrackId{owner};
                 if (const auto feed = std::ranges::find(plan.note_feeds, played, &NoteFeed::track);
                     lane->get()->note_input && feed != plan.note_feeds.end())
@@ -721,6 +722,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
             const auto found = std::ranges::find(plan.effects, slot.type, &EffectProvider::id);
             if (found == plan.effects.end()) continue;
             stages.push_back({(*found)->checked_kernel(slot.value), nullptr});
+            stages.back().slot = slot.id;
         }
         return stages;
     };
@@ -995,6 +997,15 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         }
     } processor_block(plan);
     bool timing_valid = true;
+    const auto load_start = [&](const LoadMeter* load) {
+        return load && work.available_nanos ? Clock::now() : Clock::time_point{};
+    };
+    const auto load_end = [&](LoadMeter* load, Clock::time_point start) {
+        if (load && work.available_nanos)
+            load->add(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()));
+    };
+    if (work.available_nanos)
+        for (const auto& load : mix.loads) load->begin(work.callback, work.available_nanos);
     const auto last = first + std::min<std::uint64_t>(left.size(), end - first);
     constexpr auto none = std::numeric_limits<std::uint16_t>::max();
     static_assert(MixScratch::block_occurrences < none && playback_max_tracks < none);
@@ -1056,6 +1067,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         std::ranges::fill(key.audio.right, 0.0f);
     }
     const auto apply = [&](const EffectStage& stage, std::span<float> a, std::span<float> b) {
+        const auto started = load_start(stage.load);
         if (stage.lane) {
             std::span<float> key_left, key_right;
             if (stage.key < mix.keys.size()) {
@@ -1071,6 +1083,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 timing_valid = false;
         }
         else stage.kernel.process(stage.kernel.coefficient, a, b);
+        load_end(stage.load, started);
     };
     const auto smoothing = ramp.elapsed < ramp.duration;
     const auto position = [&ramp](std::size_t sample) {
@@ -1147,6 +1160,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         std::ranges::fill(mono, 0.0f);
         auto other = stereo || folder ? std::span(work.right).first(left.size()) : mono;
         if (wide) std::ranges::fill(other, 0.0f);
+        const auto instrument_start = load_start(route.load);
         for (auto index = work.first[channel]; index != none; index = work.next[index]) {
             const auto& voice = plan.voices[work.voice[index]];
             const auto start = std::max(first, voice.begin);
@@ -1161,6 +1175,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             if (!process_track(plan, *processor, mix.points, first, mono.first(count), other.first(count), work))
                 timing_valid = false;
         }
+        load_end(route.load, instrument_start);
         if (audio) {
             if (!plugin && !wide) std::ranges::copy(mono, other.begin());
             for (; region < last_region; ++region) {

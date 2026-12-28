@@ -345,6 +345,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                 report("The device has changed or is busy. Check its current status.");
         } catch (const std::exception& e) { report(error_text(e)); }
     };
+    fx_chain.load = [this](std::uint64_t owner, SlotId slot) { return transport.load(owner, slot); };
     instrument_editor.restart = fx_chain.restart;
     fx_chain.apply = [this](Command command, Revision base) {
         try { state.commit(std::span(&command, 1), base); }

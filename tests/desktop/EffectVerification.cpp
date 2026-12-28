@@ -21,6 +21,18 @@ Type* control(juce::Component& parent, const juce::String& name) {
     }
     return nullptr;
 }
+// 3 ms for each block of the mix. A callback of 10 ms has two.
+class SlowEffect final : public RetainedProcessor {
+public:
+    ProcessorTiming activate() override { return {}; }
+    void reset() noexcept override {}
+    void process(ProcessorContext, std::span<const ProcessorEvent>, std::span<float>, std::span<float>) noexcept override {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(3);
+        while (std::chrono::steady_clock::now() < until) {}
+    }
+    void deactivate() noexcept override {}
+    DeviceState capture() const override { return {}; }
+};
 } // namespace
 
 bool Workspace::verify_effect_panel(const juce::File& folder) {
@@ -678,6 +690,56 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         picture("ir-loader");
         theme.apply(dark);
         close_fx_editor();
+
+        // ADR-103: a device that is slow on purpose stands out in the FX chain and in the mixer.
+        auto slow = std::make_shared<InstrumentProvider>();
+        slow->id = "test.slow";
+        slow->name = "Slow Effect";
+        slow->schema = 1;
+        slow->create_processor = [](const DeviceState&, ProcessorSetup) { return std::make_unique<SlowEffect>(); };
+        const_cast<DeviceCatalog&>(state.devices).admit_effect(std::move(slow));
+        state.commit({AddInsert{track.value, "kj.eq", 0}, AddInsert{track.value, "test.slow", 0}});
+        ready();
+        transport.seek({});
+        play(120);
+        const auto& chain = state.view.project->tracks.front().inserts;
+        const auto heavy = transport.load(track.value, chain.back().id);
+        require(heavy && heavy->average >= 0.55f && heavy->worst >= heavy->average, "The slow effect does not show its load");
+        for (const auto& item : chain) {
+            const auto load = transport.load(track.value, item.id);
+            require(load && (item.id == chain.back().id || load->average < heavy->average / 2), "A neighbor of the slow effect has no load or a wrong one");
+        }
+        const auto played = transport.load(track.value, {});
+        require(played && played->average < heavy->average / 2, "The instrument has no load or a wrong one");
+        fx_chain.setSize(500, 440);
+        fx_chain.show(track.value);
+        const std::function<int(juce::Component&)> readouts = [&](juce::Component& parent) {
+            int found = 0;
+            for (auto* child : parent.getChildren()) {
+                if (auto* readout = dynamic_cast<LoadReadout*>(child); readout && readout->isVisible() && readout->getWidth() > 60) ++found;
+                found += readouts(*child);
+            }
+            return found;
+        };
+        require(readouts(fx_chain) == static_cast<int>(chain.size()), "An effect of the chain does not show its load");
+        mixer.setSize(700, 560);
+        mixer.refresh();
+        mixer.tick(transport);
+        auto* effects = control<juce::TextButton>(mixer, "FX");
+        require(effects && effects->getTooltip().contains("CPU"), "The mixer does not show the load of the effects");
+        for (const bool darker : {false, true}) {
+            theme.apply(darker);
+            fx_chain.sendLookAndFeelChange();
+            mixer.sendLookAndFeelChange();
+            capture(darker ? "load-chain-dark" : "load-chain-light", 2, fx_chain);
+            capture(darker ? "load-mixer-dark" : "load-mixer-light", 2, mixer);
+        }
+        theme.apply(dark);
+        // A bypassed effect does not run, so it shows none.
+        state.commit({BypassInsert{track.value, chain.back().id, true}});
+        ready();
+        fx_chain.refresh();
+        require(readouts(fx_chain) == static_cast<int>(state.view.project->tracks.front().inserts.size()) - 1, "A bypassed effect shows a load");
         transport.stop();
         std::cout << "PASS live effect panel\n";
         return true;

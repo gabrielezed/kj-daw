@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/playback.hpp>
+#include <map>
 #include <thread>
 
 namespace kj::ui {
@@ -15,6 +16,15 @@ struct HostingRecord {
     const char* reason;
     std::uint64_t faults{}, underruns{};
     bool restartable{};
+    std::optional<DeviceLoad> load{};
+};
+
+// ADR-103: a measured device of the live mix. Slot zero is the instrument of the track.
+struct LoadRecord {
+    std::uint64_t channel;
+    SlotId slot;
+    std::string type;
+    DeviceLoad load;
 };
 
 inline const char* fault_reason(ProcessorFault fault) noexcept {
@@ -80,6 +90,9 @@ class DeviceHosting {
         std::vector<DeviceParameter> listening{}; // ADR-067: what differs from the defaults. Never part of a project.
     };
     std::vector<Slot> slots;
+    // The meters of the published mix. They outlive its replacements while the same device stays in the slot.
+    struct Load { std::string type; std::shared_ptr<LoadMeter> meter; };
+    std::map<std::pair<std::uint64_t, std::uint64_t>, Load> loads;
 
     static const std::vector<Insert>* chain(const Project& project, std::uint64_t channel) {
         if (!channel) return &project.master_inserts;
@@ -154,7 +167,7 @@ public:
         }
     }
     bool drained() { cancel(); return !job; }
-    void clear() { cancel(); slots.clear(); }
+    void clear() { cancel(); slots.clear(); loads.clear(); }
 
     void observe(const Project& project, const DeviceCatalog& devices) {
         std::vector<Slot> next;
@@ -223,6 +236,49 @@ public:
             b.dirty = false;
             if (lane->instance) for (const auto& [id, value] : b.listening) lane->instance->deliver(id, value);
         }
+    }
+
+    // Gives every device that the mix plays a load meter. Call before the mix is published.
+    void measure(MixPlan& mix, const PlaybackPlan& plan, const Project& project) {
+        decltype(loads) next;
+        const auto meter = [&](std::uint64_t channel, SlotId slot, const std::string& type) {
+            const std::pair key{channel, slot.value};
+            const auto known = loads.find(key);
+            const auto& load = next.insert_or_assign(key, known != loads.end() && known->second.type == type
+                ? known->second : Load{type, std::make_shared<LoadMeter>()}).first->second;
+            mix.loads.push_back(load.meter);
+            return load.meter.get();
+        };
+        const auto effects = [&](std::uint64_t channel, std::vector<EffectStage>& stages) {
+            for (auto& stage : stages)
+                if (const auto* insert = find_insert(project, channel, stage.slot)) stage.load = meter(channel, stage.slot, insert->type);
+        };
+        std::vector<bool> plays(plan.tracks.size());
+        for (const auto& track : plan.processors) plays[track.channel] = true;
+        for (const auto& voice : plan.voices) plays[voice.channel] = true;
+        std::size_t channel = 0;
+        for (const auto& track : project.tracks) { // Channels are in track order.
+            if (channel == mix.routes.size()) break;
+            if (track.id != plan.tracks[channel]) continue;
+            auto& route = mix.routes[channel];
+            if (plays[channel++]) route.load = meter(track.id.value, {}, track.instrument.type.empty() ? plan.default_type : track.instrument.type);
+            effects(track.id.value, route.chain);
+        }
+        for (auto& group : mix.groups) effects(group.id.value, group.chain);
+        effects(0, mix.master_chain);
+        loads.swap(next);
+    }
+    std::optional<DeviceLoad> load(std::uint64_t channel, SlotId slot) const {
+        const auto found = loads.find({channel, slot.value});
+        return found == loads.end() ? std::nullopt : found->second.meter->read();
+    }
+    // Every measured device that the project still has, by channel and slot.
+    std::vector<LoadRecord> measured(const Project& project) const {
+        std::vector<LoadRecord> records;
+        for (const auto& [key, entry] : loads)
+            if (const auto reading = entry.meter->read(); reading && current_state(project, key.first, SlotId{key.second}))
+                records.push_back({key.first, SlotId{key.second}, entry.type, *reading});
+        return records;
     }
 
     // ADR-065: brings the running in-place devices to the values of the project. A device that cannot take
@@ -368,7 +424,8 @@ public:
                 fault != ProcessorFault::none ? "faulted" : lane ? "running" : "starting";
             records.push_back({b.owner, b.slot, b.type, b.generation, "isolated", phase, fault_reason(fault),
                 b.health->faults.load(), b.health->underruns.load(),
-                stable && lane && !job && fault != ProcessorFault::none});
+                stable && lane && !job && fault != ProcessorFault::none,
+                fault == ProcessorFault::none ? load(b.owner, b.slot) : std::nullopt});
         }
         if (plan && stable) {
             for (const auto& item : plan->processors) {
@@ -376,7 +433,8 @@ public:
                 const auto track = plan->tracks[item.channel];
                 const auto it = std::ranges::find(project.tracks, track, &Track::id);
                 if (it != project.tracks.end())
-                    records.push_back({track.value, {}, it->instrument.type, schedule, "in-process", "running", ""});
+                    records.push_back({track.value, {}, it->instrument.type, schedule, "in-process", "running", "",
+                        0, 0, false, load(track.value, {})});
             }
         }
         return records;

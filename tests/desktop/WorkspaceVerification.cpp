@@ -4404,7 +4404,8 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
         const Event synth_crash{CreateEventW(nullptr, FALSE, FALSE, (prefix + "SynthCrash").toWideCharPointer())};
         const Event synth_hang{CreateEventW(nullptr, FALSE, FALSE, (prefix + "SynthHang").toWideCharPointer())};
         require(crash.value && hang.value && synth_crash.value && synth_hang.value &&
-                SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()),
+                SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()) &&
+                SetEnvironmentVariableW(L"KJ_TEST_FX_BUSY_US", L"500"),
                 "Could not arm effect verification");
         setSize(1280, 800);
         const auto track = TrackId{state.commit({AddTrack{"Recovery"}}).front()};

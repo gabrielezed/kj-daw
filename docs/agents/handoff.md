@@ -17,13 +17,14 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): agent use.
 - **CHOP-002, AGENT-003** (#222, #223, #228, #243, #245): owner check with commercial editors.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
+- **ENGINE-002** [CPU load](../decisions/0103-cpu-load-of-devices.md) (#156): owner check.
 
 - **AUDIO-006** [large sessions](../decisions/0090-one-copy-of-each-recording.md) (#230): real session.
 - **ROUTE-004** [parent tracks](../decisions/0091-a-parent-track-carries-its-children.md) (#232), **MIX-010** [polarity](../decisions/0092-track-polarity.md), **ROUTE-005** [relations](../decisions/0093-roles-and-relations.md) (#233): owner check.
 
 ## Next candidates
 
-- **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56) (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent, owner listening.
+- **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56) (VERIFY): agent task passed ([record](../verification/windows-mcp.md)). Next: native consent, owner listening.
 - **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
 - **Bug issues** #124, #140, #155, #180, #183 to #187, #216, #218, #238 to #240, [#219](../decisions/0094-a-folder-for-each-new-project.md), #227, #242: fixed; owner checks: alerts, tails, slices, plug-ins (#150), Alt+Tab.
 - **#111** [readable values](../decisions/0078-readable-device-values.md), [presets](../decisions/0079-device-presets.md), [files](../decisions/0080-preset-files.md): vendors.
@@ -36,4 +37,4 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 
 ## Owner checks still open
 
-Windows listening for Sampler loops, crossfades and slices; native DPI, physical keyboard and mouse checks for the workspace; owner listening for VST3 effects and compensation. [Details](../verification/owner-acceptance.md).
+Windows listening: Sampler loops, crossfades, slices, VST3 effects and compensation. Workspace: native DPI, physical keyboard and mouse. [Details](../verification/owner-acceptance.md).
