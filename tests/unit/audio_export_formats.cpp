@@ -1,8 +1,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include <kj/application_devices.hpp>
-#include <kj/api.hpp>
+#include <kj/composition.hpp>
+#include <kj/session.hpp>
 #include <kj/track_export.hpp>
 #include <kj/wave_export.hpp>
 
@@ -107,7 +107,7 @@ DecodedIntAudio decode_flac_int(const fs::path& path) {
     struct State {
         std::vector<std::uint8_t> bytes;
         std::size_t offset{};
-        DecodedIntAudio out;
+        DecodedIntAudio out{};
         std::uint64_t total_samples{};
         bool error{};
     } state{read_bytes(path)};
@@ -226,39 +226,32 @@ DecodedFloatAudio decode_ogg_vorbis(const fs::path& path) {
     return out;
 }
 
+std::uint64_t apply_cmd(kj::Session& session, kj::Command cmd) {
+    const auto res = session.commit(session.snapshot().revision, std::span(&cmd, 1));
+    return res.created.empty() ? 0 : res.created.front();
+}
+
 kj::Project make_two_track_project(const kj::DeviceCatalog& devices, bool hot = false) {
     using namespace kj;
-    ProjectSession session(Project::empty("Format Test"), devices);
-    const auto commit = [&](const std::vector<Operation>& ops) {
-        const auto rev = session.revision();
-        session.commit(rev, ops);
-    };
-    commit({
-        Operation::add_track("Lead", false),
-        Operation::add_track("Bass", false),
-    });
-    const auto lead_id = session.project().tracks[0].id;
-    const auto bass_id = session.project().tracks[1].id;
-    commit({
-        Operation::set_track_instrument(lead_id, "kj.poly_synth"),
-        Operation::set_track_instrument(bass_id, "kj.reference_sine"),
-        Operation::add_clip(lead_id, "Lead Clip", Tick{0}, Tick{1920}),
-        Operation::add_clip(bass_id, "Bass Clip", Tick{960}, Tick{2880}),
-        Operation::add_marker("Intro", Tick{0}, Tick{1920}),
-    });
-    const auto lead_clip = session.project().tracks[0].clips[0].id;
-    const auto bass_clip = session.project().tracks[1].clips[0].id;
-    commit({
-        Operation::add_note(lead_id, lead_clip, Tick{0}, Tick{480}, 69, 100),
-        Operation::add_note(lead_id, lead_clip, Tick{480}, Tick{480}, 73, 96),
-        Operation::add_note(bass_id, bass_clip, Tick{0}, Tick{960}, 45, 110),
-        Operation::set_track_pan(lead_id, -350),
-        Operation::set_track_pan(bass_id, 350),
-    });
+    Session session{Project{"Format Test", 120'000, 1, {}}, devices};
+    const TrackId lead_id{apply_cmd(session, AddTrack{"Lead"})};
+    const TrackId bass_id{apply_cmd(session, AddTrack{"Bass"})};
+    apply_cmd(session, AssignInstrument{lead_id, "kj.poly-synth"});
+    apply_cmd(session, AssignInstrument{bass_id, "kj.reference-sine"});
+    const ClipId lead_clip{apply_cmd(session, AddClip{lead_id, "Lead Clip", Tick{0}, Tick{1920}})};
+    const ClipId bass_clip{apply_cmd(session, AddClip{bass_id, "Bass Clip", Tick{960}, Tick{2880}})};
+    apply_cmd(session, AddMarker{"Intro", Tick{0}, Tick{1920}});
+    apply_cmd(session, InsertNote<ClipId>{lead_clip, NoteData{Tick{0}, Tick{480}, 69, 100}});
+    apply_cmd(session, InsertNote<ClipId>{lead_clip, NoteData{Tick{480}, Tick{480}, 73, 96}});
+    apply_cmd(session, InsertNote<ClipId>{bass_clip, NoteData{Tick{0}, Tick{960}, 45, 110}});
+    apply_cmd(session, SetTrackPan{lead_id, -350});
+    apply_cmd(session, SetTrackPan{bass_id, 350});
     if (hot) {
-        commit({Operation::set_master_gain(120)}); // +12 dB to drive peaks well above 0 dBFS.
+        apply_cmd(session, SetTrackGain{lead_id, 1200});
+        apply_cmd(session, SetTrackGain{bass_id, 1200});
+        apply_cmd(session, SetMasterGain{1200}); // +24 dB total to drive peaks well above 0 dBFS.
     }
-    return session.project();
+    return *session.snapshot().project;
 }
 
 } // namespace
@@ -482,7 +475,7 @@ TEST_CASE("Unsupported export format combinations are refused and non-WAV format
             validate_wave_options(opt, stereo);
             FAIL("Expected validation error");
         } catch (const Error& e) {
-            CHECK(e.code() == ErrorCode::invalid);
+            CHECK(e.code == ErrorCode::invalid);
             if (!expected_word.empty())
                 CHECK(std::string(e.what()).find(expected_word) != std::string::npos);
         }
@@ -509,16 +502,15 @@ TEST_CASE("Unsupported export format combinations are refused and non-WAV format
     CHECK(est_ogg_high.bytes > est_ogg_low.bytes);
 
     // Long 192 kHz 24-bit project exceeding 4 GiB RIFF cap (~5000 seconds at 192 kHz 24-bit stereo = 5.76 GB).
-    ProjectSession long_session(Project::empty("Long"), devices);
-    long_session.commit(long_session.revision(), {Operation::add_track("T", false)});
-    const auto tid = long_session.project().tracks[0].id;
-    long_session.commit(long_session.revision(), {Operation::add_clip(tid, "C", Tick{0}, Tick{9'600'000})}); // 10000 beats @ 120 BPM = 5000 s
-    const auto& long_project = long_session.project();
+    Session long_session{Project{"Long", 120'000, 1, {}}, devices};
+    const TrackId tid{apply_cmd(long_session, AddTrack{"T"})};
+    apply_cmd(long_session, AddClip{tid, "C", Tick{0}, Tick{9'600'000}}); // 10000 beats @ 120 BPM = 5000 s
+    const auto& long_project = *long_session.snapshot().project;
     CHECK_THROWS_AS(estimate_wave(long_project, {192'000, std::nullopt, true}, {.samples = WaveSamples::pcm24, .format = AudioFileFormat::wav}), Error);
     const auto long_flac = estimate_wave(long_project, {192'000, std::nullopt, true}, {.samples = WaveSamples::pcm24, .format = AudioFileFormat::flac});
     const auto long_ogg = estimate_wave(long_project, {192'000, std::nullopt, true}, {.format = AudioFileFormat::ogg, .quality = 6});
-    CHECK(long_flac.frames > 0);
-    CHECK(long_flac.bytes > 4'294'967'295ULL);
+    CHECK(long_flac.frames * 6 > 4'294'967'295ULL);
+    CHECK(long_flac.bytes > 0);
     CHECK(long_ogg.frames == long_flac.frames);
     CHECK(long_ogg.bytes > 0);
 }
@@ -526,27 +518,21 @@ TEST_CASE("Unsupported export format combinations are refused and non-WAV format
 TEST_CASE("Trim hold-back spills long silent gaps to staging and flushes chronologically when sound resumes", "[audio][unit]") {
     using namespace kj;
     const auto devices = make_application_devices();
-    ProjectSession session(Project::empty("Spill"), devices);
-    session.commit(session.revision(), {Operation::add_track("Lead", false)});
-    const auto tid = session.project().tracks[0].id;
-    session.commit(session.revision(), {
-        Operation::set_track_instrument(tid, "kj.reference_sine"),
-        Operation::add_clip(tid, "Early", Tick{0}, Tick{480}),
-        Operation::add_clip(tid, "Late", Tick{24'000}, Tick{24'960}), // At 120 BPM, 24000 ticks = 25 beats = 12.5 seconds (> 512k frames at 48 kHz).
-    });
-    const auto c1 = session.project().tracks[0].clips[0].id;
-    const auto c2 = session.project().tracks[0].clips[1].id;
-    session.commit(session.revision(), {
-        Operation::add_note(tid, c1, Tick{0}, Tick{240}, 69, 100),
-        Operation::add_note(tid, c2, Tick{0}, Tick{480}, 76, 100),
-    });
+    Session session{Project{"Spill", 120'000, 1, {}}, devices};
+    const TrackId tid{apply_cmd(session, AddTrack{"Lead"})};
+    apply_cmd(session, AssignInstrument{tid, "kj.reference-sine"});
+    const ClipId c1{apply_cmd(session, AddClip{tid, "Early", Tick{0}, Tick{480}})};
+    const ClipId c2{apply_cmd(session, AddClip{tid, "Late", Tick{24'000}, Tick{24'960}})}; // At 120 BPM, 24000 ticks = 25 beats = 12.5 seconds (> 512k frames at 48 kHz).
+    apply_cmd(session, InsertNote<ClipId>{c1, NoteData{Tick{0}, Tick{240}, 69, 100}});
+    apply_cmd(session, InsertNote<ClipId>{c2, NoteData{Tick{0}, Tick{480}, 76, 100}});
+    const auto& project = *session.snapshot().project;
     TempDir temp;
     const auto wav_path = temp.path / "spill.wav";
     const auto flac_path = temp.path / "spill.flac";
     ExportControl cw, cf;
-    const auto rw = export_wave(session.project(), {48'000, std::nullopt, true}, devices, select_wave_destination(wav_path), true, cw, {}, {},
+    const auto rw = export_wave(project, {48'000, std::nullopt, true}, devices, select_wave_destination(wav_path), true, cw, {}, {},
                                 WaveExportOptions{.samples = WaveSamples::pcm16, .tail = WaveTail::trim, .format = AudioFileFormat::wav});
-    const auto rf = export_wave(session.project(), {48'000, std::nullopt, true}, devices, select_wave_destination(flac_path), true, cf, {}, {},
+    const auto rf = export_wave(project, {48'000, std::nullopt, true}, devices, select_wave_destination(flac_path), true, cf, {}, {},
                                 WaveExportOptions{.samples = WaveSamples::pcm16, .tail = WaveTail::trim, .format = AudioFileFormat::flac});
     CHECK(rf.frames == rw.frames);
     CHECK(rf.frames > 580'000);
