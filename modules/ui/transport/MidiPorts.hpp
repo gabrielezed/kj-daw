@@ -3,6 +3,7 @@
 #include <kj/live_monitor.hpp>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_data_structures/juce_data_structures.h>
+#include <map>
 #include <mutex>
 #include <thread>
 

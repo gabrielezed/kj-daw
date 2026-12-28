@@ -75,13 +75,14 @@ class LiveMonitor {
     };
     PreparedInstrument instrument{};
     std::array<Voice, 64> voices{};
-    float ratio{1}, volume{1}, expression{1};
+    float ratio{1}, volume{1}, expression{1}, bend_range{2};
     std::uint64_t frame{}, remaining{}, tail{};
     LivePerformance performance;
     std::uint16_t channel{};
     std::shared_ptr<ProcessorLane> processor;
     void play(std::span<const ProcessorEvent>, std::span<float>, std::span<float>) noexcept;
 public:
+    bool held() const noexcept { return performance.held(); }
     PlaybackPlan plan;
     MixPlan mix;
     LiveMonitor(const Project&, TrackId, unsigned, const DeviceCatalog&, ProcessorDomain*, std::stop_token = {});

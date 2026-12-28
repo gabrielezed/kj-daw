@@ -1,6 +1,6 @@
 # ADR-101 | Live MIDI input
 
-Proposed for [#170](https://github.com/gabrielezed/kj-daw/issues/170) and [#253](https://github.com/gabrielezed/kj-daw/issues/253). The portable queue and key tracking have tests. Desktop integration and instrument verification remain open.
+Proposed for [#170](https://github.com/gabrielezed/kj-daw/issues/170) and [#253](https://github.com/gabrielezed/kj-daw/issues/253). Increment A is under verification. See the [Windows checklist](../verification/windows-midi-input.md).
 
 ## Ownership and failure
 
@@ -8,7 +8,9 @@ Each input and the typing keyboard need separate producer slots. Concurrent call
 
 A full ring invalidates its generation. On the next drain the consumer releases the old destination and skips stale input, including a write that straddled the reset. This can lose a chord. It bounds recovery even when the missing message was a note-off. Stop the producer before reusing a slot. Keep the old destination until the consumer has acknowledged release. Focus loss affects the typing slot alone.
 
-The mixer must reserve emergency releases before admitting attacks. A ledger can emit up to 64 ends and four neutral controls. If scheduled traffic leaves insufficient room, split processing at event boundaries or defer new attacks and report overload. The queue's rejection callback requires a sink with that reserve. It cannot itself guarantee processor capacity.
+Nine independent queues serve typing and up to eight ports. The consumer caps held voices at 64 across sources. It admits a bounded prefix into a 512-event batch with room for releases and neutral controls even if a pedal flush coincides with panic. Sub-blocks use the existing MixScratch storage. Scheduled events keep their full capacity in a distinct processor call. Capacity exhaustion raises a desktop warning and ends notes. Losing focus releases typing keys alone.
+
+A worker enumerates and opens JUCE devices using the default Windows backend. A failed open leaves the switch enabled for retry. The callback reads a monotonic stamp, filters channel messages and publishes to its own port queue. The desktop stores enabled IDs and their display names locally. Format 31 saves only the track's chosen ID, label and channel. Empty IDs and labels select all inputs. Channel zero selects all channels.
 
 ## Timing
 
@@ -23,10 +25,14 @@ At c8b084b, the Linux Release and sanitizer runs of the live MIDI tests passed. 
 | 48000 | 128 | 2.667 | 0.021 |
 | 48000 | 512 | 10.667 | 0.021 |
 
-## Integration decisions to verify
+## Monitor lifetime
 
-Use the production mixer for monitoring with the arrangement cursor stationary and scheduled sources suppressed while stopped. Sleep after releases and tails. A second mixer implementation would have to duplicate sends and compensation. Keep live ownership independent of project revision. A schedule change currently resets some lanes, including isolated instruments. Verify that the destination survives before adopting this design.
+Prepare an independent instrument instance and the production mix graph on a worker. Suppress scheduled sources. Invoke the same mix_stereo implementation with the live signal before inserts, polarity, sends, pan and levels. The monitor clock advances through notes and tails, independently of the cursor. An empty track can sound, and starting, looping or republishing an arrangement never resets the monitor instance. An explicit stop invalidates the queues. On changes to the destination the consumer ends the old notes before the owner retires the graph. Changes to sound and mix settings wait for a gap between held notes.
 
-Prepared instruments need a bounded live contract for changing pitch, level and release time. A fixed future end alone is insufficient. The reference oscillator fades before its end, so replacing its length exactly at key up would truncate the fade. Compare samples through the release boundary before choosing a replacement offset. Retain the immutable offline modulation path of ADR-058.
+This costs another set of processors and possibly isolated processes. The monitor and arrangement do not drive a shared compressor or sidechain. A plug-in with an instance limit may refuse monitoring. Automation in the monitor follows its own clock. Revisit shared processing and instance budgets before recording.
 
-Expose names only under device.read for local enumeration, since device names can identify a musician. Saved routing belongs to project reads and edits. Enabling ports remains local to the musician. No API or persisted state has changed in the portable layer.
+Prepared voices rebuild at event boundaries from a bounded payload. They integrate fractional source travel across bends, applying the declared pitch range and squared volume and expression gains. At release the envelope uses the real held length. The reference oscillator places its entire fade after key-up, so the preceding samples match the held oscillator. Existing table modulation remains the offline path. Retained devices receive the existing event vocabulary, including modulation and pressure. Response depends on the patch.
+
+## Authority
+
+The version 1 midi.inputs read requires device.read because port identifiers and names can identify a musician. A saved route is project data. The operation tracks.set-midi-input uses normal preview, revision, undo and history rules. Only the musician enables physical devices. No recording or port activation operation is exposed.

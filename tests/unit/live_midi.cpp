@@ -1,4 +1,12 @@
 #include <kj/live_midi.hpp>
+#include <kj/api.hpp>
+#include <kj/combine.hpp>
+#include <kj/composition.hpp>
+#include <kj/live_monitor.hpp>
+#include <kj/persistence.hpp>
+#include <kj/project_plan.hpp>
+#include <kj/session.hpp>
+#include <sstream>
 #include <catch2/catch_test_macros.hpp>
 #include <thread>
 #include <vector>
@@ -124,14 +132,9 @@ TEST_CASE("Channel mode releases respect sustain and physically held keys", "[un
     }
 }
 
-#include <kj/api.hpp>
-#include <kj/combine.hpp>
-#include <kj/composition.hpp>
-#include <kj/live_monitor.hpp>
-#include <kj/persistence.hpp>
-#include <kj/project_plan.hpp>
-#include <kj/session.hpp>
-#include <sstream>
+// Shared test instrumentation in wave_synth_engine.cpp.
+void begin_allocation_count() noexcept;
+std::size_t end_allocation_count() noexcept;
 
 TEST_CASE("MIDI routing is a project edit even without a connected device", "[contract][live-midi]") {
     const auto catalog = make_application_devices();
@@ -171,7 +174,10 @@ TEST_CASE("Live input sounds on empty prepared and retained tracks through the p
         auto bus = std::make_unique<LiveInputs>();
         const auto block = [&] {
             std::array<float, 512> l{}, r{};
+            begin_allocation_count();
             monitor.render(*bus, 100000, *scratch, l, r);
+            const auto allocations = end_allocation_count();
+            REQUIRE(allocations == 0);
             return std::ranges::any_of(l, [](float v) { return std::abs(v) > 0.00001f; });
         };
         REQUIRE_FALSE(block());

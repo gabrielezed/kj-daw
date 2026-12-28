@@ -21,6 +21,7 @@ track 4 "Lead" -300 250 1 0 "kj.sampler" 2 1 0 1
 parameter root i:57
 parameter level f:-3.5
 audio-binding sample 1
+midi-input "" "" 7
 role microphone
 lane 9
 region 5 1 0 2 30 10 20 -300 1 0 3368601 7 1450 1 2 1 0 0 1 1 -125 1500000 -300 7
@@ -63,7 +64,7 @@ def reads():
                                   {"control": "pitch-bend", "tick": 0, "value": 0, "curve": 30},
                                   {"control": "pitch-bend", "tick": 960, "value": -8192, "curve": 0}]},
         "source_notes": {"1": [{"id": "3", "start": 0, "duration": 480, "pitch": 60, "velocity": 100}]},
-        "resources": [{"id": "4", "name": "Lead", "role": "microphone", "mixer": {"gain": -300, "pan": 250, "mute": True, "solo": False, "inverted": True},
+        "resources": [{"id": "4", "name": "Lead", "midiInput": "", "midiName": "", "midiChannel": 7, "role": "microphone", "mixer": {"gain": -300, "pan": 250, "mute": True, "solo": False, "inverted": True},
                        "instrument": {"deviceType": "kj.sampler", "schema": 2, "opaqueBytes": 0,
                                       "parameters": {"root": 57, "level": -3.5, "tune": 0},
                                       "audioBindings": {"sample": "1"}}}],

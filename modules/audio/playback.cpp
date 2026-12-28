@@ -391,6 +391,10 @@ LiveMonitor::LiveMonitor(const Project& project, TrackId id, unsigned rate, cons
         const auto audio = resolve_device_audio(project, *provider, state);
         processor = activate_lane(id.value, {}, *provider, state, {rate, playback_block, 2, false, audio}, domain, stop, {});
     } else {
+        for (const auto& descriptor : provider->parameters)
+            if (descriptor.response == ParameterResponse::bend_range)
+                if (const auto* setting = device_value(state, descriptor.id))
+                    bend_range = std::visit([](auto value) { return static_cast<float>(value); }, *setting);
         instrument = prepare_instrument(*provider, state, rate, &project);
     }
     mix = prepare_mix(project, plan, true);
@@ -425,7 +429,7 @@ void LiveMonitor::play(std::span<const ProcessorEvent> events, std::span<float> 
                 for (auto& voice : voices) if (voice.token == event.occurrence) voice.held = voice.age;
             }
         } else if (event.kind == ProcessorEventKind::pitch_bend) {
-            ratio = std::exp2((static_cast<float>(event.velocity) - 8192.f) / (8192.f * 6));
+            ratio = std::exp2((static_cast<float>(event.velocity) - 8192.f) * bend_range / (8192.f * 12));
         } else if (event.kind == ProcessorEventKind::controller) {
             const auto gain = static_cast<float>(event.velocity) / 127.f;
             if (event.pitch == 7) volume = gain * gain;

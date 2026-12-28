@@ -115,6 +115,10 @@ def compare(text, reads):
             for key, value in zip(("from", "to", "delayUs", "inverted", "strength", "clarity", "start", "frames", "version"), fields[7:]):
                 stored = value == "1" if key == "inverted" else value if key in ("from", "to", "start", "frames") else int(value)
                 check(f"{where} measured {key}", stored, measured.get(key))
+        elif record == "midi-input" and arity(fields, 3, record):
+            row = resources.get(channel[1], {})
+            for key, value in zip(("midiInput", "midiName", "midiChannel"), (fields[0], fields[1], int(fields[2]))):
+                check(f"{where} {key}", value, row.get(key))
         elif record == "role" and arity(fields, 1, record):
             check(where, fields[0], resources.get(channel[1], {}).get("role"))
         elif record == "source" and arity(fields, 3, record):
@@ -236,7 +240,7 @@ def compare(text, reads):
             check(where + " start", int(fields[2]), row.get("start"))
         elif record == "end":
             break
-        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "source", "note", "control", "track",
+        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "midi-input", "source", "note", "control", "track",
                             "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device", "insert-audio",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
                             "pattern-placement"):

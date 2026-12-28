@@ -574,6 +574,10 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (key == "pitch" || key == "velocity" || key == "semitones") {
             out << ",\"unit\":\"" << (key == "velocity" ? "midi-velocity" : "semitone")
                 << "\",\"minimum\":" << (key == "velocity" ? 1 : key == "semitones" ? -127 : 0) << ",\"maximum\":127";
+        } else if (key == "midiChannel") {
+            out << ",\"minimum\":0,\"maximum\":16,\"default\":0,\"meaning\":\"1 to 16, zero accepts all channels\"";
+        } else if (key == "midiInput" || key == "midiName") {
+            out << ",\"default\":\"\",\"meaning\":\"Input ID and name from midi.inputs, both empty for all ports, otherwise 1 to 160 UTF-8 bytes each\"";
         } else if (key == "milliBpm") {
             out << ",\"unit\":\"milli-BPM\",\"minimum\":" << min_tempo << ",\"maximum\":" << max_tempo;
         } else if (key == "firstBeat") {

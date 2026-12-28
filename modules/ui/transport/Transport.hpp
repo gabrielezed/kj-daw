@@ -67,6 +67,22 @@ public:
                 monitor->worker.request_stop();
             }
         }
+        // Rebuild edited settings at the next key gap. Unrelated commits,
+        // including new notes and clips, leave the monitor running.
+        if (valid && monitor && !monitor->retire.load() && monitor->source != project) {
+            const auto& prior = *monitor->source;
+            const auto old = std::ranges::find(prior.tracks, selected, &Track::id);
+            if (old == prior.tracks.end() || old->instrument != found->instrument || prior.groups != project->groups ||
+                prior.master_gain != project->master_gain || prior.master_inserts != project->master_inserts ||
+                !std::ranges::equal(prior.tracks, project->tracks, [](const Track& a, const Track& b) {
+                    return a.id == b.id && a.mix == b.mix && a.parent == b.parent && a.output == b.output &&
+                           a.sends == b.sends && a.inserts == b.inserts && a.automation == b.automation;
+                })) {
+                if (monitor->reported) monitor->retire.store(true);
+                else monitor->refresh.store(true);
+            }
+            monitor->source = project;
+        }
         if (monitor && monitor->done.load()) {
             if (monitor->retire.load()) {
                 if (!rate || monitor->epoch != epoch || offered_monitor.load() == nullptr) {
@@ -351,6 +367,11 @@ public:
     }
 
     void replace_workspace() {
+        played = {};
+        if (monitor) {
+            monitor->retire.store(true);
+            monitor->worker.request_stop();
+        }
         hosts.clear();
         ++requested;
         stop();
@@ -868,12 +889,13 @@ private:
     struct MonitorJob {
         std::uint64_t epoch;
         std::unique_ptr<LiveMonitor> result;
-        std::atomic<bool> done{}, retire{};
+        std::atomic<bool> done{}, retire{}, refresh{};
+        std::shared_ptr<const Project> source;
         bool reported{};
         std::jthread worker;
         MonitorJob(std::shared_ptr<const Project> snapshot, TrackId selected, unsigned rate,
                    const DeviceCatalog& catalog, ProcessorDomain& domain, std::uint64_t generation)
-            : epoch(generation), worker([this, snapshot, selected, rate, catalog, &domain](std::stop_token token) {
+            : epoch(generation), source(snapshot), worker([this, snapshot, selected, rate, catalog, &domain](std::stop_token token) {
                 try { result = std::make_unique<LiveMonitor>(*snapshot, selected, rate, catalog, &domain, token); }
                 catch (...) { result.reset(); }
                 done.store(true);
@@ -892,6 +914,7 @@ private:
         auto* job = offered_monitor.load();
         monitor_hazard.store(job);
         if (job && offered_monitor.load() == job && job->epoch == device_epoch.load()) {
+            if (job->refresh.load() && !job->result->held()) job->retire.store(true);
             const bool retire = job->retire.load();
             job->result->render(midi.inputs, time, mixer->scratch, left, right, retire);
             if (retire) offered_monitor.store(nullptr);
