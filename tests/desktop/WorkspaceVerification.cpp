@@ -2329,6 +2329,7 @@ bool Workspace::verify(const juce::File& folder) {
             require(keys.size() == 1 && std::abs(keys.front().data.duration.value -
                     (clock.tick({28800}).value - clock.tick({4800}).value)) <= 1, "Typing release missed the held length");
             model.selection.choose(destination, model.view.project->tracks.front().clips.front().id, false);
+            model.publish();
             studio->roll.set_recording(true);
             studio->roll.step_cursor = 0;
             studio->roll.snap = 120;

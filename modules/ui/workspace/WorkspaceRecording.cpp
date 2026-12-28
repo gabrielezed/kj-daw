@@ -35,7 +35,7 @@ void Workspace::toggle_midi() {
     roll.set_recording(false);
     midi_base = state.view.revision;
     transport.record_midi(state.view.project, state.selection.track);
-    report(replace_input ? "MIDI • Replace the recorded range. Space stops." : "MIDI • Add notes. Space stops.", false);
+    report(replace_input ? "MIDI - Replace the recorded range. Space stops." : "MIDI - Add notes. Space stops.", false);
     timerCallback();
 }
 
@@ -63,10 +63,10 @@ void Workspace::finish_midi(bool recover) {
         state.commit(edit.commands, recover ? state.view.revision : midi_base, max_bulk_notes);
         pending_midi.reset();
         const auto count = static_cast<int>(take.notes.size() - edit.skipped_notes);
-        auto message = "MIDI recorded • " + juce::String(count) + " notes";
-        if (take.limited) message += " • Capture full, stopped early";
+        auto message = "MIDI recorded - " + juce::String(count) + " notes";
+        if (take.limited) message += " - Capture full, stopped early";
         if (edit.skipped_notes || edit.skipped_points)
-            message += " • Limit reached, omitted " + juce::String(static_cast<int>(edit.skipped_notes)) + " notes and " +
+            message += " - Limit reached, omitted " + juce::String(static_cast<int>(edit.skipped_notes)) + " notes and " +
                        juce::String(static_cast<int>(edit.skipped_points)) + " control points";
         report(message, take.limited || edit.skipped_notes || edit.skipped_points);
     } catch (const std::exception& error) {

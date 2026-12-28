@@ -793,6 +793,7 @@ public:
             // A take needs one unbroken schedule. Edits that would replace it are heard once the take has ended.
             if (take.current() && !reuse) return;
             if (!reuse && previewing) cancel_parameter_preview();
+            const auto recording_track = pass ? pass->track : TrackId{};
             std::shared_ptr<const PlaybackPlan> schedule;
             if (reuse) schedule = current->schedule;
             else if (uses_processor_effects(*project, devices) || std::ranges::any_of(project->tracks, [this](const Track& track) {
@@ -810,7 +811,7 @@ public:
                         prepared.reset();
                     }
                     pending = std::make_unique<Preparation>(project, preview_pattern, loop, rate, devices, processors, requested,
-                                                            std::move(bindings), extension);
+                                                            std::move(bindings), extension, false, recording_track);
                     last_error = "Preparing instrument playback";
                     plan_failed = false;
                     return;
@@ -821,7 +822,8 @@ public:
                 schedule = std::move(ready->result);
             } else {
                 schedule = std::make_shared<const PlaybackPlan>(pattern ?
-                    prepare_pattern_playback(*project, pattern->id, *loop, rate, devices) : prepare_playback(*project, rate, devices, {}, false, nullptr, {}, {}, extension));
+                    prepare_pattern_playback(*project, pattern->id, *loop, rate, devices, {}, nullptr, {}, recording_track) :
+                    prepare_playback(*project, rate, devices, {}, false, nullptr, {}, {}, extension, recording_track));
             }
             if (device_epoch.load() != epoch) return;
             const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value : 0;
@@ -1529,14 +1531,14 @@ private:
 
         Preparation(std::shared_ptr<const Project> snapshot, PatternId id, std::optional<LoopTempo> tempo, unsigned hz,
                     const DeviceCatalog& catalog, ProcessorDomain& domain, std::uint64_t serial, std::vector<ProcessorBinding> bindings = {},
-                    std::optional<Tick> until = {}, bool inputs = false)
+                    std::optional<Tick> until = {}, bool inputs = false, TrackId recording_track = {})
             : source(std::move(snapshot)), pattern(id), loop(tempo), rate(hz), generation(serial), at_least(until), live(inputs),
-              worker([this, catalog, &domain, bindings = std::move(bindings)](std::stop_token token) {
+              worker([this, catalog, &domain, recording_track, bindings = std::move(bindings)](std::stop_token token) {
                 try {
                     result = std::make_shared<const PlaybackPlan>(live ? prepare_live_inputs(*source, rate, catalog, token, &domain, bindings) :
                         pattern.value ?
-                        prepare_pattern_playback(*source, pattern, *loop, rate, catalog, token, &domain, bindings) :
-                        prepare_playback(*source, rate, catalog, token, false, &domain, bindings, {}, at_least));
+                        prepare_pattern_playback(*source, pattern, *loop, rate, catalog, token, &domain, bindings, recording_track) :
+                        prepare_playback(*source, rate, catalog, token, false, &domain, bindings, {}, at_least, recording_track));
                 } catch (...) { failure = std::current_exception(); }
                 done.store(true);
             }) {}

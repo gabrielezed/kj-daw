@@ -158,4 +158,22 @@ TEST_CASE("The last drain retains releases through Stop and excludes later attac
     CHECK(capture.end.load() == 384);
 }
 
+TEST_CASE("Recording admits an empty channel in both playback plans", "[unit][midi-take]") {
+    const auto catalog = make_application_devices();
+    Session session{Project{"Empty", 120000, 1, {}}, catalog};
+    const auto initial = session.commit(0, std::array<Command, 2>{AddTrack{"Keys"}, AddPattern{"Loop", {960}}}).state;
+    const auto& project = *initial.project;
+    const auto track = project.tracks.front().id;
+    const auto song = prepare_playback(project, 48000, catalog, {}, false, nullptr, {}, {}, Tick{960}, track);
+    const auto pattern = prepare_pattern_playback(project, project.patterns.front().id, {120000, {}}, 48000, catalog,
+                                                  {}, nullptr, {}, track);
+    for (const auto* plan : {&song, &pattern}) {
+        REQUIRE(plan->tracks.size() == 1);
+        CHECK(plan->tracks.front() == track);
+        CHECK(plan->stereo_channels.size() == 1);
+        CHECK(plan->frames == 24000);
+    }
+    CHECK(prepare_playback(project, 48000, catalog).tracks.empty());
+}
+
 } // namespace
