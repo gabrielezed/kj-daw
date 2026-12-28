@@ -24,7 +24,17 @@
 | 600 | Industrial | Kick, Slam, Anvil, Pipe, Plate, Steam, Hat, Rattle |
 | 700 | Percussion | Low Conga, High Bongo, Round Tom, Claves, Wood Block, Maracas, Tambourine, Triangle |
 
+The levels follow the role of each sound, so a kit starts balanced with every fader at 0 dB ([factory levels](factory-levels.md)).
+
 Key 60 plays each sound as designed. With **Keys** on, as in the subs, toms and hardcore kicks, other keys tune it, for example for a kick melody.
+
+## Tune to Key
+
+**Tune to Key** in the Tone section moves the tone to the nearest root or fifth of the key of the song. The menu shows the note, its frequency and the change in cents for each key, and a choice is one undo step. In F sharp the House Kick goes from 51.9 Hz to F#1 at 46.25 Hz, 200 cents down.
+
+- **Agents:** `devices.query` with `key-tuning` and `key=i:6` answers with `note`, `degree` (root or fifth), `frequency` and `cents`. `devices.invoke TRACK "tune-to-key" "key=i:6"` applies it. Keys count semitones from C, 0 to 11. Send one operation per drum in one batch to tune a kit.
+- Both refuse a drum without a clear tone: the tone is off, buried under the other sources, very short, or still sweeping when it has faded by 20 dB.
+- Only `tone-pitch` changes. Noise, metal and the sample stay. An automation lane on the pitch still wins. With **Keys** on, the note is the one of the root key.
 
 ## Hits
 
