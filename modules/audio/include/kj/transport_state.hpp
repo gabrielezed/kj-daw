@@ -7,7 +7,7 @@ namespace kj {
 
 enum class TransportMode { stopped, playing, paused, ended };
 enum class TransportAction { play, pause, stop, seek };
-enum class TransportError { none, outside_extent, empty, device, plan };
+enum class TransportError { none, outside_extent, empty, device, plan, recording };
 
 struct RuntimeCommand {
     TransportAction action;

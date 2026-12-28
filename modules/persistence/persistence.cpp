@@ -296,6 +296,11 @@ Project read_records(std::istream& stream, unsigned format) {
             project.relations.push_back(std::move(relation));
         } else if (format >= 28 && kind == "role" && track && track->clips.empty()) {
             track->role = item_named<TrackRole>(track_roles, record.word());
+        } else if (format >= 31 && kind == "input" && track && track->clips.empty()) {
+            // Format 31 names the input that a track records from.
+            const auto first = record.integer<unsigned>(), channels = record.integer<unsigned>();
+            const auto armed = flag(record), monitor = flag(record);
+            track->input = {first, channels, armed, monitor};
         } else if (format >= 2 && kind == "source" && !track) {
             project.sources.push_back({{record.integer<std::uint64_t>()}, record.name(),
                                        {record.integer<std::int64_t>()}, {}});
@@ -482,6 +487,11 @@ void write_project(std::ostream& stream, const Project& project) {
             emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
         if (track.role != TrackRole::none)
             emit([&](auto& line) { line << "role " << name_of(track.role) << '\n'; });
+        if (track.input != TrackInput{})
+            emit([&](auto& line) {
+                line << "input " << track.input.first << ' ' << track.input.channels << ' ' << track.input.armed << ' '
+                     << track.input.monitor << '\n';
+            });
         if (track.parent.value)
             emit([&](auto& line) { line << "lane " << track.parent.value << '\n'; });
         for (const auto& region : track.regions)

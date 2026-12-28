@@ -2109,7 +2109,7 @@ void Workspace::verify_settings(const juce::File& run) {
             search->onTextChange();
             return rows->getListBoxModel()->getNumRows();
         };
-        require(type("latency") == 1 && rows->getListBoxModel()->getNameForRow(0) == "Buffer size, Audio", "Search missed the buffer size");
+        require(type("latency") == 2 && rows->getListBoxModel()->getNameForRow(0) == "Buffer size, Audio", "Search missed the buffer size");
         require(type("follow autom") == 1, "Search missed the previews");
         search->onReturnKey();
         require(panel.current().getName() == "Editing" && !host->transport.attempted_open(), "Search did not open its section");

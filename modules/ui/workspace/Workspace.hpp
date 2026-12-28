@@ -27,6 +27,8 @@
 #include "../core/LiveSession.hpp"
 #include "../core/RequestNotifications.hpp"
 #endif
+#include <atomic>
+#include <deque>
 #include <thread>
 
 namespace kj::ui {
@@ -44,7 +46,7 @@ enum Action {
     versions_view, save_checkpoint, item_properties, relations_view,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
     typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications,
-    clear_recent, settings_view, recover_unsaved, sample_folders,
+    clear_recent, settings_view, recover_unsaved, record_audio, metronome_click, sample_folders,
     recent_project = 2000 // And the ones after it, one per entry of the list.
 };
 
@@ -65,6 +67,8 @@ public:
     void stop_live();
     // PERSIST-002: keeps recovery copies of unsaved work in this folder and offers the ones that an ended KJ left there.
     void set_autosave(std::filesystem::path folder);
+    // AUDIO-005: writes takes below this folder and offers the ones that an ended KJ left there.
+    void set_recordings(std::filesystem::path folder);
     bool load(const juce::File& file, bool as_copy = false);
     // Shows the progress of a project given at launch until the main window can be used or has a question to ask.
     struct Startup {
@@ -80,6 +84,8 @@ public:
     void verify_project_files(const juce::File& run);
     void verify_settings(const juce::File& run);
     void verify_audio_settings(const juce::File& run);
+    int verify_recording(const juce::File& folder);
+    int verify_recording_device(const juce::File& folder);
     bool verify(const juce::File& folder);
     bool verify_production(const juce::File& folder);
     bool verify_channel_rack(const juce::File& folder);
@@ -385,7 +391,7 @@ private:
     void select_track(TrackId);
     TimelineScroll arrange_scroll, roll_scroll;
     juce::TextButton start_button{"Start"}, end_button{"End"};
-    juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ Track"},
+    juce::TextButton play_button{"Play"}, stop_button{"Stop"}, take_button{"Record"}, click_button{"Click"}, add_button{"+ Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
         keys_button{"Keys"}, record_button{"Rec"},
         piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},
@@ -500,6 +506,40 @@ private:
     void reset_layout();
     void edit_time_selection(int action);
     void remember_audio_device();
+
+    // Recording (WorkspaceRecording.cpp).
+    struct PendingTake {
+        FinishedTake take;
+        std::uint64_t generation{};
+        bool recovered{};
+        // The worker reads the files. Null where one could not be read.
+        std::vector<std::shared_ptr<const AudioAssetContent>> contents;
+        juce::String failure;
+    };
+    void toggle_recording();
+    void tick_recording();
+    void arm_track(TrackId, bool list, juce::Component& at);
+    void choose_input(TrackId, juce::Component& at);
+    void set_input(TrackId, const TrackInput&);
+    void set_metronome(bool);
+    // Ends a running take and puts every take into the project before it closes.
+    void settle_takes();
+    void start_take_job();
+    void commit_take(PendingTake&);
+    void offer_recovered_takes();
+    void add_recovered_takes();
+    void load_input_timing();
+    void store_input_timing();
+    std::filesystem::path recordings_folder;
+    std::unique_ptr<RecordingStore> recordings;
+    std::deque<PendingTake> pending_takes; // The first one is being read while `take_job` runs.
+    std::jthread take_job;
+    std::atomic<bool> take_read{};
+    struct KeptTake { std::filesystem::path file; std::uint64_t generation; AudioAssetId asset; };
+    std::vector<KeptTake> kept_takes; // In the project, which is not saved yet.
+    bool recovered_offered{};
+    unsigned take_number{};
+    std::uint64_t timed_device{~std::uint64_t{}};
     void show_properties(juce::Point<int> anchor);
     void close_properties();
     void close_instrument();

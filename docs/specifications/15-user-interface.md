@@ -48,6 +48,12 @@ Use one collapsible browser for Patterns, Assets and Instruments. Only allocate 
 
 Use one track type. The track column accepts double-click for inline naming and Shift-double-click for a child. Enter confirms and Escape cancels. Dropping supported audio files creates named tracks as one undoable edit. Keep the movable, resizable Channel Rack inside the workspace and the play/pause and stop icons on the bottom strip. See [gestures](../design/interaction-model.md).
 
+## Recording
+
+The R lamp of a track header arms the track, or lists the inputs when it has none. Right-click it for mono inputs, stereo pairs, Monitor Through Effects and No Input. The second line of the header then names the input, with a row of level LEDs below it. The red transport button, R or Audio > Record Armed Tracks starts a take at the playhead and ends it. Play and Stop also end it. A red block grows on each armed track while it runs. The metronome button beside it clicks during playback and is never recorded by KJ or exported. While a take runs, the playhead cannot be moved.
+
+Settings > Audio has the input device, a lamp for each input, the reported and measured round trip, Measure with a Cable, Forget and the offset knob. After a KJ that ended without closing, the next start asks whether to add its recordings to the project, keep them for later or delete them. See [ADR-101](../decisions/0101-recording-with-low-latency.md).
+
 ## UX-002 editing, effects and layouts
 
 The top bar Layout selector and View > Workspace Layout apply a preset without changing the project. Producer shows Patterns, the Channel Rack and the Piano Roll with the mixer undocked. Sound Engineer shows Assets, the arrangement and a docked mixer at least two fifths of the window high. Users can still open, close and resize every panel afterwards. Dock state, height and the last preset are stored as presentation preferences.
