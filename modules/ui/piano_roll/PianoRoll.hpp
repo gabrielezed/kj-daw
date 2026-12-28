@@ -22,6 +22,7 @@ public:
     }
 
     std::function<void(Tick)> seek;
+    std::function<void(unsigned, unsigned)> live_key;
     std::function<void(unsigned, unsigned)> audition;
     std::function<void(juce::Point<int>)> properties;
     std::function<void(const juce::String&)> report;
@@ -494,7 +495,7 @@ public:
         const auto pitch = keyboard_base + offset;
         if (pitch > 127) return true;
         Held held{static_cast<unsigned>(pitch), v.source->id, std::nullopt};
-        if (audition) audition(held.pitch, velocity);
+        if (live_key) live_key(held.pitch, velocity);
         if (recording) {
             if (playing && playing()) {
                 held.start = live_tick(*v.source);
@@ -514,6 +515,7 @@ public:
         const auto found = held_keys.find(code);
         if (found == held_keys.end()) return;
         const auto held = found->second;
+        if (live_key) live_key(held.pitch, 0);
         held_keys.erase(found);
         if (recording && held.start) commit_live(held);
         if (held_keys.empty() && step_chord) {
@@ -581,7 +583,10 @@ private:
     }
 
     void release_all_keys(bool commit) {
-        if (!commit) held_keys.clear();
+        if (!commit) {
+            if (live_key) for (const auto& item : held_keys) live_key(item.second.pitch, 0);
+            held_keys.clear();
+        }
         while (!held_keys.empty()) release_key(held_keys.begin()->first);
         step_chord = false;
     }

@@ -2143,19 +2143,22 @@ void Workspace::verify_settings(const juce::File& run) {
 
         auto* search = control<juce::TextEditor>(panel, "Search settings");
         auto* rows = control<juce::ListBox>(panel, "Settings sections");
-        require(search && rows && rows->getListBoxModel()->getNumRows() == 4, "The sections or the search are missing");
+        require(search && rows && rows->getListBoxModel()->getNumRows() == 5, "The sections or the search are missing");
         const auto type = [&](const char* words) {
             search->setText(words, false);
             search->onTextChange();
             return rows->getListBoxModel()->getNumRows();
         };
         require(type("latency") == 2 && rows->getListBoxModel()->getNameForRow(0) == "Buffer size, Audio", "Search missed the buffer size");
+        require(type("midi inputs") == 1, "Search missed MIDI inputs");
+        search->onReturnKey();
+        require(panel.current().getName() == "MIDI" && !host->transport.attempted_open(), "Browsing MIDI opened audio");
         require(type("follow autom") == 1, "Search missed the previews");
         search->onReturnKey();
         require(panel.current().getName() == "Editing" && !host->transport.attempted_open(), "Search did not open its section");
         require(image(panel, run.getChildFile("settings-search.png"), 2.0f), "Cannot capture the search");
         require(type("nothing like this") == 0, "Search found a missing setting");
-        require(type("") == 4, "Clearing the search lost the sections");
+        require(type("") == 5, "Clearing the search lost the sections");
         // The least window still reaches every control.
         panel.setSize(SettingsPanel::least_width, SettingsPanel::least_height);
         auto* view = panel.current().findParentComponentOfClass<juce::Viewport>();
@@ -2555,7 +2558,9 @@ bool Workspace::verify(const juce::File& folder) {
             // The computer keyboard plays the piano roll in the FL Studio layout and records step input.
             // It runs after the scripted API mirror steps that name entity ids, since recording allocates new ones.
             std::vector<unsigned> heard;
-            roll.audition = [&](unsigned value, unsigned) { heard.push_back(value); };
+            auto previous_live_key = std::move(roll.live_key);
+            std::vector<unsigned> ended;
+            roll.live_key = [&](unsigned value, unsigned strength) { (strength ? heard : ended).push_back(value); };
             const auto typed_base = state.view.revision;
             require(roll.typing_keyboard && roll.keyPressed(juce::KeyPress('z')) && heard == std::vector<unsigned>{48} &&
                     state.view.revision == typed_base, "Typing Z did not play C3 without editing");
@@ -2563,10 +2568,16 @@ bool Workspace::verify(const juce::File& folder) {
             roll.release_key('Z');
             require(roll.keyPressed(juce::KeyPress('q')) && heard.back() == 60, "Typing Q did not play C4");
             roll.release_key('Q');
+            require(ended == heard, "Typing releases did not reach the live instrument");
             require(!roll.keyPressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)) && heard.size() == 2,
                     "Ctrl shortcuts were captured as notes");
+            require(roll.press_key('Z') && roll.press_key('C'), "Typing chord unavailable");
+            roll.focusLost(juce::Component::focusChangedDirectly);
+            require(ended.size() == heard.size(), "Focus loss left typing keys held");
+            require(roll.press_key('Z'), "Typing did not resume after focus loss");
             require(roll.keyPressed(juce::KeyPress(juce::KeyPress::pageUpKey)) && roll.keyboard_base == 60,
                     "Page Up did not raise the typing keyboard octave");
+            require(ended.size() == heard.size(), "Octave change left a key held");
             require(roll.keyPressed(juce::KeyPress(juce::KeyPress::pageDownKey)) && roll.keyboard_base == 48,
                     "Page Down did not lower the typing keyboard octave");
             dispatch(record_keys);
@@ -2592,6 +2603,7 @@ bool Workspace::verify(const juce::File& folder) {
             }
             api(recorded);
             dispatch(record_keys);
+            roll.live_key = std::move(previous_live_key);
             require(!roll.recording, "Record Keys did not disarm");
             roll.audition = [&](unsigned value, unsigned) { preview_pitch = value; };
         }

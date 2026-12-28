@@ -386,6 +386,7 @@ async def routing_entities(tool, base, track):
     edited = await tool("commit_transaction", base=made["revision"], operations=[
         op("routing.output", track=track, destination=group),
         op("tracks.set-polarity", track=track, inverted=1),
+        op("tracks.set-midi-input", track=track, midiInput="", midiName="", midiChannel=4),
         op("tracks.set-role", track=track, role="instrument"),
         op("tracks.set-input", track=track, input=3, channels=2, armed=1, monitor=1),
         op("relations.add", kind="same-source", **{"from": track}, to=child, state="proposed", author="agent", note="MCP pair"),

@@ -451,6 +451,7 @@ PreparedInstrument prepare(const DeviceState& state, unsigned, std::span<const R
             static_cast<std::uint32_t>(frames_for(data.release_ms))};
         auto frames = static_cast<std::uint64_t>(std::ceil(static_cast<double>(length) / step));
         // The slowest modulation plays the material this many times longer.
+        if (request.modulation.live) frames = request.held_frames + voice.release;
         if (request.modulation) frames = request.modulation.frames_for(static_cast<double>(length) / step, frames * max_slowdown);
         if (data.looping) frames = request.held_frames + voice.release;
         else if (data.gated) frames = std::min(frames, request.held_frames + voice.release);

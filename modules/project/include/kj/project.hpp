@@ -303,6 +303,12 @@ struct Send {
     bool operator==(const Send&) const = default;
 };
 
+struct MidiRoute {
+    std::string input{}, name{};
+    unsigned channel{}; // Empty pair and channel zero select all.
+    bool operator==(const MidiRoute&) const = default;
+};
+
 // AUDIO-005 (ADR-101): what a track records and hears live. Inputs of the audio device are numbered from one. The project
 // keeps the numbers, because the names belong to one computer.
 inline constexpr unsigned max_recording_input = 256;
@@ -326,6 +332,7 @@ struct Track {
     TrackId parent{};
     std::vector<AudioRegion> regions{};
     std::vector<Automation> automation{};
+    MidiRoute midi{};
     TrackRole role{};
     TrackInput input{};
     bool effects_bypass{}; // The whole chain (ADR-104). Every insert keeps its own switch.

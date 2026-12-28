@@ -536,6 +536,9 @@ void validate(const Project& project) {
                 require(take.gain >= silent_gain && take.gain <= max_take_gain, "Invalid audio take gain");
             }
         }
+        const auto& route = track.midi;
+        require(route.channel <= 16 && ((route.input.empty() && route.name.empty()) ||
+                (valid_name(route.input) && valid_name(route.name))), "Invalid MIDI input or channel (0 to 16)");
         require(valid_name(track.name), "Invalid track name");
         require((track.input.channels == 1 || track.input.channels == 2) &&
                 track.input.first <= max_recording_input + 1 - track.input.channels, "Invalid recording input");
