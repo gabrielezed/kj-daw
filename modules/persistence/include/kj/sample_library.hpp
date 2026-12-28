@@ -3,6 +3,7 @@
 #include <kj/asset_media.hpp>
 #include <kj/sound_tags.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -106,11 +107,14 @@ public:
         std::size_t waiting{}; // Sounds left to analyze.
     };
     Progress progress() const;
+    std::uint64_t changes() const noexcept { return changes_; } // Grows when `list` can answer differently.
 
     // By name. `unknown` counts the sounds left out only because a tag that the filter needs is not known.
     std::vector<LibrarySound> list(const LibraryFilter& = {}, std::size_t* unknown = nullptr) const;
     LibrarySound find(std::string_view id) const;
     struct Loaded { std::string name; std::shared_ptr<const AudioAssetContent> content; };
+    // Where a copy of the sound lies now, for the local user only. Empty when no copy is there.
+    std::filesystem::path file(std::string_view id) const;
     // Decodes a sound for a project. Refuses a file that changed since it was indexed.
     Loaded load(std::string_view id) const;
     // Keeps a recording in the folder of KJ. `added` is false when the folder has it already.
@@ -180,6 +184,7 @@ private:
     mutable Files files_; // Reading the index fills it.
     Formats formats_;
     std::uint64_t scan_number_{};
+    mutable std::atomic<std::uint64_t> changes_{};
     Progress progress_;
     bool again_{}, working_{}; // The thread has to scan again, and it has not finished.
     std::mutex analysis_lock_; // One analysis at a time.

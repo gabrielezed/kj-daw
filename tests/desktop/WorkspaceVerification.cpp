@@ -3319,6 +3319,63 @@ bool Workspace::verify(const juce::File& folder) {
             settings_window.reset();
             set_sample_host({});
         }
+        {
+            // #249: the Library tab over a real library, in folders of this run.
+            const auto place = run.getChildFile("library");
+            const auto kit = place.getChildFile("Kit");
+            require(kit.createDirectory().wasOk(), "Cannot create the folder of the library check");
+            const auto at = [](const juce::File& file) { return std::filesystem::path(file.getFullPathName().toWideCharPointer()); };
+            const auto keep = [&](const char* sound_name, double hz) {
+                std::vector<float> audio(22'050);
+                for (std::size_t i = 0; i < audio.size(); ++i)
+                    audio[i] = static_cast<float>(0.5 * std::sin(juce::MathConstants<double>::twoPi * hz * static_cast<double>(i) / 44'100) * std::exp(-static_cast<double>(i) / 8000));
+                const auto bytes = AssetMedia::create(44'100, 1, audio)->encoded();
+                require(kit.getChildFile(sound_name).replaceWithData(bytes.data(), bytes.size()), "Cannot write a sound");
+                return sha256(bytes);
+            };
+            const auto low = keep("Deep hit.wav", 55), high = keep("Bright pluck.wav", 440);
+            SampleLibrary library(at(place.getChildFile("Own")), at(place.getChildFile("Data")));
+            library.add_folder(at(kit));
+            library.scan();
+            library.analyze();
+            library.set_tag(high, "kind", "loop");
+            library.set_tag(high, "key", "Am");
+            library.set_tag(high, "tempo", "92");
+            SampleHost host;
+            host.library = &library;
+            set_sample_host(std::move(host));
+            require(sounds && library_button.isVisible(), "The library has no tab");
+            if (!show_library) dispatch(library_view);
+            require(sounds->isVisible() && !show_assets && !show_patterns, "The Library tab did not open alone");
+            sounds->refresh_now();
+            require(sounds->shown().size() == 2 && sounds->shown()[1].id == low && sounds->shown()[1].tags.root &&
+                    sounds->shown()[1].tags.root->value.note == 33, "The Library tab does not list the sounds with their tags");
+            const bool was_dark = dark;
+            for (const bool shade : {true, false}) {
+                dark = shade;
+                change_theme();
+                require(image(*sounds, run.getChildFile(shade ? "library-dark.png" : "library-light.png"), 2.0f), "Cannot capture the Library tab");
+            }
+            dark = was_dark;
+            change_theme();
+            control<juce::Button>(*sounds, "Loop")->onClick();
+            sounds->refresh_now();
+            require(sounds->shown().size() == 1 && sounds->shown()[0].id == high, "The Loop lamp does not filter");
+            control<juce::Button>(*sounds, "Loop")->onClick();
+            const auto assets_before = state.view.project->assets.size(), tracks_before = state.view.project->tracks.size();
+            const auto sound = library.find(low);
+            const auto before = state.view.revision;
+            add_library_sound(sound, true);
+            require(state.view.revision == before + 1 && state.view.project->assets.size() == assets_before + 1 &&
+                    state.view.project->tracks.size() == tracks_before + 1 && state.view.project->tracks.back().name == "Deep hit" &&
+                    state.view.project->tracks.back().regions.size() == 1, "A library sound did not become a track in one step");
+            dispatch(undo);
+            require(state.view.project->assets.size() == assets_before && state.view.project->tracks.size() == tracks_before, "Undo kept a part of the library sound");
+            dispatch(library_view);
+            require(!sounds->isVisible(), "The Library tab did not close");
+            set_sample_host({});
+            require(!sounds && !library_button.isVisible(), "The tab outlived its library");
+        }
         folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders, checkpoints and variants, settings window with staged audio choices and damaged settings files. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {
