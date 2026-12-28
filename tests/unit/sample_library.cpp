@@ -163,7 +163,7 @@ TEST_CASE("KJ adds and removes sounds only in its own folder", "[unit][persisten
     const auto added = library.add(*content, "Dusty: loop/1");
     CHECK(added.added);
     CHECK(added.sound.own);
-    CHECK(added.sound.source == own_library_folder_name);
+    CHECK(added.sound.source == std::string(own_library_folder_name));
     CHECK(added.sound.name == "Dusty- loop-1");
     CHECK(fs::exists(place.own / "Dusty- loop-1.wav"));
     CHECK_FALSE(library.add(*content, "Again").added);

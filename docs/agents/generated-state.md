@@ -22,7 +22,7 @@ Older profiles stay for older clients. New clients use the widest.
 | `discover-devices` | 46 | 1 |
 | `discover-assets` | 51 | 3 |
 | `discover-patterns` | 66 | 7 |
-| `discover-routing` | 142 | 11 |
+| `discover-routing` | 143 | 11 |
 
 ## Operations in `discover-routing`
 
