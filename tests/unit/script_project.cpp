@@ -15,7 +15,7 @@ script::Report run(const Fixture& fixture, std::string source, script::Mode mode
     request.args = std::move(args);
     request.seed = 7;
     request.mode = mode;
-    return script::run_on_project(KJ_SCRIPT_PROGRAM, fixture.session.snapshot(), fixture.devices, application_media_services(), request, hooks);
+    return script::run_on_project(KJ_SCRIPT_PROGRAM, fixture.session.snapshot(), fixture.devices, services_with_library(), request, hooks);
 }
 
 std::string result(const script::Report& report) {

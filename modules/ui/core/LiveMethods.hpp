@@ -68,6 +68,7 @@ enum Method {
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
     project_save, project_save_as, export_wav, export_tracks, files_status, files_cancel,
     preset_save, preset_rename, preset_remove, preset_export, preset_import,
+    library_list, library_rescan, library_add,
     script_run, script_status, script_commit, script_cancel, script_release,
     runtime_discover, transport_status, device_status, midi_inputs,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
@@ -78,7 +79,7 @@ enum Method {
 
 inline constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
     "audio.render", "audio.analyze", "history.read", "history.checkpoint", "history.manage", "history.restore",
-    "assets.import", "project.save", "audio.export", "presets.manage"};
+    "assets.import", "project.save", "audio.export", "presets.manage", "library.read", "library.add"};
 inline constexpr unsigned every_scope = (1u << scope_names.size()) - 1u;
 inline constexpr unsigned project_read = 1u, project_write = 2u, transport_read = 4u, transport_control = 8u, audio_render_scope = 32u;
 
@@ -185,6 +186,11 @@ inline constexpr struct MethodInfo {
     // ADR-080: preset files that other hosts read too. The musician confirms each file. Follow it with files.status.
     {"presets.export", "presets.manage", "preset \"name\""},
     {"presets.import", "presets.manage", "\"type\" \"path\" \"name\""},
+    // ADR-115: the sounds that the musician keeps outside any project. library.read covers every folder, also a later one,
+    // and assets.add-from-library in a transaction. Nothing here removes a sound: that stays with the musician.
+    {"library.list", "library.read", "offset limit \"text\" [\"folder\"]"},
+    {"library.rescan", "library.read", ""},
+    {"library.add-asset", "library.add", "baseRevision assetId [\"name\"]"},
     // SCRIPT-001 (ADR-084): one Lua program, run on a private candidate. Preview and commit also need project.write.
     {"script.run", "project.read", "baseRevision check|read|preview|commit seed|- [\"step\"] + KJ-SCRIPT source and arguments"},
     {"script.status", "authorized", "runId"},
@@ -348,6 +354,14 @@ inline juce::Array<var> method_fields(Method method) {
         return {field("preset", "digest"), name};
     }
     case preset_import: return {field("type", "string"), field("path", "string"), field("name", "string")};
+    case library_list: {
+        // Every word of `text` must appear. An empty text matches all.
+        auto text = field("text", "string"), folder = field("folder", "string", true);
+        text.getDynamicObject()->setProperty("default", "");
+        folder.getDynamicObject()->setProperty("maxUtf8Bytes", 512);
+        return {offset, limit, text, folder};
+    }
+    case library_add: return {base, field("assetId", "id"), field("name", "string", true)};
     case plan_document: return {base, field("description", "document")};
     case apply_document: return {base, field("step", "string", true), field("short", "flag", true), field("description", "document")};
     case preview: return {base, field("short", "flag", true), named_batch()};

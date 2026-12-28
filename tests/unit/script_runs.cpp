@@ -16,7 +16,7 @@ using State = script::Run::State;
 namespace {
 struct Desk {
     Fixture fixture;
-    script::ScriptRuns runs{KJ_SCRIPT_PROGRAM, fixture.devices, application_media_services()};
+    script::ScriptRuns runs{KJ_SCRIPT_PROGRAM, fixture.devices, services_with_library()};
     script::ScriptRuns::Commit publish = [this](const Run& run, std::span<const Command> commands) {
         return fixture.session.commit(run.base.revision, commands, {script::max_created, script::max_commands}, HistoryStep{1, run.step}).state.revision;
     };

@@ -1015,6 +1015,8 @@ private:
         };
         if (kind == "project") {
             if (use({"masterGain"})) step(key, "master.set-gain", {number("gain", value("masterGain"))});
+            if (use({"masterEffectsBypass"}))
+                step(key, "inserts.bypass-all", {number("channel", std::uint64_t{0}), flag("bypass", value("masterEffectsBypass"))});
             if (use({"name"})) issue(key, "name", "Project name cannot be changed by a transaction");
         } else if (kind == "asset") {
             if (use({"name"})) step(key, "assets.rename", {number("asset", *id), text("name", value("name"))});
@@ -1045,6 +1047,8 @@ private:
             if (use({"length"})) step(key, "markers.resize", {number("marker", *id), number("length", value("length"))});
         } else if (kind == "group") {
             if (use({"gain"})) step(key, "groups.set-gain", {number("group", *id), number("gain", value("gain"))});
+            if (use({"effectsBypass"}))
+                step(key, "inserts.bypass-all", {number("channel", *id), flag("bypass", value("effectsBypass"))});
             if (use({"name"})) issue(key, "name", "Group rename has no public operation");
         } else if (kind == "track") {
             if (use({"name"})) step(key, "tracks.rename", {number("track", *id), text("name", value("name"))});
@@ -1056,6 +1060,11 @@ private:
                     text("midiName", value("midiName")), number("midiChannel", value("midiChannel"))});
             if (use({"role"})) step(key, "tracks.set-role", {number("track", *id), text("role", value("role"))});
             if (use({"inverted"})) step(key, "tracks.set-polarity", {number("track", *id), flag("inverted", value("inverted"))});
+            if (use({"input", "inputChannels", "armed", "monitor"}))
+                step(key, "tracks.set-input", {number("track", *id), number("input", value("input")), number("channels", value("inputChannels")),
+                                               flag("armed", value("armed")), flag("monitor", value("monitor"))});
+            if (use({"effectsBypass"}))
+                step(key, "inserts.bypass-all", {number("channel", *id), flag("bypass", value("effectsBypass"))});
             bool use_output = false;
             if (use({"parent"})) {
                 const auto parent = mapped("track", value("parent"));

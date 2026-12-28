@@ -132,10 +132,10 @@ public:
         check_fields(document, "", {"groups", "tracks", "master"});
         auto groups = entries(document, "", "groups"), tracks = entries(document, "", "tracks");
         for (const auto& group : groups)
-            check_fields(*group.json, group.path, {"as", "id", "name", "gain", "inserts", "automation", "remove"});
+            check_fields(*group.json, group.path, {"as", "id", "name", "gain", "effectsBypass", "inserts", "automation", "remove"});
         for (const auto& track : tracks)
-            check_fields(*track.json, track.path, {"as", "id", "name", "midiInput", "midiName", "midiChannel", "role", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
-                                                   "instrument", "inserts", "automation", "remove"});
+            check_fields(*track.json, track.path, {"as", "id", "name", "role", "recording", "midiInput", "midiName", "midiChannel", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
+                                                   "instrument", "effectsBypass", "inserts", "automation", "remove"});
         // Names and existing entities first, so that entries may refer to each other in any order.
         for (auto& group : groups) find_channel(group, true);
         for (auto& track : tracks) find_channel(track, false);
@@ -150,7 +150,7 @@ public:
         const auto* master = document.find("master");
         const Entry bus{master, "master", 0};
         if (master) {
-            check_fields(*master, bus.path, {"gain", "inserts", "automation"});
+            check_fields(*master, bus.path, {"gain", "effectsBypass", "inserts", "automation"});
             if (const auto* gain = bus.find("gain"))
                 step(bus.path, "master.set-gain", {number_field("gain", integer(*gain, member(bus.path, "gain")))});
         }
@@ -159,7 +159,12 @@ public:
         if (master) channels.push_back(bus);
         for (const auto* list : {&groups, &tracks})
             for (const auto& entry : *list) if (!entry.flagged("remove")) channels.push_back(entry);
-        for (const auto& channel : channels) set_inserts(channel);
+        for (const auto& channel : channels) {
+            set_inserts(channel);
+            if (const auto* bypass = channel.find("effectsBypass"))
+                step(channel.path, "inserts.bypass-all", {entity_field("channel", channel.id),
+                     number_field("bypass", boolean(*bypass, member(channel.path, "effectsBypass")))});
+        }
         for (const auto& channel : channels) set_automation(channel);
         // Removals come last, when nothing in the document still points at what goes.
         for (const auto& track : tracks)
@@ -346,6 +351,23 @@ private:
                 number_field("midiChannel", channel ? integer(*channel, place("midiChannel")) : route.channel)});
         }
         if (const auto* role = track.find("role")) step(track.path, "tracks.set-role", {target, text_field("role", string(*role, place("role")))});
+        if (const auto* recording = track.find("recording")) {
+            const auto path = place("recording");
+            check_fields(*recording, path, {"input", "channels", "armed", "monitor"});
+            // A part that is left out keeps its value. Without an input nothing else is left to keep.
+            const auto found = std::ranges::find(project().tracks, TrackId{track.id}, &Track::id);
+            auto next = found == project().tracks.end() ? TrackInput{} : found->input;
+            const auto read = [&](std::string_view name) { return member(path, name); };
+            std::int64_t input = next.first;
+            if (const auto* value = recording->find("input")) input = integer(*value, read("input"));
+            if (!input) next = {};
+            std::int64_t channels = next.channels;
+            if (const auto* value = recording->find("channels")) channels = integer(*value, read("channels"));
+            if (const auto* value = recording->find("armed")) next.armed = boolean(*value, read("armed"));
+            if (const auto* value = recording->find("monitor")) next.monitor = boolean(*value, read("monitor"));
+            step(track.path, "tracks.set-input", {target, number_field("input", input), number_field("channels", channels),
+                                                  number_field("armed", next.armed), number_field("monitor", next.monitor)});
+        }
         if (const auto* parent = track.find("parent"))
             step(track.path, "tracks.set-parent", {target, entity_field("parent", parent->kind == Kind::null ? 0 :
                 refer(*parent, place("parent"), project().tracks))});

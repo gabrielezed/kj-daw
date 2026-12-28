@@ -19,7 +19,9 @@ from conformance import check_authorized, parameters
 def desktop(executable, directory, mode="--verify-mcp"):
     child = subprocess.Popen(
         [executable, mode, directory], cwd=executable.parent,
-        env=dict(os.environ, KJ_PRESETS=str(Path(directory) / "presets")),  # Never the library of this user.
+        # Never the libraries of this user.
+        env=dict(os.environ, KJ_PRESETS=str(Path(directory) / "presets"), KJ_SAMPLES=str(Path(directory) / "samples"),
+                 KJ_LIBRARY=str(Path(directory) / "library")),
         startupinfo=subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=0),
     )
     try:

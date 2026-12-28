@@ -142,8 +142,9 @@ func descriptionSchema() obj {
 		"notes":      obj{"type": []any{"string", "null"}, "description": "track whose notes play the effect, or null for its own track"},
 		"remove":     typ("boolean"),
 	}), "Matched by id, or by type in chain order. Listed inserts take this order. Others stay.")
+	bypass := obj{"type": "boolean", "description": "bypass the whole effect chain; every insert keeps its own bypass"}
 	entry := func(more obj) obj {
-		props := obj{"as": str(), "id": str(), "name": str(), "gain": typ("integer"), "inserts": inserts, "automation": automation, "remove": typ("boolean")}
+		props := obj{"as": str(), "id": str(), "name": str(), "gain": typ("integer"), "effectsBypass": bypass, "inserts": inserts, "automation": automation, "remove": typ("boolean")}
 		for key, value := range more {
 			props[key] = value
 		}
@@ -157,7 +158,10 @@ func descriptionSchema() obj {
 		"tracks": list(entry(obj{
 			"parent": reference("track"), "output": reference("group or parent track"),
 			"pan": typ("integer"), "mute": typ("boolean"), "solo": typ("boolean"),
-			"role":     obj{"type": "string", "enum": []any{"none", "instrument", "take", "microphone", "direct", "room"}},
+			"role": obj{"type": "string", "enum": []any{"none", "instrument", "take", "microphone", "direct", "room"}},
+			"recording": object(obj{
+				"input": typ("integer"), "channels": typ("integer"), "armed": typ("boolean"), "monitor": typ("boolean"),
+			}),
 			"inverted": obj{"type": "boolean", "description": "invert the polarity before the inserts"},
 			"send":     obj{"type": []any{"object", "null"}, "description": "{\"to\": group, \"gain\": centi-dB}: the only send of the track, null for none. Use sends for several"},
 			"sends": list(object(obj{
@@ -167,7 +171,7 @@ func descriptionSchema() obj {
 			}, "to"), "Up to 8, matched by group. Others stay. Not together with send."),
 			"instrument": obj{"type": []any{"object", "null"}, "description": "{\"type\", \"audio\": {binding: asset}, \"parameters\": {id: value}}, null for audio only"},
 		}), "Matched by id or name, created when the name is new."),
-		"master": object(obj{"gain": typ("integer"), "inserts": inserts, "automation": automation}),
+		"master": object(obj{"gain": typ("integer"), "effectsBypass": bypass, "inserts": inserts, "automation": automation}),
 	})
 	s["description"] = "The state you want, in the units of the operations. What you leave out stays as it is. Only an entry with \"remove\": true deletes."
 	return s

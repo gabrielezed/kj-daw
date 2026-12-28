@@ -1,5 +1,6 @@
 #pragma once
 
+#include <kj/device_load.hpp>
 #include <kj/frame_range.hpp>
 #include <kj/project.hpp>
 #include <kj/processor_domain.hpp>
@@ -178,6 +179,12 @@ struct PreparedRegion {
     bool muted{};
 };
 
+// A channel that plays inputs of the audio device (ADR-101).
+struct LiveInput {
+    std::uint16_t channel{};
+    unsigned first{}, channels{1}; // Among the inputs of the block, from zero.
+};
+
 struct PlaybackPlan {
     unsigned rate;
     TempoIndex timing;
@@ -194,6 +201,9 @@ struct PlaybackPlan {
     bool looping{};
     std::size_t processor_notes{}, control_events{};
     std::vector<const EffectProvider*> effects{};
+    // Live schedules run the effects of a bypassed chain too, so that its switch neither restarts nor clicks (ADR-104).
+    // Renders leave them out.
+    bool runs_bypassed{};
     std::vector<PreparedRegion> regions{};
     std::vector<std::shared_ptr<ProcessorLane>> effect_lanes{};
     std::vector<NoteFeed> note_feeds{};
@@ -203,7 +213,8 @@ struct PlaybackPlan {
     std::uint64_t effect_tail{};
     bool effect_tail_truncated{};
     std::vector<std::uint16_t> effect_channels{};
-    std::vector<std::uint16_t> stereo_channels{}; // Channels with stereo notes, ascending.
+    std::vector<std::uint16_t> stereo_channels{}; // Channels with stereo notes or live inputs, ascending.
+    std::vector<LiveInput> inputs{};              // Only of a monitoring plan.
 };
 
 // Lock-free single-producer, single-consumer copy of a stereo sound.
@@ -232,6 +243,8 @@ struct EffectStage {
     std::uint64_t upstream{};
     std::size_t key{~std::size_t{}}; // Index in MixPlan::keys, or none.
     std::size_t notes{~std::size_t{}}; // Index in PlaybackPlan::note_feeds, or none.
+    SlotId slot{};
+    LoadMeter* load{}; // One of MixPlan::loads, or none.
 };
 
 struct StereoLevel { float left{}, right{}; };
@@ -323,12 +336,19 @@ struct SendRoute {
 
 inline constexpr std::size_t no_channel = ~std::size_t{};
 
+// ADR-104: the switch of a whole chain. The dry signal waits as long as the chain takes, so nothing else moves in time.
+struct ChainSwitch {
+    bool bypass{};
+    std::size_t line{no_delay_line};
+};
+
 struct ChannelRoute {
     std::size_t output{max_groups};
     std::size_t parent{no_channel}; // The channel that this one plays into, instead of `output` (ADR-091).
     std::size_t folder{no_channel}; // Where the children of this channel are summed.
     std::vector<SendRoute> sends{}; // In the order of the track.
     std::vector<EffectStage> chain{};
+    ChainSwitch effects{};
     // How far the children trail the arrangement, and how far this channel does after its effects, children included.
     std::uint64_t input_latency{}, chain_latency{};
     std::size_t own_line{no_delay_line}; // Holds the channel's own material until its children arrive.
@@ -343,6 +363,7 @@ struct ChannelRoute {
     bool inverted{}; // The polarity of its own material and its children, before the effects.
     bool passes{}; // Open for a soloed child, without the channel's own material.
     bool tapped{}; // Feeds a key, so it is processed even when it is silent.
+    LoadMeter* load{}; // Of the instrument. One of MixPlan::loads, or none.
     bool delayed() const noexcept {
         return output_delay || std::ranges::any_of(sends, [](const SendRoute& send) { return send.delay != 0; });
     }
@@ -357,6 +378,7 @@ struct GroupMix {
     std::size_t output_line{no_delay_line};
     AutomationCurve gain_curve{}; // Centi-dB.
     bool tapped{};
+    ChainSwitch effects{};
 };
 
 struct StereoBlock { std::array<float, playback_block> left, right; };
@@ -377,6 +399,7 @@ struct MixPlan {
     std::vector<ChannelRoute> routes{};
     std::vector<GroupMix> groups{};
     std::vector<EffectStage> master_chain{}; // Before the master gain.
+    ChainSwitch master_effects{};
     // Total plug-in delay D: mix_stereo at frame F presents the arrangement at F - D.
     std::uint64_t latency{}, master_input_latency{}, master_chain_latency{};
     std::shared_ptr<Compensation> compensation{};
@@ -391,6 +414,7 @@ struct MixPlan {
     // Channels and then groups, numbered as in KeyFeed::source, each after the ones it hears.
     // Empty without keys and folders: channels then run in order, followed by the groups.
     std::vector<std::size_t> order{};
+    std::vector<std::shared_ptr<LoadMeter>> loads{}; // ADR-103: only of a live mix.
 };
 
 // True when both mixes delay the same edges by the same amounts, so delay state can carry over.
@@ -398,13 +422,15 @@ bool same_compensation(const MixPlan&, const MixPlan&) noexcept;
 
 struct MixScratch {
     std::chrono::steady_clock::time_point deadline{};
+    // ADR-103: a number for the running callback and the time that its audio lasts. Devices are measured while this is set.
+    std::uint64_t callback{}, available_nanos{};
     // Every overlapping occurrence occupies at least one frame in this block.
     static constexpr auto block_occurrences = playback_max_simultaneous * playback_block;
     std::array<std::uint16_t, playback_max_tracks> first, active;
     std::array<std::uint16_t, block_occurrences> next;
     std::array<std::uint32_t, block_occurrences> voice;
     std::array<float, playback_block> mono, right;
-    std::array<float, playback_block> edge_left, edge_right, send_left, send_right;
+    std::array<float, playback_block> edge_left, edge_right, send_left, send_right, dry_left, dry_right;
     // Besides the events of the block: one value per control and one end per held note when a schedule takes over.
     static constexpr std::size_t event_capacity = 576, control_capacity = 128, held_capacity = playback_max_simultaneous;
     std::array<ProcessorEvent, event_capacity> events;
@@ -421,6 +447,9 @@ struct MixScratch {
     // Before all of those, whether or not a mute, a solo or the fader silences the channel. A mono channel has two equal
     // sides. A group or the master holds the sum that arrives at it. Trails the arrangement by the delay of that sum.
     std::span<StereoBlock> sources{};
+    // Monitoring: the inputs of the running callback, and how many of their frames earlier blocks took. A missing one is silent.
+    std::span<const float* const> inputs{};
+    std::size_t input_offset{};
 };
 
 // A level control being dragged. It replaces one committed mixer value until the gesture commits.
@@ -436,6 +465,7 @@ StereoLevel track_level(const MixPlan&, std::size_t track, const LevelPreview& =
 constexpr std::size_t send_index(std::size_t track, std::size_t send) noexcept { return track * max_sends + send; }
 static_assert(send_index(playback_max_tracks - 1, max_sends - 1) <= 0xffff);
 inline float polarity_level(const ChannelRoute& route) noexcept { return route.inverted ? -1.0f : 1.0f; }
+inline float effects_level(const ChainSwitch& effects) noexcept { return effects.bypass ? 0.0f : 1.0f; }
 SendLevel send_level(const MixPlan&, std::size_t track, std::size_t send, const LevelPreview& = {}) noexcept;
 float group_level(const MixPlan&, std::size_t group, const LevelPreview& = {}) noexcept;
 float master_level(const MixPlan&, const LevelPreview& = {}) noexcept;
@@ -458,12 +488,19 @@ struct MixRamp {
     LevelPreview preview{};
     ItemRamp item{};
     std::span<const float> polarity_from{}; // By channel, so that a change of polarity does not click.
+    // How much of its effects each channel, then each group, then the master has. Empty starts at the target.
+    std::span<const float> effects_from{};
 };
 
-// With `until`, notes and audio items end there at the latest and later ones are left out.
+// With `until`, notes and audio items end there at the latest and later ones are left out. With `at_least`, the plan goes on in
+// silence up to there, so that a recording can pass the end of the arrangement.
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,
                               std::stop_token = {}, bool offline = false, ProcessorDomain* = nullptr,
-                              std::span<const ProcessorBinding> = {}, std::optional<Tick> until = std::nullopt);
+                              std::span<const ProcessorBinding> = {}, std::optional<Tick> until = std::nullopt,
+                              std::optional<Tick> at_least = std::nullopt);
+// Plays the inputs of every track that has one, without end. For the projects that monitoring_project() makes.
+PlaybackPlan prepare_live_inputs(const Project&, unsigned sample_rate, const DeviceCatalog&, std::stop_token = {},
+                                 ProcessorDomain* = nullptr, std::span<const ProcessorBinding> = {});
 PlaybackPlan prepare_retained_render(const Project&, unsigned sample_rate, const DeviceCatalog&,
                                      std::stop_token, ProcessorDomain* = nullptr,
                                      std::optional<std::pair<Tick, Tick>> window = std::nullopt);

@@ -71,12 +71,12 @@ std::shared_ptr<ProcessorLane> activate_lane(std::uint64_t owner, SlotId slot,
     return lane;
 }
 
-void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t owner, const std::vector<Insert>& slots,
+void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t owner, const std::vector<Insert>& slots, bool bypass,
                      const DeviceCatalog& devices, bool looping, bool offline, std::stop_token stop,
                      ProcessorDomain* domain, std::uint64_t& tail, std::span<const ProcessorBinding> bindings) {
     bool any = false;
-    for (const auto& slot : slots) {
-        if (slot.bypass || slot.state.type.empty()) continue;
+    for (const auto& slot : sounding(slots, bypass && !plan.runs_bypassed)) {
+        if (slot.state.type.empty()) continue;
         const auto* provider = devices.processor_effect(slot.type);
         if (!provider) continue;
         if (plan.effect_lanes.size() == playback_max_effect_lanes)

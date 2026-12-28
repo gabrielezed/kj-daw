@@ -1,6 +1,6 @@
 # MIDI input on Windows
 
-Scope is MIDI-IO-001 A, [ADR-101](../decisions/0101-live-midi-input.md). At a4b7360 hardware, listening, driver jitter, Windows callback costs and cross-platform desktop checks are **NOT RUN**. The Linux timing table in the ADR is a simulation. It excludes device latency and processor delay.
+Scope is MIDI-IO-001 A, [ADR-102](../decisions/0102-live-midi-input.md). At a4b7360 hardware, listening, driver jitter, Windows callback costs and cross-platform desktop checks are **NOT RUN**. The Linux timing table in the ADR is a simulation. It excludes device latency and processor delay.
 
 ## Owner check
 
@@ -20,7 +20,7 @@ At a4b7360 a Linux GCC 14 Release build with -O1 mixed 64 tracks playing the sam
 
 ## Threaded input probe
 
-At e9e821f on Linux, `cmake --build --preset release --target kj-midi-input-bench` built with GCC 14 and -O1. The probe runs two ordinary threads. One injects 300 alternating attacks and releases at 13,171 µs intervals per configuration. The other sleeps to the next buffer boundary, then measures receipt to callback entry plus the delivered frame offset. All 1,200 events arrived. Late callbacks explain why measured jitter can exceed the ideal mapping error in ADR-101.
+At e9e821f on Linux, `cmake --build --preset release --target kj-midi-input-bench` built with GCC 14 and -O1. The probe runs two ordinary threads. One injects 300 alternating attacks and releases at 13,171 µs intervals per configuration. The other sleeps to the next buffer boundary, then measures receipt to callback entry plus the delivered frame offset. All 1,200 events arrived. Late callbacks explain why measured jitter can exceed the ideal mapping error in ADR-102.
 
 | Hz | Frames | Minimum ms | Median ms | p99 ms | Maximum ms |
 | --- | --- | --- | --- | --- | --- |

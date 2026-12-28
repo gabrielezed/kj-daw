@@ -308,6 +308,12 @@ constexpr std::array operations{
         "tracks.set-mute", "track:trackId mute:u32"),
     operation<[](Input& r) { return SetTrackPolarity{entity<TrackId>(r), flag(r)}; }>(
         "tracks.set-polarity", "track:trackId inverted:u32"),
+    operation<[](Input& r) {
+        const auto track = entity<TrackId>(r);
+        const auto first = r.integer<unsigned>(), channels = r.integer<unsigned>();
+        const auto armed = flag(r), monitor = flag(r);
+        return SetTrackInput{track, {first, channels, armed, monitor}};
+    }>("tracks.set-input", "track:trackId input:u32 channels:u32 armed:u32 monitor:u32"),
     operation<[](Input& r) { return SetTrackSolo{entity<TrackId>(r), flag(r)}; }>(
         "tracks.set-solo", "track:trackId solo:u32"),
     operation<[](Input& r) { return SetMasterGain{r.integer<int>()}; }>("master.set-gain", "gain:i32"),
@@ -323,6 +329,8 @@ constexpr std::array operations{
         "devices.reset-parameters", "track:trackId"),
     operation<[](Input& r) { return ApplyDevicePreset{entity<TrackId>(r), r.word()}; }>(
         "devices.apply-preset", "track:trackId preset:digest"),
+    operation<[](Input& r) { return AddLibrarySound{r.word(), r.given() ? r.name() : std::string{}}; }>(
+        "assets.add-from-library", "sound:digest name:string?", "audioAsset"),
     operation<[](Input& r) { return RenameAudioAsset{entity<AudioAssetId>(r), r.name()}; }>(
         "assets.rename", "asset:audioAssetId name:string"),
     operation<[](Input& r) {
@@ -432,6 +440,8 @@ constexpr std::array operations{
         "inserts.move", "channel:channelId slot:slotId position:u32"),
     operation<[](Input& r) { return BypassInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), flag(r)}; }>(
         "inserts.bypass", "channel:channelId slot:slotId bypass:u32"),
+    operation<[](Input& r) { return BypassEffects{r.integer<std::uint64_t>(), flag(r)}; }>(
+        "inserts.bypass-all", "channel:channelId bypass:u32"),
     operation<[](Input& r) {
         return SetInsertKey{r.integer<std::uint64_t>(), entity<SlotId>(r), {r.integer<std::uint64_t>(), flag(r)}};
     }>("inserts.set-key", "channel:channelId slot:slotId source:channelId pre:u32"),
@@ -622,7 +632,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (type == "noteIds" || type == "audioRegionIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
         } else if (type == "digest") {
-            out << ",\"pattern\":\"^[0-9a-f]{64}$\",\"query\":\"presets.list\"";
+            out << ",\"pattern\":\"^[0-9a-f]{64}$\",\"query\":\"" << (key == "sound" ? "library.list" : "presets.list") << '"';
         } else if (const auto choices = field_choices(operation_name, key); !choices.empty()) {
             out << ",\"choices\":[";
             for (std::size_t i = 0; i < choices.size(); ++i) out << (i ? "," : "") << '"' << choices[i] << '"';
@@ -653,7 +663,12 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"default\":" << unit_stretch;
         } else if (key == "colour") {
             out << ",\"encoding\":\"0xRRGGBB as decimal, 0 for the track colour\",\"minimum\":0,\"maximum\":16777215,\"default\":0";
-        } else if (key == "mute" || key == "solo" || key == "inverted" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||
+        } else if (operation_name == "tracks.set-input" && key == "input") {
+            out << ",\"minimum\":0,\"maximum\":" << max_recording_input
+                << ",\"default\":0,\"meaning\":\"first input of the audio device, counted from 1. 0 for none\"";
+        } else if (operation_name == "tracks.set-input" && key == "channels") {
+            out << ",\"minimum\":1,\"maximum\":2,\"default\":1";
+        } else if (key == "mute" || key == "solo" || key == "inverted" || key == "armed" || key == "monitor" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||
                    key == "select" || key == "others" || key == "ramp" || key == "pre" ||
                    key == "slices") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
@@ -960,6 +975,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         stream << "  {\"name\":\"" << name << "\",\"input\":\"" << input
                << "\",\"permission\":\"project.write\",\"fields\":";
         fields();
+        if (name == "assets.add-from-library") stream << ",\"alsoRequires\":[\"library.read\"]";
         if (!creates.empty()) stream << ",\"creates\":\"" << creates << '"';
         stream << ",\"output\":\"snapshot and created IDs\",\"history\":\"one step per changed batch\""
                   ",\"errors\":[\"format\",\"missing\",\"invalid\",\"limit\",\"conflict\"]}";
@@ -968,8 +984,8 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
-                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-midi-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name == "tracks.move" || op.name == "clips.split" ||
-                         op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" ||
+                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-input" || op.name == "tracks.set-midi-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name == "tracks.move" || op.name == "clips.split" ||
+                         op.name == "assets.add-from-library" || op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
                          op.name.starts_with("automation.") || op.name.starts_with("markers."))) continue;

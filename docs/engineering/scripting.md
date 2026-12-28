@@ -39,6 +39,7 @@ return { track = track }
 - One script runs at a time. The footer shows its step name, its `kj.progress` and **Stop Script**. Editing and playback go on.
 - A commit is one undo step. If the project changed since the script started, it gets `conflict` and nothing changes.
 - `kj.query.selection()`, `kj.query.plugins()` and `kj.query.presets{ type = ... }` exist only here.
+- `kj.query.library{ text = ..., folder = ... }` lists the sounds of the [sample library](../decisions/0115-sample-library.md). It and `kj.assets.add_from_library` need the `library.read` permission.
 
 ## In the code
 
