@@ -1814,6 +1814,21 @@ bool Workspace::verify_production(const juce::File& folder) {
                 require(fx_chain.keyPressed(juce::KeyPress(juce::KeyPress::upKey, juce::ModifierKeys::altModifier, 0)), "Alt+Up is missing");
                 require(state.view.revision == still + 3, "Alt+Up did not move the selected effect");
                 dispatch(undo);
+                {
+                    // #244: the row shows the label, and says when the settings changed after it was written.
+                    const auto& tag = rows[first]->tag;
+                    require(tag.shown.isEmpty(), "An effect without a label shows one");
+                    state.commit({SetInsertLabel{0, initial[first], "Vocal chain"}});
+                    require(tag.shown == "Vocal chain" && !tag.outdated, "The FX chain does not show a new label");
+                    require(image(chain_panel, run.getChildFile("fx-label.png"), 1), "FX label capture failed");
+                    state.commit({SetInsertParameter{0, initial[first], "threshold", -30.0}});
+                    require(tag.outdated && rows[first]->getTooltip().contains("may be out of date"), "The FX chain does not mark an old label");
+                    require(image(chain_panel, run.getChildFile("fx-label-old.png"), 1), "FX old label capture failed");
+                    dispatch(undo);
+                    require(!tag.outdated, "Undo did not make the label current again");
+                    dispatch(undo);
+                    require(tag.shown.isEmpty(), "Undo did not remove the label");
+                }
 
                 const auto kept = state.view.revision;
                 rows[first]->onClick();

@@ -209,6 +209,8 @@ inline const std::map<std::string, std::string> samples{
     {"devices.invoke", "{track} \"clear-markers\" \"none\""},
     {"devices.reset-parameters", "{track}"},
     {"devices.apply-preset", "{track} " + std::string(64, 'a')},
+    {"devices.set-label", "{track} \"Room\" 1"},
+    {"inserts.set-label", "{track} {compressor} \"Cabinet\" 0"},
     {"inserts.apply-preset", "{track} {compressor} " + std::string(64, 'b')},
     {"devices.bind-audio", "{track} \"sample\" {asset}"},
     {"assets.add-from-library", std::string(64, 'c') + " \"New\""},

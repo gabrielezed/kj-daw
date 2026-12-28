@@ -154,7 +154,7 @@ TEST_CASE("MIDI routing is a project edit even without a connected device", "[co
     write_project(file, *routed.project);
     CHECK(read_project(file) == *routed.project);
     auto older = file.str();
-    older.replace(older.find("KJ-PROJECT 33"), 13, "KJ-PROJECT 32");
+    older.replace(older.find("KJ-PROJECT 34"), 13, "KJ-PROJECT 32");
     std::istringstream refused(older);
     CHECK_THROWS_AS(read_project(refused), Error); // Format 33 introduced the record.
     const auto plan = plan_project(*base.project, R"({"tracks":[{"name":"Keys","midiInput":"x","midiName":"y","midiChannel":16}]})", catalog);

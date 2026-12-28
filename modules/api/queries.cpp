@@ -148,9 +148,22 @@ Value device_with_audio(Write&& write) {
     return device;
 }
 
+// ADR-105: the label and the last preset of a device, when it has them.
+void add_tags(ValueMap& row, const DeviceTags& tags, const DeviceState& state, int value = 0) {
+    if (tags.empty()) return;
+    auto found = written([&](std::ostream& out) {
+        out << "{\"tags\":true";
+        write_device_tags(out, tags, settings_mark(state, value));
+        out << '}';
+    });
+    for (auto& [name, item] : std::get<ValueMap>(found.data))
+        if (name != "tags") row.emplace_back(name, std::move(item));
+}
+
 QueryRows track_devices(const Project& project, const DeviceCatalog& devices, bool historical, bool include_audio) {
     return rows_of(project.tracks, [&devices, historical, include_audio](const Track& track) {
         auto instrument = device_with_audio([&](std::ostream& out) { write_instrument_state(out, devices, track.instrument, historical, include_audio); });
+        if (!historical) add_tags(std::get<ValueMap>(instrument.data), track.instrument_tags, track.instrument);
         return table(field("id", id(track.id.value)), field("name", track.name), field("role", name_of(track.role)),
                      field("recording", table(field("input", track.input.first), field("channels", track.input.channels),
                                               field("armed", track.input.armed), field("monitor", track.input.monitor))),
@@ -169,6 +182,7 @@ ValueList inserts(const std::vector<Insert>& chain, const DeviceCatalog& devices
         const bool available = processor ? provider != nullptr : devices.effect(slot.type) != nullptr;
         auto item = table(field("id", id(slot.id.value)), field("type", slot.type), field("kind", processor ? "processor" : "kernel"),
                           field("value", slot.value), field("bypass", slot.bypass), field("available", available));
+        add_tags(item, slot.tags, slot.state, slot.value);
         if (processor) {
             if (slot.key.channel || (provider && provider->key_input))
                 item.emplace_back("key", Value{table(field("source", id(slot.key.channel)), field("pre", slot.key.pre))});
@@ -232,6 +246,7 @@ QueryRows insert_places(const Project& project, const DeviceCatalog& devices, st
             if (bypass) row.emplace_back("effectsBypass", one(true)); // Then none of the chain sounds, whatever `bypass` says.
             if (slot.key.channel) row.emplace_back("key", id(slot.key.channel));
             if (slot.notes.value) row.emplace_back("notes", id(slot.notes.value));
+            add_tags(row, slot.tags, slot.state, slot.value);
             if (!processor && !kernel) row.emplace_back("available", one(false));
         }
     };
@@ -340,6 +355,7 @@ QueryRows instruments(const Project& project, const DeviceCatalog& devices) {
                          field("parameters", changed_parameters(state, defaults)), field("audio", std::move(audio)));
         // Slice markers or the saved state of a plug-in, which no parameter shows.
         if (!(state.opaque == defaults.opaque)) row.emplace_back("ownState", one(true));
+        add_tags(row, track.instrument_tags, track.instrument);
         return row;
     });
 }
