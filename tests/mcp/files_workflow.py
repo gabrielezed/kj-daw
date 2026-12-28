@@ -187,7 +187,7 @@ async def run(args):
             with wave.open(str(outputs / "Drop A.wav"), "rb") as audio:
                 assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (2, 2, 48000)
                 assert audio.getnframes() == int(result["frameCount"]) and any(audio.readframes(4800))
-            assert result["format"] == {"sampleRateHz": 48000, "channels": 2, "samples": "pcm16", "dither": False}, result
+            assert result["format"] == {"fileFormat": "wav", "sampleRateHz": 48000, "channels": 2, "samples": "pcm16", "dither": False}, result
             # ADR-061: the options of the Render window. KJ refuses an unusable combination before it asks the musician.
             await tool("export_wav", base=base, name="Mix", sample_format="float32", dither=True, error="invalid")
             await tool("export_wav", base=base, name="Mix", tail="full", silence_db=-70, error="invalid")
@@ -197,7 +197,7 @@ async def run(args):
             window, = second["pendingEditors"]
             assert window["slotId"] == "0" and window["name"] and window["channelName"], second
             assert second["fileName"] == "Drop A 2.wav" and second["clippedSamples"] == second["wholeRenderPreClampOverRangeSamples"], second
-            assert second["format"] == {"sampleRateHz": 48000, "channels": 2, "samples": "pcm24", "dither": True}, second
+            assert second["format"] == {"fileFormat": "wav", "sampleRateHz": 48000, "channels": 2, "samples": "pcm24", "dither": True}, second
             assert second["peakDbfs"] <= second["truePeakDbtp"] + 0.01 and second["integratedLufs"] < 0, second
             with wave.open(str(outputs / "Drop A 2.wav"), "rb") as audio:
                 assert (audio.getnchannels(), audio.getsampwidth()) == (2, 3) and audio.getnframes() == int(second["frameCount"])
