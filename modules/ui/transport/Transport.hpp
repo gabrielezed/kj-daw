@@ -2,6 +2,7 @@
 
 #include <kj/playback.hpp>
 #include <kj/render.hpp>
+#include "MidiPorts.hpp"
 #include "DeviceHosting.hpp"
 #include "../core/Text.hpp"
 #include <kj/session.hpp>
@@ -36,13 +37,63 @@ public:
     EffectTap& effect_tap() noexcept { return *tap; }
     unsigned output_rate() const noexcept { return device_rate.load(); }
 
+    MidiPorts midi;
+    void play_key(unsigned pitch, unsigned velocity, const std::shared_ptr<const Project>& project, TrackId selected) {
+        typing_active = true;
+        service_midi(project, selected);
+        if (!midi.inputs.queues[0].push({midi_time(), 1, {0, pitch, velocity, 0, velocity != 0}}))
+            midi.inputs.overload.store(true);
+    }
+
+    void service_midi(const std::shared_ptr<const Project>& project, TrackId selected) {
+        if (closing) return;
+        const auto found = std::ranges::find(project->tracks, selected, &Track::id);
+        const auto valid = found != project->tracks.end() && !audio_only(found->instrument);
+        const auto& route = found != project->tracks.end() ? found->midi : MidiRoute{};
+        const auto enabled = midi.sync(route);
+        if (!enabled && !typing_active && !monitor) return;
+        if ((enabled || typing_active) && !has_output() && !attempted) open();
+        const auto epoch = device_epoch.load();
+        const auto rate = device_rate.load();
+        if (played != selected || played_route != route || monitor_epoch != epoch ||
+            played_type != (valid ? found->instrument.type : std::string{})) {
+            midi.inputs.reset();
+            played = selected;
+            played_route = route;
+            played_type = valid ? found->instrument.type : std::string{};
+            monitor_epoch = epoch;
+            if (monitor) {
+                monitor->retire.store(true);
+                monitor->worker.request_stop();
+            }
+        }
+        if (monitor && monitor->done.load()) {
+            if (monitor->retire.load()) {
+                if (!rate || monitor->epoch != epoch || offered_monitor.load() == nullptr) {
+                    offered_monitor.store(nullptr);
+                    if (monitor_hazard.load() != monitor.get()) monitor.reset();
+                }
+            } else if (monitor->result) {
+                offered_monitor.store(monitor.get());
+            } else if (!monitor->reported) {
+                monitor->reported = true;
+                midi.inputs.missing.store(true);
+            }
+        }
+        if (!monitor && rate && valid && (enabled || typing_active))
+            monitor = std::make_unique<MonitorJob>(project, selected, rate, devices, processors, epoch);
+        discard_midi.store(!valid || (monitor && monitor->reported));
+    }
     void begin_shutdown() {
         if (closing) return;
         closing = true;
         hosts.clear();
         stop();
         if (pending) pending->worker.request_stop();
+        if (monitor) monitor->worker.request_stop();
         manager.removeAudioCallback(this);
+        offered_monitor.store(nullptr);
+        if (monitor && monitor->done.load()) monitor.reset();
         publish({});
         collect();
     }
@@ -53,6 +104,8 @@ public:
         collect();
         if (pending && pending->done.load()) pending.reset();
         if (preview_job && preview_job->done.load()) preview_job.reset();
+        if (closing && monitor && monitor->done.load()) monitor.reset();
+        if (closing && monitor) return false;
         return closing && hosts.drained() && !pending && !preview_job && !processors.outstanding();
     }
 
@@ -588,11 +641,13 @@ public:
     }
 
     void pause() {
+        midi.inputs.reset();
         cancel_intent();
         cursor.control([](auto& p) { if (p.mode == TransportMode::playing) p.mode = TransportMode::paused; });
     }
 
     void stop() {
+        midi.inputs.reset();
         cancel_intent();
         cursor.control([](auto& p) { p.mode = TransportMode::stopped; p.tick = {}; p.processed = false; });
         cancel_audition();
@@ -810,6 +865,46 @@ public:
 
 private:
     ProcessorDomain processors;
+    struct MonitorJob {
+        std::uint64_t epoch;
+        std::unique_ptr<LiveMonitor> result;
+        std::atomic<bool> done{}, retire{};
+        bool reported{};
+        std::jthread worker;
+        MonitorJob(std::shared_ptr<const Project> snapshot, TrackId selected, unsigned rate,
+                   const DeviceCatalog& catalog, ProcessorDomain& domain, std::uint64_t generation)
+            : epoch(generation), worker([this, snapshot, selected, rate, catalog, &domain](std::stop_token token) {
+                try { result = std::make_unique<LiveMonitor>(*snapshot, selected, rate, catalog, &domain, token); }
+                catch (...) { result.reset(); }
+                done.store(true);
+            }) {}
+    };
+    bool typing_active{};
+    TrackId played{};
+    MidiRoute played_route;
+    std::string played_type;
+    std::uint64_t monitor_epoch{};
+    std::unique_ptr<MonitorJob> monitor;
+    std::atomic<MonitorJob*> offered_monitor{}, monitor_hazard{};
+    std::atomic<bool> discard_midi{};
+
+    void render_midi(std::uint64_t time, unsigned rate, std::span<float> left, std::span<float> right) noexcept {
+        auto* job = offered_monitor.load();
+        monitor_hazard.store(job);
+        if (job && offered_monitor.load() == job && job->epoch == device_epoch.load()) {
+            const bool retire = job->retire.load();
+            job->result->render(midi.inputs, time, mixer->scratch, left, right, retire);
+            if (retire) offered_monitor.store(nullptr);
+        } else if (!job && discard_midi.load()) {
+            for (auto& queue : midi.inputs.queues)
+                queue.drain(time, rate, static_cast<unsigned>(left.size()), [] {}, [this](const MidiInputEvent& event) {
+                    if (event.message.on) midi.inputs.missing.store(true);
+                    return true;
+                });
+        }
+        monitor_hazard.store(nullptr);
+    }
+
     DeviceHosting hosts;
     std::atomic<std::uint64_t> device_epoch{};
     std::uint64_t requested{}, observed_epoch{}, prepared_epoch{}, intent_epoch{};
@@ -1050,6 +1145,7 @@ private:
     }
 
     void audioDeviceStopped() override {
+        midi.inputs.reset();
         device_epoch.fetch_add(1);
         device_rate.store(0);
         device_info.store(0);
@@ -1091,6 +1187,7 @@ private:
             continuous = false;
             compensation_state.store(0, std::memory_order_relaxed);
         }
+        render_midi(midi_time(started), callback_rate, output, right);
         render_audition(output, right);
         for (auto channel : {output, right})
             for (auto& sample : channel) sample = silent ? 0.0f : std::clamp(sample, -1.0f, 1.0f);
@@ -1297,6 +1394,7 @@ private:
         const auto presented = warmup ? origin : live.loop_frames
             ? (next_frame + live.loop_frames - latency % live.loop_frames) % live.loop_frames
             : std::max(origin, next_frame - std::min(next_frame, latency));
+        if (!live.loop_frames && next_frame == end) midi.inputs.reset();
         if (!cursor.publish(position, playback_tick(plan, presented), !live.loop_frames && next_frame == end)) {
             // A stale block is silent, but retained DSP already consumed its input.
             // A seek or schedule change explicitly resets the cursor on the next block.

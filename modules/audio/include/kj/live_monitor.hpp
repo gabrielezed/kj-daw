@@ -1,0 +1,90 @@
+#pragma once
+
+#include <kj/live_midi.hpp>
+#include <kj/playback.hpp>
+#include <cmath>
+
+namespace kj {
+
+// Slot zero is the typing keyboard. Each physical port owns one producer.
+struct LiveInputs {
+    static constexpr unsigned slots = 9;
+    std::array<MidiInputQueue<>, slots> queues{};
+    std::atomic<bool> overload{}, missing{};
+    void reset() noexcept { for (auto& queue : queues) queue.reset(); }
+};
+
+// Bound to one destination, mutated only by the audio consumer. One block of
+// messages is shared by all sources. Reserve room for every possible release.
+class LivePerformance {
+    std::array<LiveKeys, LiveInputs::slots> keys{};
+    std::array<ProcessorEvent, 512> events{};
+    std::size_t count{}, sounding{};
+    std::uint64_t token{};
+    void emit(ProcessorEvent event) noexcept {
+        if (event.kind == ProcessorEventKind::note) {
+            if (event.on) ++sounding;
+            else --sounding;
+        }
+        auto i = count++;
+        while (i && events[i-1].offset > event.offset) {
+            events[i] = events[i-1];
+            --i;
+        }
+        events[i] = event;
+    }
+public:
+    bool held() const noexcept { return sounding != 0; }
+    std::span<const ProcessorEvent> collect(LiveInputs& inputs, std::uint64_t us, unsigned rate,
+                                            unsigned frames, bool closing = false) noexcept {
+        count = 0;
+        bool panic = closing;
+        const auto append = [this](ProcessorEvent event) { emit(event); };
+        // At most 64 voices across ports, four controls per reset, and
+        // one incoming message that can itself release all 64 voices.
+        constexpr auto reserve = 2 * (64 + 4 * LiveInputs::slots) + 4;
+        if (!closing) for (unsigned i = 0; i < keys.size(); ++i) {
+            inputs.queues[i].drain(us, rate, frames, [&] {
+                if (!panic) keys[i].release(0, append);
+            }, [&](MidiInputEvent event) {
+                if (panic) return false;
+                if (count >= events.size() - reserve ||
+                    (sounding >= 64 && event.message.on) || !keys[i].apply(event, token, append)) {
+                    panic = true;
+                    inputs.overload.store(true);
+                    return false;
+                }
+                return true;
+            });
+        }
+        if (panic) {
+            const auto offset = count ? events[count-1].offset : 0;
+            for (auto& source : keys) source.release(offset, append);
+        }
+        return std::span(events).first(count);
+    }
+};
+
+// The worker owns construction and retirement. A monitor has a continuous
+// sample clock independent of edits, seeks and pattern wraps.
+class LiveMonitor {
+    struct Voice {
+        std::uint64_t token{}, age{}, held{};
+        unsigned pitch{}, velocity{};
+        Modulation::Point point{};
+    };
+    PreparedInstrument instrument{};
+    std::array<Voice, 64> voices{};
+    float ratio{1}, volume{1}, expression{1};
+    std::uint64_t frame{}, remaining{}, tail{};
+    LivePerformance performance;
+    std::uint16_t channel{};
+    std::shared_ptr<ProcessorLane> processor;
+    void play(std::span<const ProcessorEvent>, std::span<float>, std::span<float>) noexcept;
+public:
+    PlaybackPlan plan;
+    MixPlan mix;
+    LiveMonitor(const Project&, TrackId, unsigned, const DeviceCatalog&, ProcessorDomain*, std::stop_token = {});
+    void render(LiveInputs&, std::uint64_t, MixScratch&, std::span<float>, std::span<float>, bool closing = false) noexcept;
+};
+}

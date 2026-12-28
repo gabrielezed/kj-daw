@@ -190,6 +190,9 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "name", json_text(track.name));
         Builder::set(e, "parent", number(track.parent.value));
         Builder::set(e, "output", number(track.output.value));
+        Builder::set(e, "midiInput", json_text(track.midi.input));
+        Builder::set(e, "midiName", json_text(track.midi.name));
+        Builder::set(e, "midiChannel", number(track.midi.channel));
         Builder::set(e, "role", json_text(std::string(name_of(track.role))));
         Builder::set(e, "gain", number(track.mix.gain));
         Builder::set(e, "pan", number(track.mix.pan));

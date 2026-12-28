@@ -152,6 +152,7 @@ QueryRows track_devices(const Project& project, const DeviceCatalog& devices, bo
     return rows_of(project.tracks, [&devices, historical, include_audio](const Track& track) {
         auto instrument = device_with_audio([&](std::ostream& out) { write_instrument_state(out, devices, track.instrument, historical, include_audio); });
         return table(field("id", id(track.id.value)), field("name", track.name), field("role", name_of(track.role)), field("instrument", std::move(instrument)),
+                     field("midiInput", track.midi.input), field("midiName", track.midi.name), field("midiChannel", track.midi.channel),
                      field("mixer", table(field("gain", track.mix.gain), field("pan", track.mix.pan), field("mute", track.mix.mute),
                                           field("solo", track.mix.solo), field("inverted", track.mix.inverted))));
     });

@@ -2515,7 +2515,9 @@ bool Workspace::verify(const juce::File& folder) {
             // The computer keyboard plays the piano roll in the FL Studio layout and records step input.
             // It runs after the scripted API mirror steps that name entity ids, since recording allocates new ones.
             std::vector<unsigned> heard;
-            roll.audition = [&](unsigned value, unsigned) { heard.push_back(value); };
+            auto previous_live_key = std::move(roll.live_key);
+            std::vector<unsigned> ended;
+            roll.live_key = [&](unsigned value, unsigned strength) { (strength ? heard : ended).push_back(value); };
             const auto typed_base = state.view.revision;
             require(roll.typing_keyboard && roll.keyPressed(juce::KeyPress('z')) && heard == std::vector<unsigned>{48} &&
                     state.view.revision == typed_base, "Typing Z did not play C3 without editing");
@@ -2523,6 +2525,7 @@ bool Workspace::verify(const juce::File& folder) {
             roll.release_key('Z');
             require(roll.keyPressed(juce::KeyPress('q')) && heard.back() == 60, "Typing Q did not play C4");
             roll.release_key('Q');
+            require(ended == heard, "Typing releases did not reach the live instrument");
             require(!roll.keyPressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)) && heard.size() == 2,
                     "Ctrl shortcuts were captured as notes");
             require(roll.keyPressed(juce::KeyPress(juce::KeyPress::pageUpKey)) && roll.keyboard_base == 60,
@@ -2552,6 +2555,7 @@ bool Workspace::verify(const juce::File& folder) {
             }
             api(recorded);
             dispatch(record_keys);
+            roll.live_key = std::move(previous_live_key);
             require(!roll.recording, "Record Keys did not disarm");
             roll.audition = [&](unsigned value, unsigned) { preview_pitch = value; };
         }

@@ -414,6 +414,9 @@ struct MixScratch {
     std::array<Bus, max_groups> buses;
     // Offline capture: when set, they receive every channel and then every group, numbered as in KeyFeed::source, and
     // the master in an optional last entry. Both are read before delay compensation. Live playback leaves them empty.
+    // Monitor calls only. Supplied before inserts and the track fader.
+    std::span<const float> live_left{}, live_right{};
+    std::uint16_t live_channel{};
     std::span<StereoBlock> outputs{}; // After inserts, automation, fader and pan.
     // Before all of those, whether or not a mute, a solo or the fader silences the channel. A mono channel has two equal
     // sides. A group or the master holds the sum that arrives at it. Trails the arrangement by the delay of that sum.

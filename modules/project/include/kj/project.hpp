@@ -296,6 +296,12 @@ struct Send {
     bool operator==(const Send&) const = default;
 };
 
+struct MidiRoute {
+    std::string input{}, name{};
+    unsigned channel{}; // Empty pair and channel zero select all.
+    bool operator==(const MidiRoute&) const = default;
+};
+
 struct Track {
     TrackId id;
     std::string name;
@@ -308,6 +314,7 @@ struct Track {
     TrackId parent{};
     std::vector<AudioRegion> regions{};
     std::vector<Automation> automation{};
+    MidiRoute midi{};
     TrackRole role{};
     bool operator==(const Track&) const = default;
 };

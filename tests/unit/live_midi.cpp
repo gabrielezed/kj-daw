@@ -123,3 +123,82 @@ TEST_CASE("Channel mode releases respect sustain and physically held keys", "[un
         CHECK(ended[1] == 2);
     }
 }
+
+#include <kj/api.hpp>
+#include <kj/combine.hpp>
+#include <kj/composition.hpp>
+#include <kj/live_monitor.hpp>
+#include <kj/persistence.hpp>
+#include <kj/project_plan.hpp>
+#include <kj/session.hpp>
+#include <sstream>
+
+TEST_CASE("MIDI routing is a project edit even without a connected device", "[contract][live-midi]") {
+    const auto catalog = make_application_devices();
+    Session session{Project{"Monitor", 120000, 1, {}}, catalog};
+    const auto edit = [&](const std::string& line) {
+        std::istringstream input("KJ-EDIT 1\n" + line + "\n");
+        return session.commit(session.snapshot().revision, read_batch(input)).state;
+    };
+    const auto base = edit("tracks.add \"Keys\"");
+    const auto id = std::to_string(base.project->tracks.front().id.value);
+    const auto op = "tracks.set-midi-input " + id;
+    CHECK_THROWS_AS(edit(op + " \"\" \"\" 17"), Error);
+    CHECK_THROWS_AS(edit(op + " \"x\" \"\" 1"), Error);
+    const auto routed = edit(op + " \"x\" \"y\" 16");
+    CHECK(routed.project->tracks.front().midi == MidiRoute{"x", "y", 16});
+    std::stringstream file;
+    write_project(file, *routed.project);
+    CHECK(read_project(file) == *routed.project);
+    const auto plan = plan_project(*base.project, R"({"tracks":[{"name":"Keys","midiInput":"x","midiName":"y","midiChannel":16}]})", catalog);
+    REQUIRE(plan.steps.size() == 1);
+    const auto combined = combine_projects(*base.project, *base.project, *routed.project, {}, catalog);
+    REQUIRE(combined.steps.size() == 1);
+    CHECK(combined.steps.front().record == op + " \"x\" \"y\" 16");
+    CHECK(*session.undo(routed.revision).project == *base.project);
+}
+
+TEST_CASE("Live input sounds on empty prepared and retained tracks through the production mixer", "[audio][live-midi]") {
+    const auto catalog = make_application_devices();
+    const auto scratch = std::make_unique<MixScratch>();
+    for (const std::string type : {"kj.reference-sine", "kj.poly-synth", "kj.wave-synth"}) {
+        CAPTURE(type);
+        Session session{Project{"Monitor", 120000, 1, {}}, catalog};
+        const auto initial = session.commit(0, std::array<Command,1>{AddTrack{"Keys"}}).state;
+        const auto id = initial.project->tracks.front().id;
+        auto version = session.commit(initial.revision, std::array<Command,1>{AssignInstrument{id, type}}).state;
+        LiveMonitor monitor(*version.project, id, 48000, catalog, nullptr);
+        auto bus = std::make_unique<LiveInputs>();
+        const auto block = [&] {
+            std::array<float, 512> l{}, r{};
+            monitor.render(*bus, 100000, *scratch, l, r);
+            return std::ranges::any_of(l, [](float v) { return std::abs(v) > 0.00001f; });
+        };
+        REQUIRE_FALSE(block());
+        auto& port = bus->queues[1];
+        REQUIRE(port.push(message({0x90, 60, 110})));
+        REQUIRE(port.push(message({0x90, 64, 110})));
+        REQUIRE(block());
+        session.commit(version.revision, std::array<Command,1>{RenameTrack{id, "Lead"}});
+        REQUIRE(port.push(message({0x80, 60, 0})));
+        REQUIRE(port.push(message({0xb0, 64, 127})));
+        REQUIRE(port.push(message({0x90, 64, 0})));
+        REQUIRE(port.push(message({0xe0, 127, 127})));
+        for (int i = 0; i < 50; ++i) REQUIRE(block());
+        port.reset();
+        for (int i = 0; i < 300; ++i) block();
+        CHECK_FALSE(block());
+    }
+}
+
+TEST_CASE("Live capacity reserves all releases across input ports", "[unit][live-midi]") {
+    auto bus = std::make_unique<LiveInputs>();
+    LivePerformance live;
+    for (auto& queue : bus->queues)
+        for (int i = 0; i < 16; ++i) REQUIRE(queue.push(message({0x90, 55, 127})));
+    const auto events = live.collect(*bus, 10000, 48000, 128);
+    REQUIRE(bus->overload.load());
+    CHECK_FALSE(live.held());
+    CHECK(std::ranges::count(events, true, &ProcessorEvent::on) == 64);
+    CHECK(std::ranges::count_if(events, [](auto e){ return !e.on && e.kind == ProcessorEventKind::note; }) == 64);
+}

@@ -318,7 +318,7 @@ public:
         display(*sections[static_cast<std::size_t>(index)]);
     }
     SettingsSection& current() const { return *open; }
-    void sync() { open->sync(); }
+    void sync() { open->sync(); if (open->getHeight() != open->preferred_height) resized(); }
 
     void apply_theme() {
         search.applyColourToAllText(theme.colors.ink);

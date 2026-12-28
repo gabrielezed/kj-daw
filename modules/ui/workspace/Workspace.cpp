@@ -1,6 +1,7 @@
 #include "Workspace.hpp"
 #include "AudioImport.hpp"
 #include "AudioSettings.hpp"
+#include "MidiSettings.hpp"
 #include "PluginSettings.hpp"
 #include "../core/FloatingWindow.hpp"
 #include "../core/Paths.hpp"
@@ -49,6 +50,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
       arrangement(state, theme), roll(state, theme),
       inspector(state, theme), menu(this),
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
+    if (!silent_audio) transport.midi.start(preferences);
     if (preferences) {
         if (!silent_audio) transport.device_state = preferences->getXmlValue("audioDevice");
         show_mixer = stored_flag(*preferences, "mixing", false);
@@ -274,6 +276,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.show_relations = [this] { show_relations(); };
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
+    instrument_editor.midi_inputs = [this] {
+        std::vector<MidiRoute> result;
+        for (const auto& port : transport.midi.rows)
+            if (port.connected) result.push_back({port.id, port.name});
+        return result;
+    };
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
     instrument_editor.play = [this](TrackId track, unsigned velocity) { audition_note(60, velocity, track); };
     instrument_editor.hear = [this](TrackId track, std::string_view parameter, const ParameterValue* value) {
@@ -384,6 +392,9 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         if (roll.recording) report("Recording keys from " + pitch_name(roll.keyboard_base), false);
     };
     keys_button.setToggleState(roll.typing_keyboard, juce::dontSendNotification);
+    roll.live_key = [this](unsigned pitch, unsigned velocity) {
+        transport.play_key(pitch, velocity, state.view.project, state.selection.track);
+    };
     roll.audition = [this](unsigned pitch, unsigned velocity) {
         const auto target = state.selection.editing(*state.view.project);
         audition_note(pitch, velocity, target.track ? target.track->id : TrackId{});
@@ -930,6 +941,9 @@ void Workspace::timerCallback() {
     show_editor_wait();
     show_script();
 #endif
+    transport.service_midi(state.view.project, state.selection.track);
+    if (transport.midi.inputs.missing.exchange(false)) report("Choose a playable instrument for this track.", false);
+    if (transport.midi.inputs.overload.exchange(false)) report("MIDI overload. Live notes released.", false);
     transport.update(state.view.project);
     transport.collect();
     if (chain_panel.isVisible()) fx_chain.refresh_timing();
@@ -3514,6 +3528,7 @@ void Workspace::show_settings(const juce::String& section) {
         page->folders.show_report = plugin_host.show_report;
         pages.push_back(std::move(page));
     }
+    pages.push_back(std::make_unique<MidiSettings>(theme, transport.midi));
     pages.push_back(std::make_unique<AppearanceSettings>(theme, AppearanceSettings::Link{
         [this] { return dark; }, [this] { return layout_choice.getSelectedId(); },
         [this](bool value) { set_dark(value); },
