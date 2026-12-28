@@ -10,6 +10,7 @@ class MidiSettings final : public SettingsSection {
     std::vector<std::unique_ptr<SettingsSwitch>> switches;
 public:
     MidiSettings(Theme& appearance, MidiPorts& source) : SettingsSection(appearance, "MIDI"), ports(source) {
+        entries = {{"MIDI inputs", "port keyboard controller enable activity", {}}};
         sync();
     }
     void restore() override {
@@ -17,6 +18,15 @@ public:
     }
     void sync() override {
         if (shown_rows == ports.rows) return;
+        // Activity must not replace the switch under a mouse press or keyboard focus.
+        if (std::ranges::equal(shown_rows, ports.rows, [](auto a, const auto& b) {
+                a.active = b.active;
+                return a == b;
+            })) {
+            shown_rows = ports.rows;
+            repaint();
+            return;
+        }
         shown_rows = ports.rows;
         switches.clear();
         for (const auto& item : shown_rows) {

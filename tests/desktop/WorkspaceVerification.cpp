@@ -2103,19 +2103,22 @@ void Workspace::verify_settings(const juce::File& run) {
 
         auto* search = control<juce::TextEditor>(panel, "Search settings");
         auto* rows = control<juce::ListBox>(panel, "Settings sections");
-        require(search && rows && rows->getListBoxModel()->getNumRows() == 4, "The sections or the search are missing");
+        require(search && rows && rows->getListBoxModel()->getNumRows() == 5, "The sections or the search are missing");
         const auto type = [&](const char* words) {
             search->setText(words, false);
             search->onTextChange();
             return rows->getListBoxModel()->getNumRows();
         };
         require(type("latency") == 1 && rows->getListBoxModel()->getNameForRow(0) == "Buffer size, Audio", "Search missed the buffer size");
+        require(type("midi inputs") == 1, "Search missed MIDI inputs");
+        search->onReturnKey();
+        require(panel.current().getName() == "MIDI" && !host->transport.attempted_open(), "Browsing MIDI opened audio");
         require(type("follow autom") == 1, "Search missed the previews");
         search->onReturnKey();
         require(panel.current().getName() == "Editing" && !host->transport.attempted_open(), "Search did not open its section");
         require(image(panel, run.getChildFile("settings-search.png"), 2.0f), "Cannot capture the search");
         require(type("nothing like this") == 0, "Search found a missing setting");
-        require(type("") == 4, "Clearing the search lost the sections");
+        require(type("") == 5, "Clearing the search lost the sections");
         // The least window still reaches every control.
         panel.setSize(SettingsPanel::least_width, SettingsPanel::least_height);
         auto* view = panel.current().findParentComponentOfClass<juce::Viewport>();

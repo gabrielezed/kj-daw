@@ -991,7 +991,10 @@ void Workspace::timerCallback() {
     play_button.setToggleState(transport.running(), juce::dontSendNotification);
     auto device_text = transport.error().isNotEmpty() ? transport.error() : transport.device_text();
     const auto records = transport.hosting(*state.view.project);
-    if (instrument_editor.isShowing()) instrument_editor.refresh_host(records);
+    if (instrument_editor.isShowing()) {
+        instrument_editor.refresh_midi();
+        instrument_editor.refresh_host(records);
+    }
     const auto fault = std::ranges::find_if(records, [](const auto& entry) { return *entry.reason != 0; });
     if (fault != records.end()) {
         const auto* provider = fault->slot.value ? state.devices.processor_effect(fault->type) : state.devices.find(fault->type);

@@ -76,6 +76,32 @@ public:
         preview.onClick = [this] { if (audition) audition(track); };
     }
 
+    void refresh_midi() {
+        const auto& tracks = state.view.project->tracks;
+        const auto found = std::ranges::find(tracks, track, &Track::id);
+        if (found != tracks.end()) {
+            auto available_inputs = midi_inputs ? midi_inputs() : std::vector<MidiRoute>{};
+            if (shown_route == found->midi && port_list == available_inputs) return;
+            shown_route = found->midi;
+            port_list = available_inputs;
+            routes = std::move(available_inputs);
+            routes.insert(routes.begin(), MidiRoute{});
+            const auto& route = found->midi;
+            midi_port.clear(juce::dontSendNotification);
+            midi_port.addItem("All MIDI inputs", 1);
+            for (std::size_t i = 1; i < routes.size(); ++i)
+                midi_port.addItem(juce::String(routes[i].name), static_cast<int>(i+1));
+            const auto match = std::ranges::find(routes, route.input, &MidiRoute::input);
+            const auto selected = static_cast<int>(match - routes.begin())+1;
+            if (match == routes.end()) {
+                routes.push_back(route);
+                midi_port.addItem(juce::String(route.name) + " (missing)", selected);
+            }
+            midi_port.setSelectedId(selected, juce::dontSendNotification);
+            midi_channel.setSelectedId(static_cast<int>(route.channel+1), juce::dontSendNotification);
+        }
+    }
+
     void refresh_host(std::span<const HostingRecord> records) {
         editor_status.update(state.editors(), track.value, 0);
         original.setVisible(original_available && !editor_status.isVisible());
@@ -133,23 +159,7 @@ public:
                 catch (const Error&) { provider = nullptr; }
             }
         }
-        if (found != tracks.end()) {
-            routes = midi_inputs ? midi_inputs() : std::vector<MidiRoute>{};
-            routes.insert(routes.begin(), MidiRoute{});
-            const auto& route = found->midi;
-            midi_port.clear(juce::dontSendNotification);
-            midi_port.addItem("All MIDI inputs", 1);
-            for (std::size_t i = 1; i < routes.size(); ++i)
-                midi_port.addItem(juce::String(routes[i].name), static_cast<int>(i+1));
-            const auto match = std::ranges::find(routes, route.input, &MidiRoute::input);
-            const auto selected = static_cast<int>(match - routes.begin())+1;
-            if (match == routes.end()) {
-                routes.push_back(route);
-                midi_port.addItem(juce::String(route.name) + " (missing)", selected);
-            }
-            midi_port.setSelectedId(selected, juce::dontSendNotification);
-            midi_channel.setSelectedId(static_cast<int>(route.channel+1), juce::dontSendNotification);
-        }
+        refresh_midi();
         type.setEnabled(found != tracks.end());
         if (found != tracks.end() && audio_only(found->instrument)) {
             type.setSelectedId(audio_only_item, juce::dontSendNotification);
@@ -383,7 +393,8 @@ private:
     TrackId track{};
     juce::String title;
     juce::ComboBox midi_port, midi_channel;
-    std::vector<MidiRoute> routes;
+    std::optional<MidiRoute> shown_route;
+    std::vector<MidiRoute> routes, port_list;
     juce::ComboBox type;
     juce::TextButton reset{"Reset Defaults"}, preview{"Audition"};
     CloseButton close_button{theme};
