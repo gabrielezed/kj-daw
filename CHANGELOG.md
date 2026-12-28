@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- #171: two more parts of Settings. **Projects** chooses whether KJ starts with a new project or the one you used last, beside autosave and the projects folder. **Agents** turns local access and system notifications on or off, lists the connected clients with what they may do, and can enable local access at every start. That is off unless you choose it, and you still answer every connection request.
 - KJ no longer crashes when you close it while it listens to a sound of the library.
 - #254: **instrument mode**. Press **Ctrl+K** or click the **KEYS** lamp in the transport, and the computer keyboard plays the selected track wherever you clicked last: arrangement, mixer, instrument panel or Piano Roll. Note keys no longer trigger shortcuts while it is on. The lamp shows the track and the octave. The mode replaces the **Keys** button of the Piano Roll and is off when KJ starts.
 - #244: write on an effect or instrument what KJ cannot read in it, such as the cabinet that an amp plug-in loaded. Right-click the effect in the FX chain and choose **Add Label...**, or click the label in the instrument panel. KJ shows it beside the effect, saves it, and lights a lamp when the settings changed since you wrote it. Without a label you see the last preset you applied, with the same lamp. Agents read and write labels, and are told to ask you instead of guessing. Projects are saved in format 34 ([ADR-105](docs/decisions/0105-device-labels.md)).
