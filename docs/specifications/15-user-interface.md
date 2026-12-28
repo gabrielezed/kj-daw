@@ -54,6 +54,8 @@ The R lamp of a track header arms the track, or lists the inputs when it has non
 
 Settings > Audio has the input device, a lamp for each input, the reported and measured round trip, Measure with a Cable, Forget and the offset knob. After a KJ that ended without closing, the next start asks whether to add its recordings to the project, keep them for later or delete them. See [ADR-101](../decisions/0101-recording-with-low-latency.md).
 
+**PUNCH** and **LOOP** beside the metronome, also in the Audio menu, make a take use the time selection of the ruler, which turns red. Only one is on, and a second click turns it off. Windows narrower than 1,180 pixels show them in the menu only. Punch plays up to one bar before the selection, replaces what is inside it and stops by itself. Loop repeats the selection until R, Play or Stop, and shows the number of the pass as TAKE 3 in the transport. Each pass becomes a take of one item, and T steps through them. Count One Bar Before Recording works with both. See [ADR-117](../decisions/0117-punch-and-loop-recording.md).
+
 ## UX-002 editing, effects and layouts
 
 The top bar Layout selector and View > Workspace Layout apply a preset without changing the project. Producer shows Patterns, the Channel Rack and the Piano Roll with the mixer undocked. Sound Engineer shows Assets, the arrangement and a docked mixer at least two fifths of the window high. Users can still open, close and resize every panel afterwards. Dock state, height and the last preset are stored as presentation preferences.

@@ -1,6 +1,6 @@
 # Recording
 
-Increment 1 of AUDIO-005 ([ADR-101](../decisions/0101-recording-with-low-latency.md)), measured on December 28, 2026 on Linux x64. No physical audio interface was available.
+AUDIO-005 ([ADR-101](../decisions/0101-recording-with-low-latency.md)) and AUDIO-007, measured on December 28, 2026 on Linux x64. No physical audio interface was available.
 
 | Check | Result |
 | --- | --- |
@@ -8,6 +8,9 @@ Increment 1 of AUDIO-005 ([ADR-101](../decisions/0101-recording-with-low-latency
 | Stereo take of 30 minutes at 48 kHz, every sample compared, fed about 30 times as fast as a device (`kj-tests "[recording-long]"`, not in CI) | PASS, none lost |
 | Whole desktop with a simulated device and a 700-frame cable (`--verify-recording`) | PASS, 0 frames off. The measurement finds 700 when the driver reports 300 |
 | Monitoring in the simulated device | PASS, out in the block that brought it |
+| Punch over a take in the simulated device, with count-in ([ADR-117](../decisions/0117-punch-and-loop-recording.md)) | PASS, 0 frames off, the range is filled exactly and the replaced item is silent |
+| Four passes of a one-beat loop, the last one interrupted | PASS, four takes, 0 frames off in each |
+| The same loop with a limiter that delays the music | PASS, 0 frames off |
 | Device lost, project closed and edits during a take | PASS, take kept |
 | ALSA through PulseAudio, null sink with its monitor as input, 512 frames (`--verify-recording-device`) | PASS twice, 0 frames off. Reported 3072 frames, measured 532 and 535 |
 | The same with 256 frames | FAIL. The sound server changed its delay during the run: KJ refused the third measurement, and the take was 514 frames off |

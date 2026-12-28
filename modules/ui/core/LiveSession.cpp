@@ -406,6 +406,9 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
     const auto& loop = transport.loop_tempo();
     constexpr std::array modes{"stopped", "playing", "paused", "ended"};
     constexpr std::array recording_states{"idle", "preparing", "recording", "finishing"};
+    constexpr std::array recording_modes{"free", "punch", "loop"};
+    const auto scope = transport.recording_plan();
+    const bool ranged = scope.mode != RecordingMode::free;
     return object({{"session", juce::String(session)}, {"revision", number(snapshot.revision)},
         {"state", modes[static_cast<std::size_t>(position.mode)]}, {"generation", number(position.generation)},
         {"patternId", number(transport.pattern_context().value)}, {"looping", transport.pattern_context().value != 0},
@@ -427,7 +430,10 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
         {"elapsedMillis", static_cast<juce::int64>(clock.milliseconds)},
         {"recording", object({{"state", recording_states[static_cast<std::size_t>(transport.recording_state())]},
             {"originTicks", tick_value(transport.recording_origin())}, {"frames", number(transport.recorded_frames())},
-            {"metronome", transport.metronome.load()}})},
+            {"metronome", transport.metronome.load()}, {"countIn", transport.count_in},
+            {"mode", recording_modes[static_cast<std::size_t>(transport.recording() ? scope.mode : transport.recording_mode)]},
+            {"startTicks", ranged ? var(tick_value(scope.from)) : var{}}, {"endTicks", ranged ? var(tick_value(scope.to)) : var{}},
+            {"pass", number(transport.recording_pass())}})},
         {"error", transport.playback_failed() ? var("plan") : transport.device_status().failed ? var("device") : var{}}});
 }
 } // namespace

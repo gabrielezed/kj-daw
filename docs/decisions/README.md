@@ -108,6 +108,7 @@
 | [ADR-106](0106-midi-recording.md) | MIDI recording on the audio clock | Proposed, #170 and #253 |
 | [ADR-115](0115-sample-library.md) | A library of the user's sounds, in their own folders, with one permission for agents | Proposed, first part implemented, #249 |
 | [ADR-116](0116-detected-tags-of-library-sounds.md) | Kind, root, key and tempo of library sounds with measured confidence, corrections and filters | Proposed, implemented, #249 |
+| [ADR-117](0117-punch-and-loop-recording.md) | Punch and loop recording in the time selection, every pass a take of one item | Proposed, implemented, #197 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

@@ -175,7 +175,8 @@ void TakeRecorder::write_audio(std::uint64_t frames) {
     }
 }
 
-void TakeRecorder::write_silence(std::uint64_t frames) {
+std::uint64_t TakeRecorder::write_silence(std::uint64_t frames) {
+    std::uint64_t done{};
     while (frames && failure_.empty()) {
         const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(frames, write_frames));
         try {
@@ -184,13 +185,22 @@ void TakeRecorder::write_silence(std::uint64_t frames) {
                 file->append(file->block);
             }
             written_ += count;
-            lost_ += count;
+            done += count;
         } catch (const std::exception& error) {
             failure_ = error.what();
             failed_.store(true, std::memory_order_release);
         }
         frames -= count;
     }
+    return done;
+}
+
+void TakeRecorder::complete_pass() {
+    const auto& [delay, length, least] = options_.passes;
+    const auto played = static_cast<std::int64_t>(written_) - delay;
+    if (!length || played < static_cast<std::int64_t>(length)) return;
+    const auto rest = static_cast<std::uint64_t>(played) % length;
+    if (rest && rest >= least && length - rest <= options_.limit - std::min(options_.limit, written_)) completed_ = write_silence(length - rest);
 }
 
 void TakeRecorder::run(std::stop_token stop) {
@@ -206,7 +216,7 @@ void TakeRecorder::run(std::stop_token stop) {
                 const auto next = gaps_[gap % gap_capacity];
                 if (next.at <= head) {
                     write_audio(next.at - taken);
-                    write_silence(next.frames);
+                    lost_ += write_silence(next.frames);
                     gaps_taken_.store(gap + 1, std::memory_order_release);
                     continue;
                 }
@@ -225,7 +235,8 @@ void TakeRecorder::run(std::stop_token stop) {
         }
         std::this_thread::sleep_for(disk_period);
     }
-    write_silence(missing_.load(std::memory_order_relaxed));
+    lost_ += write_silence(missing_.load(std::memory_order_relaxed));
+    complete_pass();
     for (auto& file : files_) {
         std::error_code error;
         file->stream.clear();
@@ -270,18 +281,38 @@ bool repair_take(const fs::path& path) {
 }
 
 std::optional<TakePlacement> place_take(const TempoIndex& timing, Tick origin, std::int64_t delay, std::uint64_t frames) {
-    if (delay >= 0) {
-        const auto offset = static_cast<std::uint64_t>(delay);
-        if (offset >= frames) return {};
-        return TakePlacement{origin, offset, frames - offset};
+    return place_take(timing, origin, {max_tick}, timing.frame(origin).value, delay, frames);
+}
+
+std::optional<TakePlacement> place_take(const TempoIndex& timing, Tick from, Tick to, std::uint64_t began, std::int64_t delay,
+                                        std::uint64_t frames) {
+    // The arrangement frame that the first sample answers. It can lie before the start of the song.
+    const auto first = static_cast<std::int64_t>(began) - delay;
+    const auto end = std::min(first + static_cast<std::int64_t>(frames), static_cast<std::int64_t>(timing.frame(to).value));
+    auto start = from;
+    if (static_cast<std::int64_t>(timing.frame(from).value) < first) {
+        // The take starts later, usually between two ticks. It begins at the next tick and leaves out what comes before.
+        start = timing.tick({static_cast<std::uint64_t>(first)});
+        while (static_cast<std::int64_t>(timing.frame(start).value) < first && start.value < max_tick) ++start.value;
     }
-    // The take starts after its origin, usually between two ticks. It begins at the next tick and leaves out what comes before.
-    const auto begin = timing.frame(origin).value + static_cast<std::uint64_t>(-delay);
-    auto start = timing.tick({begin});
-    while (timing.frame(start).value < begin && start.value < max_tick) ++start.value;
-    const auto at = timing.frame(start).value;
-    if (at < begin || at - begin >= frames) return {};
-    return TakePlacement{start, at - begin, frames - (at - begin)};
+    const auto at = static_cast<std::int64_t>(timing.frame(start).value);
+    if (at < first || at >= end) return {};
+    return TakePlacement{start, static_cast<std::uint64_t>(at - first), static_cast<std::uint64_t>(end - at)};
+}
+
+LoopTakes loop_takes(std::int64_t delay, std::uint64_t length, std::uint64_t frames, std::uint64_t completed, std::size_t most) {
+    LoopTakes result;
+    if (!length || !most) return result;
+    const auto size = static_cast<std::int64_t>(length), end = static_cast<std::int64_t>(frames);
+    // A negative delay leaves the first pass without its beginning.
+    auto at = delay;
+    while (at < 0) at += size;
+    for (; at + size <= end; at += size) result.offsets.push_back(static_cast<std::uint64_t>(at));
+    result.passes = result.offsets.size();
+    if (result.passes > most) result.offsets.erase(result.offsets.begin(), result.offsets.end() - static_cast<std::ptrdiff_t>(most));
+    if (!result.offsets.empty())
+        result.chosen = static_cast<std::uint32_t>(result.offsets.size() - (completed && result.offsets.size() > 1 ? 2 : 1));
+    return result;
 }
 
 struct RecordingStore::Impl {
