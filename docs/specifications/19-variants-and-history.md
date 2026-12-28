@@ -32,9 +32,10 @@ Interface text never says branch, commit, merge, checkout, head or conflict.
 - **The last choice wins, part by part.** Choosing Heavy for the Drop and then Original for its bass changes only the bass. The Drop then shows Mix.
 - **An item belongs to the part in which it starts.** Its notes and tail may sound past the end.
 - **A new range that crosses an existing part divides that part** at the new edge, in every version it has.
-- **A part carries** clips, audio items with their takes, and the automation points in its range.
-- **The sound of a track** (instrument, effects, sends, fader, pan, polarity, output) is a part of its own. Only track and song variants change it. A section variant changes sound through automation.
-- **Tempo, meter, sections, groups and the master** change only with a song variant.
+- **A part carries what is played**: clips, audio items with their takes, and instrument automation in its range.
+- **The sound of a channel is a part of its own.** For a track it holds the instrument, effects, sends, fader, pan, polarity, output and their automation over the whole song. For a group and the master it holds effects, fader and automation. Playing and sound are chosen independently: another take keeps the mix, another mix keeps the takes.
+- **A mix variant** covers the sound of every channel, or of the chosen ones. See [mixing and mastering](#mixing-and-mastering).
+- **Tempo, meter and sections**, and adding or removing tracks and groups, change only with a song variant.
 - **Pattern placements** play several tracks, so they form a row of their own. Section and song variants include that row. A single track variant does not change them, and KJ says so when the track sounds only through patterns.
 - **A section marker is a shortcut to a range.** Moving or resizing it does not move variants. Its header shows the variants of the parts below it.
 
@@ -44,7 +45,7 @@ A variant of a part cannot change length in this version. A longer Drop is a son
 
 ### The switch
 
-`‹ name 2/3 ›` appears at four places: above a part, in a track header, in a section of the SECTIONS lane and beside the project name. It looks and works the same at each of them.
+`‹ name 2/3 ›` appears above a part, in a track header, in a section of the SECTIONS lane and beside the project name. In Mixing it appears on each channel strip for its sound, on the master, and once for the whole mix. It looks and works the same at each of them.
 
 - The arrows choose the previous or next variant. The name selects the place and opens the tray.
 - With one version there is only a small `+` on track, section and project headers, and none on parts. A musician who never uses variants sees nothing else.
@@ -101,6 +102,30 @@ The Versions window goes away when the strip and the tray do everything it does.
 
 A variant made by an agent appears in the same places with the name of the client. The skill tells agents to try a variant before a creative change to existing material. Nothing in the interface requires an agent.
 
+## Mixing and mastering
+
+The same control serves an engineer who mixes a recorded band and never writes a note. Existing tools leave gaps: users report that Cubase snapshots do [not keep automation](https://forums.steinberg.net/t/save-automation-with-mixconsole-snapshots/688943), and mastering engineers save [a new project for each revision](https://forums.steinberg.net/t/keeping-track-of-multiple-revisions-on-a-mastering-project/114741) and keep settings in named files.
+
+| Need | In KJ |
+| --- | --- |
+| "Louder vocals", a drier drum bus, another master | A variant of the vocal sound, of the drum group, of the master, or of the whole mix, with effects, plug-in settings and automation |
+| "Go back to the mix of three weeks ago" | A named mix or a moment in History. Compare Parts takes only its drum bus |
+| Another take after the mix is done | The take changes and the mix stays |
+| Vocal Up, Instrumental, streaming and CD masters | Variants chosen together in the Render window, one file for each |
+
+**Listen side by side.** Live switching restarts plug-ins that differ, so it is not a fair test of two mixes. KJ renders both versions in the background, then switches between the renders instantly, at the same sample and without plug-in delay. **Level Match** is on by default: it measures integrated loudness and lowers the louder version, for listening only. A lamp shows it and the difference in LU is written beside it. The render of a version becomes outdated when the version changes, and KJ renders it again.
+
+**Send a change to other versions.** After a fix in the main mix, such as a removed resonance, the musician can apply that change to Vocal Up and the others. KJ applies it where the setting is still the same in both. Where it differs, it shows both values and changes nothing until one is chosen. This uses the three-way combination of ADR-042.
+
+**Plug-ins.**
+
+- Each version keeps the complete state of every plug-in, also settings that KJ cannot name. The difference shown in words uses readable parameters. For other changes it says "settings changed in the plug-in".
+- Settings that differ need another running copy during a live switch. Each VST3 copy is a process, and [128 of them](../engineering/vst3-instruments.md) can exist at a time. A heavy mix cannot always run twice, so devices that are equal in both versions are shared, and side by side listening needs only one version at a time.
+- **A kept mix must stay audible.** KJ refuses a VST3 build other than the one that made the settings, so an updated plug-in can silence an old mix. Keep Audio stores the render of a named mix with it. The musician chooses it, because a stereo mix of four minutes at 48 kHz and 24 bits takes about 69 MB before compression. Space Used lists it.
+- A plug-in with random movement does not render the same twice. Side by side listening is then a comparison of two performances.
+
+Recordings are never copied by a variant, so versions of a mix of large multitrack recordings cost only settings, plus the renders that the musician keeps.
+
 ## Song variants without a new session
 
 Today a switch opens a new session: playback returns to zero, undo is empty and grants end. The switch becomes a change inside the session:
@@ -121,6 +146,7 @@ All are registered, previewable and shared by desktop, CLI, live session and MCP
 | `variants.select` | Variant for a scope. The scope may be smaller than the variant |
 | `variants.rename`, `variants.set-colour`, `variants.put-away`, `variants.remove` | The variant itself. Removing the active one is refused |
 | `variants.take-from-song` | Parts of a checkpoint or song variant into the current song |
+| `variants.apply-change` | A change of one version into others, with the settings that conflict |
 | `variants.list`, `variants.parts` | Variants with scope, author, time, state and difference from Original; parts with their versions and the active one |
 | `variants.content` | Pages of the notes, items, automation or sound of one version, active or not |
 | History `select` with the session kept, `moments` | Extend the present history methods |
@@ -132,7 +158,7 @@ A candidate render with `variants.select` in its batch lets an agent hear a vers
 - One recording is stored once, whatever number of variants uses it. This works today.
 - **File > Space Used** shows the song with its variants, the history, recordings that nothing uses and rendered previews.
 - Clean Up lists the unused recordings with length and size, lets the musician listen to each and moves the chosen ones to the system trash. A recording counts as used while the song, a variant, a kept moment or a saved undo step refers to it.
-- KJ never deletes a recording by itself.
+- KJ never deletes a recording or a kept render by itself.
 - Compressing unused recordings without loss is a later step. FLAC does not hold 32-bit float files.
 
 ## Limits
@@ -149,15 +175,16 @@ Each row is one or more pull requests. The first visible result needs no new mod
 | 2 | VARIANT-002, first step | The switch on the takes of an audio item |
 | 3 | HISTORY-006 | A song switch that keeps playback, undo and access |
 | 4 | HISTORY-005 | The compact history of ADR-119, with migration. Automatic moments need it |
-| 5 | VARIANT-001 and VARIANT-002 | Variants of tracks and parts, then of sections, then of the sound |
-| 6 | VARIANT-003 | The History strip, automatic moments and Compare Parts |
-| 7 | PERSIST-004 | Space Used and Clean Up |
+| 5 | VARIANT-001 and VARIANT-002 | Variants of tracks and parts, then of the sound of tracks, groups, master and mix, then of sections |
+| 6 | VARIANT-004 | Side by side listening with Level Match, several versions in one render, Keep Audio, sending a change |
+| 7 | VARIANT-003 | The History strip, automatic moments and Compare Parts |
+| 8 | PERSIST-004 | Space Used and Clean Up |
 
 **Measured first.** With native devices the switch itself leaves no gap, but notes that are already sounding fall silent until the next note when the tempo, the delay of an effect or the instrument differs ([record](../verification/song-switch.md)). A song switch therefore prepares the other version as a second schedule, starts it silently at the first note that still sounds, and changes over with a short crossfade. The cost with VST3 instruments, in time and memory, is still to be measured on Windows. A version whose plug-ins cannot catch up in time changes over at once and the LED shows it.
 
 ## Acceptance
 
-**Automated.** Trying a variant renders identically with every native device. Select, undo and redo restore exact content. Every stored field of an inactive version can be read. Saved, reopened and migrated projects are equal. Two random series of choices that end in the same choices render the same music. A failure at any step leaves the project unchanged.
+**Automated.** Trying a variant renders identically with every native device. Select, undo and redo restore exact content, including opaque plug-in state. Side by side renders are aligned to the sample and within 0.1 LU. Every stored field of an inactive version can be read. Saved, reopened and migrated projects are equal. Two random series of choices that end in the same choices render the same music. A failure at any step leaves the project unchanged.
 
 **With people.** Five musicians who know neither KJ nor git, without explanation:
 
@@ -167,10 +194,12 @@ Each row is one or more pull requests. The first visible result needs no new mod
 | Say which version is playing | 5 of 5, without a click |
 | Take the bass from one and the drums from the other | 4 of 5, within a minute |
 | Return to ten minutes ago | 4 of 5 |
+| Two of them mix a recorded band: make a second mix and say which one is better at equal loudness | Both |
 | Explain how it works | Nobody needs a word from git |
 
 ## Open points
 
-- **Equal loudness while comparing.** A louder version tends to win. A switch in the tray should match levels for listening only. It needs a loudness measurement of both versions, and is not part of these increments.
+- **An effect that moves in one section only**, such as a filter opening in a Drop, belongs to the sound of the track and not to the variant of that section. This keeps mix and arrangement apart. Check it with musicians.
+- **Hidden names** while listening side by side, so that a choice is not made by expectation.
 - **Variants with another length**, patterns inside a single track variant, and a variant in one project taken into another.
 - **Several people** working on copies of one project.

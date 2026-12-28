@@ -7,10 +7,11 @@ Status: proposed for VARIANT-001. The owner approved the direction of the protot
 **Decision.**
 
 - **The audible project stays as it is.** Tracks, clips, items and automation hold only the active versions. Playback, render, glue, analysis, comparison and every existing operation need no knowledge of variants.
-- **Inactive versions wait in a new part of the project.** A `part` names a track, a range (or the sound of the track), its active variant and the stored content of the others. The pattern row has its own part. Parts of a track do not overlap.
+- **Inactive versions wait in a new part of the project.** A `part` names a track, a range (or the sound of a track, group or master), its active variant and the stored content of the others. The pattern row has its own part. Parts of a track do not overlap.
 - **Selecting swaps.** One command stores what is in the part now and installs the other content. It is one step of the shared undo.
 - **Entities keep their IDs in every version.** A note that two versions share has one ID, so a difference reads "moved", not "removed and added". IDs are unique in the audible project and inside each version, and are never reused. An operation on an ID that lives only in an inactive version is refused with an error that names the variant.
 - **Sources follow their use.** A version stores the MIDI sources that only it uses. A source that is also placed outside the part stays a project source, and the new version gets its own copy when it is tried.
+- **Playing and sound are separate parts.** A range holds clips, items and instrument automation. The sound of a channel holds its devices, mixer settings and all their automation. Otherwise a new take would undo a mix, and a mix variant could not hold its own fader moves.
 - **Automation without a target sleeps.** When the chosen sound lacks an effect that a lane controls, the lane is kept with its part and returns with the effect.
 - **Edges are cut without changing the sound.** `clips.split` shortens a note at the cut. Trying a variant needs a cut that keeps the note in the left clip at full length.
 - **Files.** The next free project format adds `variant`, `part` and the records of stored content, which reuse the present record syntax. Older files have none.
