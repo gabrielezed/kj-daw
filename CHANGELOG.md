@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- #281: switch the takes of an audio item with the arrows in its header, `‹ 2/3 ›`. Click the number to choose a take by name. Grouped items, such as the microphones of a drum kit, change together. **Shift+T** goes back one take, **T** goes forward as before.
 - #197: **punch and loop recording**. Drag on the ruler to select a range and light **PUNCH** or **LOOP** beside the metronome. Punch plays up to one bar before the range, replaces only what is inside it and stops by itself. Loop repeats the range until you stop, and every pass becomes a take of one item: **T** steps through them. The old recording is silent while you replace it and stays under the new one, muted. One Undo removes everything. A take that starts where the arrangement ends no longer lands at the beginning ([ADR-117](docs/decisions/0117-punch-and-loop-recording.md)). Not yet tried with real interfaces.
 - #171: two more parts of Settings. **Projects** chooses whether KJ starts with a new project or the one you used last, beside autosave and the projects folder. **Agents** turns local access and system notifications on or off, lists the connected clients with what they may do, and can enable local access at every start. That is off unless you choose it, and you still answer every connection request.
 - KJ no longer crashes when you close it while it listens to a sound of the library.

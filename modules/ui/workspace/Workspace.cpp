@@ -1156,6 +1156,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(glue_items, "Glue Items    Alt+G", arranging && !state.selection.regions.empty());
         m.addItem(normalize_items, "Normalize Items", arranging && !state.selection.regions.empty());
         m.addItem(next_take, "Next Take    T", arranging && !state.selection.regions.empty());
+        m.addItem(previous_take, "Previous Take    Shift+T", arranging && !state.selection.regions.empty());
         m.addItem(implode_takes, "Implode Items into Takes", arranging && state.selection.regions.size() > 1);
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
         m.addItem(quantize_notes, roll.typing_keyboard ? "Quantize Note Starts    Ctrl+Q" : "Quantize Note Starts    Q",
@@ -1333,7 +1334,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     }
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 't' || code == 'T') && !state.selection.piano &&
         !state.selection.regions.empty()) {
-        dispatch(next_take);
+        dispatch(key.getModifiers().isShiftDown() ? previous_take : next_take);
         return true;
     }
     if (!key.getModifiers().isAnyModifierKeyDown() && (code == 'r' || code == 'R') && !state.selection.piano) {
@@ -1538,7 +1539,7 @@ void Workspace::dispatch(int action) {
         else if (action == split_time_selection || action == trim_time_selection || action == delete_time_selection)
             edit_time_selection(action);
         else if (action == glue_items) glue_selection();
-        else if (action == next_take) arrangement.cycle_takes();
+        else if (action == next_take || action == previous_take) arrangement.cycle_takes(state.selection.regions, action == previous_take);
         else if (action == implode_takes) {
             if (const auto count = arrangement.implode_takes())
                 report("Imploded " + juce::String(static_cast<int>(count)) + (count == 1 ? " item" : " items") + " into takes", false);

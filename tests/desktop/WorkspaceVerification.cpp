@@ -1497,6 +1497,30 @@ bool Workspace::verify_production(const juce::File& folder) {
                 state.selection.regions = {state.view.project->tracks[0].regions[0].id};
                 require(keyPressed(juce::KeyPress('t', 0, 0)) && state.view.project->tracks[0].regions[0].take == 1,
                         "T did not switch to the next take");
+                // VARIANT-002: the switch on the item does the same for that item, whatever else is selected.
+                {
+                    const auto current = [&]() -> const AudioRegion& { return state.view.project->tracks[0].regions[0]; };
+                    require(keyPressed(juce::KeyPress('t', juce::ModifierKeys::shiftModifier, 0)) && current().take == 0,
+                            "Shift+T did not switch to the previous take");
+                    const auto place = arrangement.take_switch(current(), 0);
+                    require(place.has_value(), "An item with takes shows no switch");
+                    state.selection.choose(drums, {}, false);
+                    state.publish();
+                    const auto revision = state.view.revision;
+                    const auto press = [&](int x) {
+                        arrangement.mouseDown(mouse(arrangement, {x, place->getCentreY()}));
+                        arrangement.mouseUp(mouse(arrangement, {x, place->getCentreY()}));
+                    };
+                    press(place->getRight() - 4);
+                    require(current().take == 1 && state.view.revision == revision + 1 && state.selection.regions.contains(current().id),
+                            "The arrow did not choose the next take in one step");
+                    press(place->getX() + 4);
+                    require(current().take == 0, "The arrow did not choose the previous take");
+                    arrangement.choose_take(current().id, 1);
+                    require(current().take == 1, "The take was not chosen by its place");
+                    for (int i = 0; i < 4; ++i) dispatch(undo);
+                    require(current().take == 1 && current().takes.size() == 1, "Take switches did not undo one by one");
+                }
                 dispatch(undo);
                 dispatch(undo);
                 dispatch(undo);
