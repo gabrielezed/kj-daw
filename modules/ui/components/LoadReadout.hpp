@@ -10,7 +10,7 @@ inline juce::String load_text(float share) {
     const auto percent = 100 * share;
     return (percent < 9.95f ? juce::String(percent, 1) : juce::String(static_cast<int>(std::lround(percent)))) + "%";
 }
-inline juce::String load_tooltip(const DeviceLoad& load) {
+inline juce::String load_tooltip(const CpuLoad& load) {
     return "CPU: " + load_text(load.average) + " of the time available, " + load_text(load.worst) + " at worst";
 }
 // Playback breaks up when all devices together need the whole time, so half of it for one device is a warning.
@@ -25,7 +25,7 @@ public:
     void attach(const Theme& appearance) { theme = &appearance; }
 
     // Returns true when it appears or goes.
-    bool show(const std::optional<DeviceLoad>& load) {
+    bool show(const std::optional<CpuLoad>& load) {
         const bool changed = isVisible() != load.has_value();
         setVisible(load.has_value());
         if (!load) return changed;
@@ -61,7 +61,7 @@ public:
 private:
     static constexpr std::size_t count = 8;
     const Theme* theme{};
-    DeviceLoad reading{};
+    CpuLoad reading{};
 };
 
 } // namespace kj::ui

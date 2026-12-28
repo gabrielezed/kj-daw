@@ -11,7 +11,7 @@
 namespace kj {
 
 // ADR-103: how much of the time available to the audio callback one device uses. 1 is all of it.
-struct DeviceLoad {
+struct CpuLoad {
     float average{}; // Over the last second of playback.
     float worst{};   // The heaviest callback of the last ten seconds.
 };
@@ -30,10 +30,10 @@ public:
     }
     void add(std::uint64_t nanos) noexcept { spent_ += nanos; }
     // Empty until the device has been measured for a tenth of a second.
-    std::optional<DeviceLoad> read() const noexcept {
+    std::optional<CpuLoad> read() const noexcept {
         const auto bits = published_.load(std::memory_order_relaxed);
         if (bits == none) return {};
-        return DeviceLoad{std::bit_cast<float>(static_cast<std::uint32_t>(bits)),
+        return CpuLoad{std::bit_cast<float>(static_cast<std::uint32_t>(bits)),
                           std::bit_cast<float>(static_cast<std::uint32_t>(bits >> 32))};
     }
 

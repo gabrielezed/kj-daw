@@ -31,7 +31,7 @@ public:
 
     std::function<std::vector<HostingRecord>()> hosting;
     std::function<void(const HostingRecord&)> restart;
-    std::function<std::optional<DeviceLoad>(std::uint64_t, SlotId)> load;
+    std::function<std::optional<CpuLoad>(std::uint64_t, SlotId)> load;
 
     void refresh_hosts() {
         const auto* chain = slots();

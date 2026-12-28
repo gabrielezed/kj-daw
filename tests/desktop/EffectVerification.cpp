@@ -725,8 +725,13 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         mixer.setSize(700, 560);
         mixer.refresh();
         mixer.tick(transport);
-        auto* effects = control<juce::TextButton>(mixer, "FX");
-        require(effects && effects->getTooltip().contains("CPU"), "The mixer does not show the load of the effects");
+        const std::function<bool(juce::Component&)> shown = [&](juce::Component& parent) {
+            return std::ranges::any_of(parent.getChildren(), [&](juce::Component* child) {
+                auto* button = dynamic_cast<juce::TextButton*>(child);
+                return (button && button->getButtonText().startsWith("FX ") && button->getTooltip().contains("CPU")) || shown(*child);
+            });
+        };
+        require(shown(mixer), "The mixer does not show the load of the effects");
         for (const bool darker : {false, true}) {
             theme.apply(darker);
             fx_chain.sendLookAndFeelChange();

@@ -16,7 +16,7 @@ struct HostingRecord {
     const char* reason;
     std::uint64_t faults{}, underruns{};
     bool restartable{};
-    std::optional<DeviceLoad> load{};
+    std::optional<CpuLoad> load{};
 };
 
 // ADR-103: a measured device of the live mix. Slot zero is the instrument of the track.
@@ -24,7 +24,7 @@ struct LoadRecord {
     std::uint64_t channel;
     SlotId slot;
     std::string type;
-    DeviceLoad load;
+    CpuLoad load;
 };
 
 inline const char* fault_reason(ProcessorFault fault) noexcept {
@@ -268,7 +268,7 @@ public:
         effects(0, mix.master_chain);
         loads.swap(next);
     }
-    std::optional<DeviceLoad> load(std::uint64_t channel, SlotId slot) const {
+    std::optional<CpuLoad> load(std::uint64_t channel, SlotId slot) const {
         const auto found = loads.find({channel, slot.value});
         return found == loads.end() ? std::nullopt : found->second.meter->read();
     }

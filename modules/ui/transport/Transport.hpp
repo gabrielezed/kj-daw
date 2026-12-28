@@ -489,7 +489,7 @@ public:
     }
 
     // ADR-103: how much of the callback the devices of the playing mix use. Message thread.
-    std::optional<DeviceLoad> load(std::uint64_t channel, SlotId slot) const { return hosts.load(channel, slot); }
+    std::optional<CpuLoad> load(std::uint64_t channel, SlotId slot) const { return hosts.load(channel, slot); }
     std::vector<LoadRecord> loads(const Project& project) const { return hosts.measured(project); }
 
     // Public runtime action shared by the workspace and the authorized live gateway.

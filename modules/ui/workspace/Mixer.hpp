@@ -330,12 +330,12 @@ class Mixer final : public juce::Component {
         void paint_load(juce::Graphics& g, const juce::Button& button, const std::optional<float>& share) const {
             if (!share || !button.isVisible()) return;
             const auto& colors = mixer.theme.colors;
-            auto line = button.getBounds().toFloat().reduced(5.0f, 3.0f);
-            line = line.removeFromBottom(3.0f);
+            // Below the descenders of the text.
+            const auto line = button.getBounds().toFloat().reduced(6.0f, 1.0f).removeFromBottom(2.0f);
             g.setColour(colors.well);
-            g.fillRoundedRectangle(line, 1.5f);
+            g.fillRoundedRectangle(line, 1.0f);
             g.setColour(load_colour(colors, *share));
-            g.fillRoundedRectangle(line.withWidth(std::max(3.0f, line.getWidth() * std::min(1.0f, *share))), 1.5f);
+            g.fillRoundedRectangle(line.withWidth(std::max(2.0f, line.getWidth() * std::min(1.0f, *share))), 1.0f);
         }
 
         // The volume lane at the playhead, on the scale of the fader.
