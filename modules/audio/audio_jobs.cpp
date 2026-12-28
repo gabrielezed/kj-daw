@@ -391,7 +391,8 @@ AudioJobInfo AudioJobs::submit_table(std::string owner, std::string id, RenderSo
 }
 
 AudioJobInfo AudioJobs::submit_sample(std::string owner, std::string id, const Project& project, SampleSource source,
-                                      std::optional<FrameRange> range, std::optional<SamplePage> phrases) {
+                                      std::optional<FrameRange> range, std::optional<SamplePage> phrases,
+                                      std::optional<SamplePage> cuts) {
     const auto content = available_asset(project, source.asset);
     const auto& media = content->metadata();
     const auto frames = range.value_or(FrameRange{0, media.frames});
@@ -401,12 +402,12 @@ AudioJobInfo AudioJobs::submit_sample(std::string owner, std::string id, const P
     auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
     job.info.listening_key = "sample";
     job.info.sample = std::move(source);
-    job.work.process = [content, frames, phrases, context = sample_context(*find_asset(project, job.info.sample->asset))](JobWork& work, std::stop_token stop) {
+    job.work.process = [content, frames, phrases, cuts, context = sample_context(*find_asset(project, job.info.sample->asset))](JobWork& work, std::stop_token stop) {
         const auto& audio = content->metadata();
         std::ostringstream out;
         out.imbue(std::locale::classic());
         out << std::setprecision(10);
-        write_sample_analysis(out, analyze_sample({content->samples(), audio.rate, audio.channels, frames}, context, stop), phrases);
+        write_sample_analysis(out, analyze_sample({content->samples(), audio.rate, audio.channels, frames}, context, stop), phrases, cuts);
         work.listening = std::make_shared<const std::string>(out.str());
     };
     return impl_->enqueue(std::move(job));

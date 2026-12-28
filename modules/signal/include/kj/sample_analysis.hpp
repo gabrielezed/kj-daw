@@ -125,6 +125,7 @@ struct SampleTempo {
     std::uint64_t first_bar{}; // Source frame of the first beat that seems to start a bar.
     unsigned beats_per_bar{4}; // 3 also stands for 6/8, counted in quarters.
     SampleTempoOrigin origin{SampleTempoOrigin::rhythm};
+    double score{};           // Ranking score that decides candidate order (best first); combines confidence with tempo preference, loop length, beat alignment and file hints.
 };
 // A tempo that moves. `beats` are source frames, up to `sample_analysis_max_beats`.
 struct SamplePulse {
@@ -199,12 +200,14 @@ SampleAnalysis analyze_sample(const SampleView&, std::stop_token = {});
 std::vector<SamplePhrase> summarize_phrases(const SampleAnalysis&);
 
 // The JSON object documented in docs/engineering/sample-analysis.md. `phrases` writes a page of the phrases in music
-// terms instead of every note and cut.
+// terms, and `cuts` writes a page of proposed cuts (including beyond `sample_analysis_max_cuts`); when either is set,
+// raw note segments and unpaged phrases are omitted so pages stay small.
 struct SamplePage {
     std::size_t offset{}, limit{};
 };
-inline constexpr std::size_t sample_phrase_page = 128;
-void write_sample_analysis(std::ostream&, const SampleAnalysis&, std::optional<SamplePage> phrases = {});
+inline constexpr std::size_t sample_phrase_page = 128, sample_cut_page = 256;
+void write_sample_analysis(std::ostream&, const SampleAnalysis&, std::optional<SamplePage> phrases = {},
+                           std::optional<SamplePage> cuts = {});
 
 // In-place transform. The size must be a power of two.
 void signal_fft(std::vector<std::complex<double>>&);

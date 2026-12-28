@@ -19,10 +19,12 @@ SampleAnalysis analyze_sample(const SampleView& view, const SampleContext& conte
     return result;
 }
 
-void write_sample_analysis(std::ostream& out, const SampleAnalysis& result, std::optional<SamplePage> page) {
+void write_sample_analysis(std::ostream& out, const SampleAnalysis& result, std::optional<SamplePage> page,
+                           std::optional<SamplePage> cuts_page) {
     constexpr std::array textures{"single", "unclear", "silent"};
     constexpr std::array segment_kinds{"note", "unpitched", "silent"};
     constexpr std::array cut_kinds{"phrase", "note"};
+    const bool paged = page.has_value() || cuts_page.has_value();
     const auto rounded = [](double value, double scale) { return std::round(value * scale) / scale; };
     const auto flag = [](bool value) { return value ? "true" : "false"; };
     const auto range = [&](const FrameRange& frames) {
@@ -52,11 +54,12 @@ void write_sample_analysis(std::ostream& out, const SampleAnalysis& result, std:
     out << "{\"algorithm\":\"sample-analysis\",\"version\":" << sample_analysis_version << ',';
     range(result.frames);
     const auto& notes = result.notes;
+    const auto kept_segments = std::min(notes.segments.size(), sample_analysis_max_segments);
     out << ",\"sampleRateHz\":" << result.rate << ",\"notes\":{\"texture\":\"" << textures[static_cast<std::size_t>(notes.texture)]
         << "\",\"pitchedPercent\":" << rounded(notes.pitched, 10) << ",\"tuningCents\":" << rounded(notes.tuning, 10)
-        << ",\"total\":" << notes.total << ",\"truncated\":" << flag(notes.total > notes.segments.size()) << ",\"segments\":[";
+        << ",\"total\":" << notes.total << ",\"truncated\":" << flag(notes.total > kept_segments) << ",\"segments\":[";
     const char* separator = "";
-    for (const auto& segment : page ? std::span<const SampleSegment>{} : std::span(notes.segments)) {
+    for (const auto& segment : paged ? std::span<const SampleSegment>{} : std::span(notes.segments).first(kept_segments)) {
         out << std::exchange(separator, ",") << "{\"kind\":\"" << segment_kinds[static_cast<std::size_t>(segment.kind)] << "\",";
         range(segment.frames);
         if (segment.kind == SampleSegmentKind::note)
@@ -135,17 +138,48 @@ void write_sample_analysis(std::ostream& out, const SampleAnalysis& result, std:
     }
     out << "\"phrases\":[";
     separator = "";
-    for (const auto& phrase : page ? std::span<const FrameRange>{} : std::span(result.cuts.phrases)) {
+    for (const auto& phrase : paged ? std::span<const FrameRange>{} : std::span(result.cuts.phrases)) {
         out << std::exchange(separator, ",") << '{';
         range(phrase);
         position(phrase.start);
         length(phrase);
         out << '}';
     }
-    out << "],\"cuts\":{\"total\":" << result.cuts.total << ",\"truncated\":" << flag(result.cuts.total > result.cuts.cuts.size())
-        << ",\"items\":[";
+    const auto available_cuts = result.cuts.cuts.size();
+    std::span<const SampleCut> cut_slice;
+    bool cuts_truncated = false;
+    std::optional<std::size_t> cut_offset;
+    std::optional<std::size_t> cut_next;
+    std::uint64_t covered_end = result.frames.end;
+    if (cuts_page) {
+        const auto first = std::min(cuts_page->offset, available_cuts);
+        const auto last = std::min(available_cuts, first + cuts_page->limit);
+        cut_slice = std::span(result.cuts.cuts).subspan(first, last - first);
+        cuts_truncated = result.cuts.total > available_cuts;
+        cut_offset = first;
+        if (last < available_cuts) cut_next = last;
+        if (cuts_truncated) covered_end = available_cuts > 0 ? result.cuts.cuts.back().frame : result.frames.start;
+    } else if (page) {
+        cuts_truncated = result.cuts.total > available_cuts;
+        if (cuts_truncated) covered_end = available_cuts > 0 ? result.cuts.cuts.back().frame : result.frames.start;
+    } else {
+        const auto kept = std::min(available_cuts, sample_analysis_max_cuts);
+        cut_slice = std::span(result.cuts.cuts).first(kept);
+        cuts_truncated = result.cuts.total > kept;
+        cut_offset = 0;
+        if (kept < available_cuts) cut_next = kept;
+        if (cuts_truncated) covered_end = kept > 0 ? result.cuts.cuts[kept - 1].frame : result.frames.start;
+    }
+    out << "],\"cuts\":{\"total\":" << result.cuts.total << ",\"truncated\":" << flag(cuts_truncated);
+    if (cut_offset) {
+        out << ",\"offset\":" << *cut_offset << ",\"nextOffset\":";
+        if (cut_next) out << *cut_next;
+        else out << "null";
+    }
+    if (cuts_truncated) out << ",\"coveredEndFrame\":" << covered_end;
+    out << ",\"items\":[";
     separator = "";
-    for (const auto& cut : page ? std::span<const SampleCut>{} : std::span(result.cuts.cuts)) {
+    for (const auto& cut : cut_slice) {
         out << std::exchange(separator, ",") << "{\"frame\":" << cut.frame << ",\"kind\":\"" << cut_kinds[static_cast<std::size_t>(cut.kind)]
             << "\",\"strength\":" << rounded(cut.strength, 10);
         position(cut.frame);
@@ -169,6 +203,7 @@ void write_sample_analysis(std::ostream& out, const SampleAnalysis& result, std:
     separator = "";
     for (const auto& tempo : result.tempos) {
         out << std::exchange(separator, ",") << "{\"bpm\":" << rounded(tempo.bpm, 1000) << ",\"confidence\":" << rounded(tempo.confidence, 10)
+            << ",\"score\":" << rounded(tempo.score, 10)
             << ",\"firstBeatFrame\":" << tempo.first_beat << ",\"loopBeats\":";
         if (tempo.beats) out << tempo.beats;
         else out << "null";
