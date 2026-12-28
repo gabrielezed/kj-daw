@@ -217,15 +217,15 @@ struct CountingDevices {
 std::unique_ptr<const CountingDevices> without_processes(const Project& project, const DeviceCatalog& devices) {
     std::map<std::string_view, const InstrumentProvider*> instruments, effects;
     const auto use = [](auto& into, const InstrumentProvider* provider) { if (provider) into.emplace(provider->id, provider); };
-    const auto inserts = [&](const std::vector<Insert>& chain) {
-        for (const auto& insert : chain) if (!insert.bypass) use(effects, devices.processor_effect(insert.type));
+    const auto inserts = [&](const std::vector<Insert>& chain, bool bypass) {
+        for (const auto& insert : sounding(chain, bypass)) use(effects, devices.processor_effect(insert.type));
     };
     for (const auto& track : project.tracks) {
         use(instruments, devices.resolve(track.instrument));
-        inserts(track.inserts);
+        inserts(track.inserts, track.effects_bypass);
     }
-    for (const auto& group : project.groups) inserts(group.inserts);
-    inserts(project.master_inserts);
+    for (const auto& group : project.groups) inserts(group.inserts, group.effects_bypass);
+    inserts(project.master_inserts, project.master_effects_bypass);
     const auto is_hosted = [](const auto& entry) { return hosted(*entry.second); };
     if (std::ranges::none_of(instruments, is_hosted) && std::ranges::none_of(effects, is_hosted)) return {};
     use(instruments, devices.find(devices.default_type()));

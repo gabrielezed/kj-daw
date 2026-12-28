@@ -199,4 +199,9 @@ TEST_CASE("An oversized render is refused before any plug-in process starts", "[
         CHECK_NOTHROW(prepare(fits->start, fits->end));
         CHECK(started == 16);
     }
+    // The effects of a bypassed chain are neither counted nor started (ADR-104).
+    project.tracks[0].effects_bypass = project.master_effects_bypass = true;
+    started = 0;
+    CHECK_NOTHROW(prepare(0, 20 * bar));
+    CHECK(started == 0);
 }

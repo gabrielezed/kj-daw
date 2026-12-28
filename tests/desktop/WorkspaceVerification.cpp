@@ -1719,6 +1719,46 @@ bool Workspace::verify_production(const juce::File& folder) {
                     "A device has no preset menu");
             require(image(chain_panel, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
             {
+                // #252: one lamp turns off the whole chain and leaves the switch of each effect alone.
+                const auto before = state.view.project;
+                state.commit(std::array{Command{AddInsert{drums.value, "kj.filter", 0}}, Command{AddInsert{drums.value, "kj.delay", 0}}}, state.view.revision);
+                state.commit({BypassInsert{drums.value, state.view.project->tracks.front().inserts.back().id, true}});
+                const auto name = juce::String(state.view.project->tracks.front().name);
+                const auto kept = state.view.project->tracks.front().inserts;
+                const auto off = [&] { return state.view.project->tracks.front().effects_bypass; };
+                if (arrangement.item_panel) arrangement.item_panel->getParentComponent()->setVisible(false); // It covers the track headers.
+                show_fx(drums.value);
+                auto* chain = control<LampButton>(fx_chain, "Effects of the whole chain");
+                require(chain && chain->getToggleState(), "The FX panel has no lamp for the whole chain");
+                for (juce::Component* view : {static_cast<juce::Component*>(&arrangement), static_cast<juce::Component*>(&mixer)}) {
+                    const auto start = state.view.revision;
+                    auto* lamp = control<ChainPower>(*view, "Bypass all effects of " + name);
+                    require(lamp && lamp->isVisible() && lamp->getToggleState(), "The lamp beside FX is missing");
+                    lamp->onClick();
+                    require(off() && !lamp->getToggleState() && !chain->getToggleState() && state.view.revision == start + 1,
+                            "The lamp did not bypass the chain in one step");
+                    require(state.view.project->tracks.front().inserts == kept, "The lamp changed the switch of an effect");
+                    require(image(*view, run.getChildFile(view == &mixer ? "chain-off-mixer.png" : "chain-off-headers.png"), 2), "Bypassed chain capture failed");
+                    require(image(chain_panel, run.getChildFile("chain-off-panel.png"), 2), "Bypassed panel capture failed");
+                    lamp->onClick();
+                    require(!off() && lamp->getToggleState(), "The lamp did not turn the chain on");
+                }
+                chain->onClick();
+                require(off(), "The lamp of the FX panel did nothing");
+                dispatch(undo);
+                require(!off() && chain->getToggleState(), "Undo did not turn the chain on");
+                show_fx(0);
+                chain->onClick();
+                require(state.view.project->master_effects_bypass, "The master chain has no switch");
+                const auto restored = [&] { // Undo keeps the IDs that were given out.
+                    return state.view.project->tracks == before->tracks && !state.view.project->master_effects_bypass;
+                };
+                for (int i = 0; i < 16 && !restored(); ++i) dispatch(undo);
+                require(restored(), "Undo did not restore the chains");
+                if (arrangement.item_panel) arrangement.item_panel->getParentComponent()->setVisible(true);
+                show_fx(drums.value);
+            }
+            {
                 // #239: a drag moves an effect in one step, a click opens it, and closing changes nothing.
                 const auto before = state.view.project;
                 const std::array commands{Command{AddInsert{0, "kj.compressor", 0}}, Command{AddInsert{0, "kj.filter", 0}},

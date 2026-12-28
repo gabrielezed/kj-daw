@@ -3,6 +3,7 @@
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
 #include "../components/InsertRow.hpp"
+#include "../components/LampButton.hpp"
 #include "../components/LoadReadout.hpp"
 #include "../components/PresetButton.hpp"
 #include "../components/RestartSwitch.hpp"
@@ -75,6 +76,7 @@ public:
                         juce::String(fault->reason) + ". Restart or bypass this insert.") :
                         !state.devices.processor_effect(slot->type) ? juce::String("Unavailable plug-in. Check the Scan Report.")
                         : slot->bypass ? juce::String("Bypassed. No delay added.")
+                        : effects_bypass(*state.view.project, owner) ? juce::String("The whole chain is bypassed.")
                         : timing ? timing(owner, slot->id) : juce::String("Timing unavailable");
         control.setText(text, juce::dontSendNotification);
     }
@@ -83,7 +85,7 @@ public:
         setTitle("FX chain");
         setSize(440, 8 * 2 + 28 + 8 + static_cast<int>(rows.size()) * 30 + 6 + 84);
         setWantsKeyboardFocus(true);
-        for (auto* child : std::array<juce::Component*, 6>{&add, &remove, &bypass, &presets, &control, &value})
+        for (auto* child : std::array<juce::Component*, 7>{&power, &add, &remove, &bypass, &presets, &control, &value})
             addAndMakeVisible(child);
         add.setTooltip("Add an effect to the end of the chain");
         drag.chain = [this] { return InsertDrag::describe(owner, state.generation, slots()); };
@@ -130,6 +132,8 @@ public:
         add.onClick = [this] { show_add_menu(); };
         remove.onClick = [this] { if (current()) submit(RemoveInsert{owner, current()->id}); };
         bypass.onClick = [this] { toggle_bypass(); };
+        power.setTitle("Effects of the whole chain");
+        power.onClick = [this] { submit(BypassEffects{owner, power.getToggleState()}); };
         presets.target = [this]() -> std::optional<PresetButton::Target> {
             const auto* slot = current();
             return slot ? std::optional(PresetButton::Target{owner, slot->id}) : std::nullopt;
@@ -205,6 +209,9 @@ public:
         }
         refresh_hosts();
         const auto* slot = current();
+        const bool off = effects_bypass(*state.view.project, owner);
+        power.setToggleState(!off, juce::dontSendNotification);
+        for (auto& row : rows) row.power.setAlpha(off ? 0.45f : 1.0f); // Each keeps its own switch, and none of them plays.
         add.setEnabled(count < static_cast<int>(max_chain));
         remove.setEnabled(slot != nullptr);
         bypass.setEnabled(slot != nullptr);
@@ -234,6 +241,7 @@ public:
     void resized() override {
         auto area = getLocalBounds().reduced(10, 8);
         auto toolbar = area.removeFromTop(28);
+        power.setBounds(toolbar.removeFromLeft(72).reduced(2, 0));
         const auto width = toolbar.getWidth() / 4;
         for (auto* button : std::array<juce::TextButton*, 4>{&add, &bypass, &presets, &remove}) button->setBounds(toolbar.removeFromLeft(width).reduced(2, 0));
         area.removeFromTop(8);
@@ -281,6 +289,7 @@ private:
     juce::Label control;
     juce::TextButton add{"+ Add FX"}, remove{"Remove"}, bypass{"Bypass"};
     PresetButton presets{state, theme};
+    LampButton power{theme, "Chain", "Bypass the whole chain, or turn it on again. Each effect keeps its own switch"};
     juce::Slider value;
     std::optional<Revision> gesture;
     bool abandoned{}; // Escape ended a movement of the knob whose button is still down.

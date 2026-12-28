@@ -4,7 +4,7 @@ Keep owner projects, listening archives and builds. Pushes upload a `KJ-windows-
 
 ## In flight
 
-- **PLUGIN-002** [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. Check editors, WebView2 under the job limit, physical input, mixed DPI, samplers over 768 MiB.
+- **PLUGIN-002** [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) cover crashes, hangs, checkpoints and audio continuity. Check editors, WebView2 under the job limit, physical input, mixed DPI, samplers over 768 MiB.
 
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and track table ([ADR-056](../decisions/0056-track-table.md)): VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md): owner listening, recorded voices.
@@ -22,7 +22,7 @@ Keep owner projects, listening archives and builds. Pushes upload a `KJ-windows-
 
 - **AUDIO-005** [recording](../verification/recording.md) (#197): real interfaces, then AUDIO-007.
 - **AUDIO-006** [large sessions](../decisions/0090-one-copy-of-each-recording.md) (#230): real session.
-- **ROUTE-004** [parent tracks](../decisions/0091-a-parent-track-carries-its-children.md) (#232), **MIX-010** [polarity](../decisions/0092-track-polarity.md), **ROUTE-005** [relations](../decisions/0093-roles-and-relations.md) (#233): owner check.
+- **ROUTE-004** [parent tracks](../decisions/0091-a-parent-track-carries-its-children.md) (#232), **MIX-010** [polarity](../decisions/0092-track-polarity.md), **MIX-012** [chain bypass](../decisions/0104-one-switch-for-a-whole-chain.md), **ROUTE-005** [relations](../decisions/0093-roles-and-relations.md) (#233): owner check.
 
 ## Next candidates
 

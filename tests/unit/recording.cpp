@@ -341,6 +341,14 @@ TEST_CASE("AUDIO-005 monitoring stays within its delay", "[recording]") {
     REQUIRE(skipped.size() == 1);
     CHECK(skipped[0].latency == 240);
 
+    // With the whole chain bypassed the player hears the dry input at once, and no effect is reported as left out (ADR-104).
+    run(session, "inserts.bypass-all " + voice + " 1");
+    skipped.clear();
+    CHECK(hear(&skipped) == left);
+    CHECK(skipped.empty());
+    run(session, "inserts.bypass-all " + voice + " 0");
+    CHECK(hear() == distorted);
+
     run(session, "tracks.set-mute " + voice + " 1");
     CHECK(std::ranges::all_of(hear(), [](float sample) { return sample == 0; }));
     run(session, "tracks.set-input " + voice + " 0 1 0 0");
@@ -376,7 +384,7 @@ TEST_CASE("AUDIO-005 the recording input of a track is part of the project", "[r
     std::istringstream again(out.str());
     CHECK(read_project(again) == armed);
     auto older = out.str();
-    older.replace(older.find("KJ-PROJECT 31"), 13, "KJ-PROJECT 30");
+    older.replace(older.find("KJ-PROJECT 32"), 13, "KJ-PROJECT 30");
     std::istringstream refused(older);
     CHECK_THROWS_AS(read_project(refused), Error);
 

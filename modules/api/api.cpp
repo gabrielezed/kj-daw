@@ -440,6 +440,8 @@ constexpr std::array operations{
         "inserts.move", "channel:channelId slot:slotId position:u32"),
     operation<[](Input& r) { return BypassInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), flag(r)}; }>(
         "inserts.bypass", "channel:channelId slot:slotId bypass:u32"),
+    operation<[](Input& r) { return BypassEffects{r.integer<std::uint64_t>(), flag(r)}; }>(
+        "inserts.bypass-all", "channel:channelId bypass:u32"),
     operation<[](Input& r) {
         return SetInsertKey{r.integer<std::uint64_t>(), entity<SlotId>(r), {r.integer<std::uint64_t>(), flag(r)}};
     }>("inserts.set-key", "channel:channelId slot:slotId source:channelId pre:u32"),

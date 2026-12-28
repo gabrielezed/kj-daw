@@ -182,6 +182,10 @@ Project read_records(std::istream& stream, unsigned format) {
                     continue;
                 }
             }
+        } else if (format >= 32 && kind == "effects-bypass" && (track || group || master)) {
+            // Format 32 marks a channel whose whole effect chain is bypassed.
+            auto& bypass = track ? track->effects_bypass : group ? group->effects_bypass : project.master_effects_bypass;
+            if (std::exchange(bypass, true)) throw Error(ErrorCode::format, "Repeated effects bypass");
         } else if (format >= 29 && kind == "insert-audio" && bound) {
             // Format 29 follows an effect with the audio that is bound to it.
             read_binding(*bound);
@@ -452,7 +456,8 @@ void write_project(std::ostream& stream, const Project& project) {
         });
         device_body(device);
     };
-    const auto inserts = [&](const std::vector<Insert>& slots) {
+    const auto inserts = [&](const std::vector<Insert>& slots, bool bypass) {
+        if (bypass) emit([](auto& line) { line << "effects-bypass\n"; });
         for (const auto& slot : slots) {
             emit([&](auto& line) {
                 line << "insert " << slot.id.value << ' ' << std::quoted(slot.type) << ' '
@@ -512,7 +517,7 @@ void write_project(std::ostream& stream, const Project& project) {
                 line << "send " << send.id.value << ' ' << send.destination.value << ' ' << send.gain << ' ' << send.pre
                      << ' ' << send.enabled << '\n';
             });
-        inserts(track.inserts);
+        inserts(track.inserts, track.effects_bypass);
         for (const auto& clip : track.clips) {
             emit([&](auto& line) {
                 line << "clip " << clip.id.value << ' ' << std::quoted(clip.name) << ' '
@@ -525,12 +530,12 @@ void write_project(std::ostream& stream, const Project& project) {
         emit([&](auto& line) {
             line << "group " << group.id.value << ' ' << std::quoted(group.name) << ' ' << group.gain << '\n';
         });
-        inserts(group.inserts);
+        inserts(group.inserts, group.effects_bypass);
         automation(group.automation);
     }
-    if (!project.master_inserts.empty() || !project.master_automation.empty()) {
+    if (!project.master_inserts.empty() || !project.master_automation.empty() || project.master_effects_bypass) {
         emit([](auto& line) { line << "master\n"; });
-        inserts(project.master_inserts);
+        inserts(project.master_inserts, project.master_effects_bypass);
         automation(project.master_automation);
     }
     for (const auto& pattern : project.patterns) {

@@ -1162,6 +1162,7 @@ private:
     // Audio thread.
     std::uint64_t monitor_frame{}, monitor_used{};
     std::vector<StereoLevel> monitor_levels = std::vector<StereoLevel>(max_recording_input);
+    std::vector<float> monitor_effects = std::vector<float>(max_recording_input); // As MixRamp::effects_from.
     std::vector<TrackId> monitor_tracks = std::vector<TrackId>(max_recording_input);
     struct Rendered { bool advanced{}; std::uint64_t first{}; } rendered_block;
     ClickSound click_sound;
@@ -1202,12 +1203,17 @@ private:
             work.inputs = {inputs, count};
             std::array<float, playback_block> l{}, r{};
             std::array<StereoLevel, max_recording_input> from{};
+            std::array<float, max_recording_input> effects_from{};
             // A new plan moves the faders over its first part. A track that was not heard before fades in.
             bool moves = monitor_used != live->serial;
             if (moves)
                 for (std::size_t i = 0; i < channels; ++i) {
                     const auto earlier = std::ranges::find(monitor_tracks, plan.tracks[i]);
-                    if (earlier != monitor_tracks.end()) from[i] = monitor_levels[static_cast<std::size_t>(earlier - monitor_tracks.begin())];
+                    effects_from[i] = effects_level(live->mix.routes[i].effects);
+                    if (earlier == monitor_tracks.end()) continue;
+                    const auto index = static_cast<std::size_t>(earlier - monitor_tracks.begin());
+                    from[i] = monitor_levels[index];
+                    effects_from[i] = monitor_effects[index];
                 }
             for (std::size_t offset = 0; offset < output.size();) {
                 const auto length = std::min(playback_block, output.size() - offset);
@@ -1215,10 +1221,12 @@ private:
                 MixRamp ramp;
                 if (std::exchange(moves, false)) {
                     ramp = {std::span<const StereoLevel>(from).first(channels), live->mix.master, 0, static_cast<unsigned>(length)};
+                    ramp.effects_from = std::span<const float>(effects_from).first(channels);
                     std::ranges::fill(monitor_tracks, TrackId{});
                     for (std::size_t i = 0; i < channels; ++i) {
                         monitor_tracks[i] = plan.tracks[i];
                         monitor_levels[i] = track_level(live->mix, i);
+                        monitor_effects[i] = effects_level(live->mix.routes[i].effects);
                     }
                     monitor_used = live->serial;
                 }
@@ -1400,6 +1408,7 @@ private:
         std::array<std::pair<SendId, std::size_t>, playback_max_tracks * max_sends> sends{}; // And its group.
         std::array<float, max_groups> groups_from{}, groups_target{};
         std::array<float, playback_max_tracks> polarity_from{}, polarity_target{};
+        std::array<float, playback_max_tracks + max_groups + 1> effects_from{}, effects_target{}; // As MixRamp::effects_from.
         float master_from{}, master_target{};
         ItemRamp item{};
         unsigned ramp_elapsed{}, ramp_frames{}, clip_frames{};
@@ -1698,6 +1707,12 @@ private:
             for (std::size_t i = 0; i < live.mix.groups.size(); ++i)
                 retarget(work.groups_from[i], work.groups_target[i], group_level(live.mix, i, level));
             retarget(work.master_from, work.master_target, master_level(live.mix, level));
+            const auto effects = [&](std::size_t node, const ChainSwitch& chain) {
+                retarget(work.effects_from[node], work.effects_target[node], effects_level(chain));
+            };
+            for (std::size_t i = 0; i < channels; ++i) effects(i, live.mix.routes[i].effects);
+            for (std::size_t i = 0; i < live.mix.groups.size(); ++i) effects(channels + i, live.mix.groups[i].effects);
+            effects(channels + live.mix.groups.size(), live.mix.master_effects);
             // The moving item keeps its place after the gesture, until it has returned to its own gain.
             if (!same_schedule) work.item = {};
             if (level.target == LevelPreview::Target::item && level.index < plan.regions.size() && work.item.index != level.index) {
@@ -1737,7 +1752,8 @@ private:
                     {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames,
                      std::span<const SendLevel>(work.sends_from).first(channels * max_sends),
                      std::span(work.groups_from).first(live.mix.groups.size()), level, work.item,
-                     std::span<const float>(work.polarity_from).first(channels)}, tap.get())) {
+                     std::span<const float>(work.polarity_from).first(channels),
+                     std::span<const float>(work.effects_from).first(channels + live.mix.groups.size() + 1)}, tap.get())) {
                 // The compensation no longer matches the processors. Suppress the callback, hold the
                 // cursor and invalidate the epoch.
                 continuous = false;
