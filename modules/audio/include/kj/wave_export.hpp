@@ -24,12 +24,14 @@ struct ExportProgress {
     std::uint64_t completed_frames{}, total_frames{};
 };
 
+enum class AudioFileFormat { wav, flac, ogg };
 enum class WaveSamples { pcm16, pcm24, float32 };
 // automatic keeps the tail of a whole arrangement and cuts a range at its end. trim ends the file shortly after
 // the last sample above a threshold, also when the sound stops before the arrangement or range does.
 enum class WaveTail { automatic, full, trim, cut };
 
 inline constexpr int wave_silence_min_db = -96, wave_silence_max_db = -48, wave_silence_default_db = -80;
+inline constexpr int vorbis_quality_min = 0, vorbis_quality_max = 10, vorbis_quality_default = 6;
 inline constexpr unsigned wave_trim_hold_ms = 250; // Kept after the last sample above the threshold.
 // ADR-070: where effects may ring for longer than playback_effect_tail_seconds, the file follows the sound itself until it
 // stays silent for wave_ring_silence_seconds, which spans the gap between slow echoes.
@@ -38,14 +40,20 @@ inline constexpr unsigned wave_tail_max_seconds = 60, wave_ring_silence_seconds 
 // Everything but the default sample format and tail requires the production profile.
 struct WaveExportOptions {
     WaveSamples samples{WaveSamples::pcm16};
-    bool dither{};                            // Triangular, one step wide each way. Integer formats only.
+    bool dither{};                            // Triangular, one step wide each way. Integer WAV and FLAC only.
     WaveTail tail{WaveTail::automatic};
     int silence_db{wave_silence_default_db};  // Trim threshold in dBFS.
     bool measure{};                           // Adds loudness and true peak to the result.
     bool solo{};                              // Exports only what Solo leaves audible. Off, Solo is ignored (ADR-073).
+    AudioFileFormat format{AudioFileFormat::wav};
+    std::optional<int> quality{};             // OGG Vorbis quality (0..10; unset uses vorbis_quality_default).
     bool operator==(const WaveExportOptions&) const = default;
 };
 
+std::string_view audio_file_format_name(AudioFileFormat) noexcept; // "wav", "flac" or "ogg".
+std::string_view audio_file_extension(AudioFileFormat) noexcept;   // ".wav", ".flac" or ".ogg".
+AudioFileFormat parse_audio_file_format(std::string_view);
+unsigned vorbis_approx_kbps(int quality) noexcept;                 // Nominal stereo kbps for OGG Vorbis quality 0..10.
 std::string_view wave_samples_name(WaveSamples) noexcept; // "pcm16", "pcm24" or "float32".
 std::string_view wave_tail_name(WaveTail) noexcept;       // "auto", "full", "trim" or "cut".
 WaveSamples parse_wave_samples(std::string_view);
@@ -59,6 +67,7 @@ std::string describe_wave_options(const WaveExportOptions&);
 struct WaveEstimate {
     std::uint64_t frames, bytes; // Without the tail. Trimming can end the file earlier.
     bool may_have_tail;
+    bool size_estimated{};       // True for compressed formats whose exact size depends on audio content.
 };
 WaveEstimate estimate_wave(const Project&, const RenderConfig&, const WaveExportOptions&);
 
@@ -75,8 +84,10 @@ struct WaveExportResult {
     std::uint64_t trimmed_frames{};             // Silence removed from the end by WaveTail::trim.
     double left_peak{}, right_peak{};           // Largest absolute sample before clamping and dither. 1 is full scale.
     std::optional<double> loudness_lufs{}, true_peak_dbtp{}; // Null for silence, and unless measured.
-    // Samples that an integer format clamped. Float files keep them above full scale.
+    std::string_view measurements_stage{"pre-encode"}; // Peak, loudness and over-range are measured before encoding.
+    // Samples that an integer format clamped. Float and lossy files do not integer-clamp.
     std::uint64_t clipped_samples() const noexcept {
+        if (options.format == AudioFileFormat::ogg) return 0;
         return options.samples == WaveSamples::float32 ? 0 : left_over_range + right_over_range;
     }
 };

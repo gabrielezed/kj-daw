@@ -105,6 +105,7 @@
 | [ADR-103](0103-cpu-load-of-devices.md) | CPU load of each device in live playback, renders refused before a plug-in starts | Proposed, implemented, #156 |
 | [ADR-104](0104-one-switch-for-a-whole-chain.md) | One switch for all the effects of a track, group or the master, format 32 | Proposed, implemented, #252 |
 | [ADR-105](0105-device-labels.md) | Labels for settings that KJ cannot read, with a mark when they may be old, format 34 | Proposed, implemented, #244 |
+| [ADR-111](0111-audio-export-formats.md) | Audio export formats (FLAC, OGG Vorbis and planned MP3), pinned encoders and single-pass tail hold-back | Proposed, FLAC and OGG implemented, #255 |
 | [ADR-115](0115-sample-library.md) | A library of the user's sounds, in their own folders, with one permission for agents | Proposed, first part implemented, #249 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.

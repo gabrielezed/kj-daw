@@ -155,6 +155,9 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "dither", "type": "flag", "optional": true},
 					obj{"name": "tail", "type": "enum", "enum": []any{"auto", "full", "trim", "cut"}, "optional": true},
 					obj{"name": "silenceDb", "type": "integer", "minimum": -96, "maximum": -48, "optional": true},
+					obj{"name": "solo", "type": "flag", "optional": true},
+					obj{"name": "fileFormat", "type": "enum", "enum": []any{"wav", "flac", "ogg"}, "optional": true},
+					obj{"name": "quality", "type": "integer", "minimum": 0, "maximum": 10, "optional": true},
 				}},
 				obj{"name": "export.tracks", "permission": "audio.export", "fields": []any{base, name,
 					obj{"name": "sampleRateHz", "type": "integer", "optional": false, "default": 48000},
@@ -168,6 +171,8 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "dither", "type": "flag", "optional": true},
 					obj{"name": "tail", "type": "enum", "enum": []any{"auto", "full", "trim", "cut"}, "optional": true},
 					obj{"name": "silenceDb", "type": "integer", "minimum": -96, "maximum": -48, "optional": true},
+					obj{"name": "fileFormat", "type": "enum", "enum": []any{"wav", "flac", "ogg"}, "optional": true},
+					obj{"name": "quality", "type": "integer", "minimum": 0, "maximum": 10, "optional": true},
 				}},
 				obj{"name": "analysis.tracks", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
 					obj{"name": "sampleRateHz", "type": "integer", "optional": false, "default": 48000},
@@ -1215,5 +1220,19 @@ func TestLuaCall(t *testing.T) {
 		obj{"name": "end", "type": "tick", "minimum": json.Number("0")}, obj{"name": "notes", "type": "noteList"}}})
 	if got != `kj.audio_regions.set_fades{ region = region, ["end"] = 0, notes = { { 0, 480, 60, 100 } } }` {
 		t.Fatal(got)
+	}
+}
+
+func TestExportFileFormats(t *testing.T) {
+	p := start(t, "files")
+	p.authorize()
+	if got := p.call("export_wav", obj{"session": session, "base": "7", "name": "Master", "sample_format": "pcm24", "dither": true, "file_format": "flac"}, ""); got["record"] != `7 "Master" 48000 full pcm24 dither flac` {
+		t.Fatalf("unexpected flac export wire: %#v", got)
+	}
+	if got := p.call("export_wav", obj{"session": session, "base": "7", "name": "Share", "tail": "trim", "file_format": "ogg", "quality": 8}, ""); got["record"] != `7 "Share" 48000 full trim ogg 8` {
+		t.Fatalf("unexpected ogg export wire: %#v", got)
+	}
+	if got := p.call("export_tracks", obj{"session": session, "base": "7", "name": "Stems", "effects": "both", "channels": []any{1, 2}, "file_format": "ogg", "quality": 7}, ""); got["record"] != `7 "Stems" 48000 full both 1,2 ogg 7` {
+		t.Fatalf("unexpected ogg tracks export wire: %#v", got)
 	}
 }

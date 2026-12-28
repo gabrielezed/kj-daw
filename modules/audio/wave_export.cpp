@@ -1,11 +1,13 @@
 #include <kj/wave_export.hpp>
 
+#include "audio_encoder.hpp"
 #include "production_render.hpp"
 #include "wave_writer.hpp"
 
 #include <kj/listening.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <set>
 
@@ -18,7 +20,7 @@ void protect_project(const OutputDestination& destination) {
     auto extension = destination.path().extension().u8string();
     for (auto& ch : extension)
         if (ch >= u8'A' && ch <= u8'Z') ch = static_cast<char8_t>(ch + (u8'a' - u8'A'));
-    if (extension == u8".kj") throw Error(ErrorCode::invalid, "Select a WAV destination outside project documents");
+    if (extension == u8".kj") throw Error(ErrorCode::invalid, "Select an export destination outside project documents");
     if (!destination.exists()) return;
     std::ifstream current(destination.path(), std::ios::binary);
     if (!current) throw Error(ErrorCode::io, "Cannot read the existing export destination");
@@ -61,6 +63,35 @@ AssetBytes asset_bytes(const Project& project) {
     return bytes;
 }
 
+std::string_view audio_file_format_name(AudioFileFormat format) noexcept {
+    switch (format) {
+    case AudioFileFormat::wav: return "wav";
+    case AudioFileFormat::flac: return "flac";
+    case AudioFileFormat::ogg: return "ogg";
+    }
+    return "wav";
+}
+
+std::string_view audio_file_extension(AudioFileFormat format) noexcept {
+    switch (format) {
+    case AudioFileFormat::wav: return ".wav";
+    case AudioFileFormat::flac: return ".flac";
+    case AudioFileFormat::ogg: return ".ogg";
+    }
+    return ".wav";
+}
+
+AudioFileFormat parse_audio_file_format(std::string_view name) {
+    for (const auto format : {AudioFileFormat::wav, AudioFileFormat::flac, AudioFileFormat::ogg})
+        if (name == audio_file_format_name(format)) return format;
+    throw Error(ErrorCode::invalid, "File format must be wav, flac or ogg");
+}
+
+unsigned vorbis_approx_kbps(int quality) noexcept {
+    constexpr std::array<unsigned, 11> table{64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 500};
+    return table[static_cast<std::size_t>(std::clamp(quality, vorbis_quality_min, vorbis_quality_max))];
+}
+
 std::string_view wave_samples_name(WaveSamples samples) noexcept {
     return samples == WaveSamples::pcm16 ? "pcm16" : samples == WaveSamples::pcm24 ? "pcm24" : "float32";
 }
@@ -82,19 +113,48 @@ WaveTail parse_wave_tail(std::string_view name) {
 }
 
 void validate_wave_options(const WaveExportOptions& options, bool production_stereo) {
-    if (options.dither && options.samples == WaveSamples::float32)
-        throw Error(ErrorCode::invalid, "Dither applies to 16-bit and 24-bit files only");
+    if (!production_stereo && (options.format != AudioFileFormat::wav || options.quality.has_value() ||
+                               options.samples != WaveSamples::pcm16 || options.dither ||
+                               options.tail != WaveTail::automatic || options.solo))
+        throw Error(ErrorCode::invalid, "File format, sample format, dither, tail and Solo options require a stereo render");
     if (options.silence_db < wave_silence_min_db || options.silence_db > wave_silence_max_db)
         throw Error(ErrorCode::invalid, "The silence threshold must lie between " + std::to_string(wave_silence_min_db) +
                     " and " + std::to_string(wave_silence_max_db) + " dBFS");
-    if (!production_stereo && (options.samples != WaveSamples::pcm16 || options.dither || options.tail != WaveTail::automatic || options.solo))
-        throw Error(ErrorCode::invalid, "Sample format, dither, tail and Solo options require a stereo render");
+    switch (options.format) {
+    case AudioFileFormat::wav:
+        if (options.dither && options.samples == WaveSamples::float32)
+            throw Error(ErrorCode::invalid, "Dither applies to 16-bit and 24-bit WAV and FLAC files only");
+        if (options.quality)
+            throw Error(ErrorCode::invalid, "Quality applies to OGG Vorbis only (0 to 10)");
+        break;
+    case AudioFileFormat::flac:
+        if (options.samples == WaveSamples::float32)
+            throw Error(ErrorCode::invalid, "FLAC supports pcm16 and pcm24 only");
+        if (options.quality)
+            throw Error(ErrorCode::invalid, "Quality applies to OGG Vorbis only (0 to 10)");
+        break;
+    case AudioFileFormat::ogg:
+        if (options.samples != WaveSamples::pcm16)
+            throw Error(ErrorCode::invalid, "OGG Vorbis ignores sample bit depth; use quality 0 to 10 instead of pcm24 or float32");
+        if (options.dither)
+            throw Error(ErrorCode::invalid, "Dither applies to 16-bit and 24-bit WAV and FLAC files only");
+        if (options.quality && (*options.quality < vorbis_quality_min || *options.quality > vorbis_quality_max))
+            throw Error(ErrorCode::invalid, "OGG Vorbis quality must lie between " + std::to_string(vorbis_quality_min) +
+                        " and " + std::to_string(vorbis_quality_max));
+        break;
+    }
 }
 
 std::string describe_wave_options(const WaveExportOptions& options) {
-    std::string text = options.samples == WaveSamples::pcm16 ? "16-bit PCM" :
-                       options.samples == WaveSamples::pcm24 ? "24-bit PCM" : "32-bit float";
-    if (options.dither) text += ", dithered";
+    std::string text;
+    if (options.format == AudioFileFormat::ogg) {
+        const int q = options.quality.value_or(vorbis_quality_default);
+        text = "quality " + std::to_string(q) + " (~" + std::to_string(vorbis_approx_kbps(q)) + " kbps)";
+    } else {
+        text = options.samples == WaveSamples::pcm16 ? "16-bit PCM" :
+               options.samples == WaveSamples::pcm24 ? "24-bit PCM" : "32-bit float";
+        if (options.dither) text += ", dithered";
+    }
     if (options.tail == WaveTail::full) text += ", with its full tail";
     if (options.tail == WaveTail::trim) text += ", stops when silent (" + std::to_string(options.silence_db) + " dBFS)";
     if (options.tail == WaveTail::cut) text += ", cut at the end";
@@ -103,14 +163,16 @@ std::string describe_wave_options(const WaveExportOptions& options) {
 }
 
 WaveEstimate estimate_wave(const Project& project, const RenderConfig& config, const WaveExportOptions& options) {
+    validate_wave_options(options, true);
     const TempoIndex timing{project.tempos, config.sample_rate};
     const auto extent = playback_extent(project);
     const auto ticks = config.range.value_or(TickRange{{}, extent});
     require_render_extent(ticks, extent);
     const auto frames = timing.frame(ticks.end).value - timing.frame(ticks.start).value;
-    return {frames, wave_data_bytes(options.samples, 2, frames) + header_bytes(options.samples),
+    return {frames, estimated_file_bytes(options, config.sample_rate, frames),
             options.tail == WaveTail::full || options.tail == WaveTail::trim ||
-                (options.tail == WaveTail::automatic && !config.range)};
+                (options.tail == WaveTail::automatic && !config.range),
+            options.format != AudioFileFormat::wav};
 }
 
 bool ExportControl::cancel() noexcept {
@@ -181,8 +243,9 @@ WaveExportResult export_wave(const Project& source, const RenderConfig& config, 
     auto render = prepare_production_render(project, settings, devices, false, stop);
     const auto frames = render.end - render.start;
     TailFollower tail(render, options, settings);
-    AtomicFile output(destination, replace, wave_file_bytes(options.samples, 2, tail.longest));
-    WaveWriter writer(output.file(), options.samples, config.sample_rate, 2, tail.longest, buffering.wave_buffer_bytes);
+    AtomicFile output(destination, replace, staging_space_bytes(options, config.sample_rate, tail.longest));
+    BoundedTailSink sink(make_audio_encoder(output.file(), options, config.sample_rate, tail.longest, 0, buffering.wave_buffer_bytes),
+                         output.file().staging_directory() / "tail.spill", 512 * 1024);
     notify(ExportStage::rendering, 0, frames);
     WaveExportResult result{config.sample_rate, 2, frames, render.start, render.work, 0, 0,
             render.plan.voices.size() + render.plan.processor_notes, schedule_bytes(render), wave_buffer_bytes,
@@ -194,11 +257,9 @@ WaveExportResult export_wave(const Project& source, const RenderConfig& config, 
         const std::array analyzers{&listening_analyzer("loudness")};
         listening.emplace(analyzers, config.sample_rate, 2);
     }
-    Dither dither;
     std::uint64_t last_report{};
     std::array<std::int16_t, playback_block * 2> pcm;
     process_production_mix(render, buffering.block_frames, stop, [&](std::span<const float> left, std::span<const float> right) {
-        writer.append(left, right, options.dither ? &dither : nullptr, stop);
         for (std::size_t i = 0; i < left.size(); ++i) {
             const double l = std::abs(left[i]), r = std::abs(right[i]);
             result.left_over_range += l > 1.0;
@@ -207,6 +268,7 @@ WaveExportResult export_wave(const Project& source, const RenderConfig& config, 
             result.right_peak = std::max(result.right_peak, r);
             if (std::max(l, r) >= tail.threshold) tail.sounding_end = tail.completed + i + 1;
         }
+        sink.push(left, right, tail.guaranteed_end(), stop);
         if (listening) {
             for (std::size_t i = 0; i < left.size(); ++i) {
                 pcm[2 * i] = quantize_pcm16(left[i]);
@@ -226,16 +288,15 @@ WaveExportResult export_wave(const Project& source, const RenderConfig& config, 
     result.effect_tail_truncated = ending.truncated;
     result.trimmed_frames = ending.trimmed;
     result.frames = ending.frames;
-    if (result.frames < tail.longest) writer.shorten(result.frames, stop);
     if (listening) {
         for (const auto& measure : listening->finish({}).whole) {
             if (measure.name == "loudness.integratedLufs") result.loudness_lufs = measure.value;
-            // The analyzer hears clamped audio. A float file can peak above full scale.
+            // The analyzer hears clamped audio. A float or lossy render can peak above full scale.
             if (measure.name == "loudness.truePeakDbtp" && measure.value)
                 result.true_peak_dbtp = std::max(*measure.value, 20 * std::log10(std::max(result.left_peak, result.right_peak)));
         }
     }
-    writer.seal(stop);
+    sink.finish(result.frames, stop);
     output.publish(publish);
     return result;
 }

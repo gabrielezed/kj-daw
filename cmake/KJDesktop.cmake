@@ -169,7 +169,14 @@ endif()
 # The notices of code compiled into KJ travel with it.
 add_custom_command(TARGET kj-desktop POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/third_party/signalsmith-stretch/licenses"
-            "$<TARGET_FILE_DIR:kj-desktop>/licenses/signalsmith" VERBATIM)
+            "$<TARGET_FILE_DIR:kj-desktop>/licenses/signalsmith"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:kj-desktop>/licenses/xiph"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_OGG_SOURCE}/COPYING"
+            "$<TARGET_FILE_DIR:kj-desktop>/licenses/xiph/ogg-COPYING.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_VORBIS_SOURCE}/COPYING"
+            "$<TARGET_FILE_DIR:kj-desktop>/licenses/xiph/vorbis-COPYING.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_FLAC_SOURCE}/COPYING.Xiph"
+            "$<TARGET_FILE_DIR:kj-desktop>/licenses/xiph/flac-COPYING.Xiph.txt" VERBATIM)
 if(BUILD_TESTING)
     target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_DESKTOP_VERIFICATION=1)
     set(verification_source "${PROJECT_SOURCE_DIR}/tests/desktop/WorkspaceVerification.cpp")

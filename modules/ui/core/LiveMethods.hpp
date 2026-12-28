@@ -174,10 +174,10 @@ inline constexpr struct MethodInfo {
     // ADR-051: the client proposes a file name. KJ picks the folder and asks the musician.
     {"project.save", "project.save", "baseRevision"},
     {"project.save-as", "project.save", "baseRevision \"name\""},
-    // ADR-061: the choices of the Render window, in this order and each optional.
-    {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [solo]"},
-    // ADR-074: separate files of tracks and groups in one new folder.
-    {"export.tracks", "audio.export", "baseRevision \"folder name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] before|after|both [trackOrGroupId,...] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim]"},
+    // ADR-061, ADR-111: the choices of the Render window, in this order and each optional.
+    {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [solo] [wav|flac|ogg] [quality]"},
+    // ADR-074, ADR-111: separate files of tracks and groups in one new folder.
+    {"export.tracks", "audio.export", "baseRevision \"folder name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] before|after|both [trackOrGroupId,...] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [wav|flac|ogg] [quality]"},
     {"files.status", "authorized", "requestId"},
     {"files.cancel", "authorized", "requestId"},
     {"presets.save", "presets.manage", "baseRevision channelId slotId \"name\""},
@@ -398,10 +398,14 @@ inline juce::Array<var> method_fields(Method method) {
         name.getDynamicObject()->setProperty("maxUtf8Bytes", int(max_output_name_bytes));
         if (method == project_save_as) return {base, name};
         auto samples = choices("sampleFormat", {"pcm16", "pcm24", "float32"}), tail = choices("tail", {"auto", "full", "trim", "cut"});
+        auto file_format = choices("fileFormat", {"wav", "flac", "ogg"});
         auto silence = field("silenceDb", "integer", true);
-        for (auto* option : {&samples, &tail}) option->getDynamicObject()->setProperty("optional", true);
+        auto quality = field("quality", "integer", true);
+        for (auto* option : {&samples, &tail, &file_format}) option->getDynamicObject()->setProperty("optional", true);
         silence.getDynamicObject()->setProperty("minimum", wave_silence_min_db);
         silence.getDynamicObject()->setProperty("maximum", wave_silence_max_db);
+        quality.getDynamicObject()->setProperty("minimum", vorbis_quality_min);
+        quality.getDynamicObject()->setProperty("maximum", vorbis_quality_max);
         juce::Array<var> fields{base, name, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
             field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true)};
         if (method == export_tracks) {
@@ -413,6 +417,7 @@ inline juce::Array<var> method_fields(Method method) {
         }
         fields.addArray({samples, field("dither", "flag", true), tail, silence});
         if (method == export_wav) fields.add(field("solo", "flag", true));
+        fields.addArray({file_format, quality});
         return fields;
     }
     case script_run: {

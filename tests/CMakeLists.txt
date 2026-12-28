@@ -18,6 +18,7 @@ target_sources(kj-tests PRIVATE unit/dynamics_effects.cpp)
 target_sources(kj-tests PRIVATE unit/midi_file.cpp unit/live_midi.cpp unit/request_notifications.cpp)
 target_sources(kj-tests PRIVATE unit/effect_units.cpp unit/rhythm_effects.cpp unit/sidechain.cpp unit/sends.cpp unit/parent_tracks.cpp unit/polarity.cpp unit/effects_bypass.cpp unit/relations.cpp unit/stretch.cpp unit/expression.cpp)
 target_sources(kj-tests PRIVATE unit/markers.cpp unit/output_name.cpp unit/solo_listening.cpp unit/wave_export.cpp unit/track_export.cpp unit/channel_render.cpp)
+target_sources(kj-tests PRIVATE unit/audio_export_formats.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_params.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_tables.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_control.cpp)
@@ -56,7 +57,7 @@ target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SO
     KJ_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_include_directories(kj-tests PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui" "${PROJECT_SOURCE_DIR}/providers/native")
 target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence kj_media kj_platform kj_media_services
-    kj_application_devices kj_sampler kj_wave_synth kj_drum Threads::Threads)
+    kj_application_devices kj_sampler kj_wave_synth kj_drum FLAC::FLAC kj_vorbis Ogg::ogg Threads::Threads)
 # The two long tiers are split so that `ctest --parallel` can spread them over the cores. COST starts them first.
 foreach(tier contract persistence)
     add_test(NAME ${tier} COMMAND kj-tests "[${tier}]")

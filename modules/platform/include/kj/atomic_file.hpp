@@ -29,10 +29,14 @@ public:
     StagedFile(std::filesystem::path payload, std::uint64_t expected_bytes);
 
     std::ostream& stream() noexcept { return stream_; }
+    const std::filesystem::path& payload_path() const noexcept { return payload_; }
+    std::filesystem::path staging_directory() const { return payload_.parent_path(); }
     // Ends the payload after this many bytes, at most the expected size, when it is sealed.
     void shorten(std::uint64_t bytes);
-    // Closes the stream, checks the length and flushes the payload.
+    // Closes the stream, checks the exact expected length and flushes the payload.
     const std::filesystem::path& seal();
+    // Closes the stream, verifies a non-empty write and flushes the payload for variable-length formats.
+    const std::filesystem::path& seal_variable();
     bool sealed() const noexcept { return sealed_; }
 
 private:

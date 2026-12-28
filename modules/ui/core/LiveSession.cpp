@@ -566,13 +566,15 @@ struct LiveSession::Request {
         return next_word(record);
     }
 
-    // Optional words in a fixed order: sample format, dither, tail, its threshold after trim, and solo.
+    // Optional words in a fixed order: sample format, dither, tail, its threshold after trim, solo, file format and quality.
     void read_wave_options(Record& record, std::string word) {
         auto& wave_options = track_options.wave;
         wave_options.measure = true;
+        bool set_samples{};
         const auto next = [&] { word = next_word(record); };
         if (word.starts_with("pcm") || word.starts_with("float")) {
             wave_options.samples = parse_wave_samples(word);
+            set_samples = true;
             next();
         }
         if (word == "dither") {
@@ -585,11 +587,16 @@ struct LiveSession::Request {
             next();
             return true;
         };
-        const auto threshold = [&word] { return word.starts_with('-') || (!word.empty() && word.front() >= '0' && word.front() <= '9'); };
-        if (!take_solo() && !word.empty() && !threshold()) {
+        const auto is_file_format = [](std::string_view token) {
+            return token == "wav" || token == "flac" || token == "ogg";
+        };
+        const auto number_token = [](std::string_view token) {
+            return token.starts_with('-') || (!token.empty() && token.front() >= '0' && token.front() <= '9');
+        };
+        if (!take_solo() && !word.empty() && !number_token(word) && !is_file_format(word)) {
             wave_options.tail = parse_wave_tail(word);
             next();
-            if (wave_options.tail == WaveTail::trim && threshold()) {
+            if (wave_options.tail == WaveTail::trim && number_token(word)) {
                 Record value(word);
                 wave_options.silence_db = value.integer<int>();
                 value.end();
@@ -597,8 +604,20 @@ struct LiveSession::Request {
             }
             take_solo();
         }
-        if (threshold()) throw Error(ErrorCode::invalid, "silenceDb requires tail trim");
+        if (is_file_format(word)) {
+            wave_options.format = parse_audio_file_format(word);
+            next();
+            if (number_token(word)) {
+                Record value(word);
+                wave_options.quality = value.integer<int>();
+                value.end();
+                next();
+            }
+        }
+        if (number_token(word)) throw Error(ErrorCode::invalid, "silenceDb requires tail trim and quality requires fileFormat ogg");
         if (!word.empty()) throw Error(ErrorCode::format, "Unexpected export option");
+        if (set_samples && wave_options.format == AudioFileFormat::ogg)
+            throw Error(ErrorCode::invalid, "OGG Vorbis ignores sampleFormat; omit it and use quality 0 to 10");
         validate_wave_options(wave_options, true);
     }
 
@@ -1340,12 +1359,17 @@ var peak_decibels(double peak) { return decibels(peak > 0 ? std::optional{20 * s
 // The files of a track export, and what they are to the mix.
 void describe_tracks(juce::DynamicObject& out, const TrackExportResult& result) {
     const auto& wave = result.options.wave;
-    out.setProperty("format", object({{"sampleRateHz", int(result.sample_rate)}, {"channels", 2},
-        {"samples", std::string(wave_samples_name(wave.samples)).c_str()}, {"dither", wave.dither}}));
+    auto fmt = object({{"fileFormat", std::string(audio_file_format_name(wave.format)).c_str()},
+        {"sampleRateHz", int(result.sample_rate)}, {"channels", 2},
+        {"samples", std::string(wave_samples_name(wave.samples)).c_str()}, {"dither", wave.dither}});
+    if (wave.format == AudioFileFormat::ogg)
+        fmt.getDynamicObject()->setProperty("quality", wave.quality.value_or(vorbis_quality_default));
+    out.setProperty("format", fmt);
     out.setProperty("frameCount", number(result.frames));
     out.setProperty("durationSeconds", static_cast<double>(result.frames) / result.sample_rate);
     out.setProperty("trimmedFrames", number(result.trimmed_frames));
     out.setProperty("effectTailTruncated", result.effect_tail_truncated);
+    out.setProperty("measurementsStage", std::string(result.measurements_stage).c_str());
     out.setProperty("clippedSamples", number(result.clipped_samples()));
     out.setProperty("addsUpToMix", result.plan.adds_up_to_mix);
     juce::Array<var> files, skipped;
@@ -1353,7 +1377,7 @@ void describe_tracks(juce::DynamicObject& out, const TrackExportResult& result) 
     for (const auto& file : result.plan.files)
         files.add(object({{"fileName", utf8(file.file_name)}, {"channelId", number(file.channel)}, {"kind", kind(file.group)},
             {"effects", file.before ? "before" : "after"}, {"peakDbfs", peak_decibels(file.peak)},
-            {"clippedSamples", number(wave.samples == WaveSamples::float32 ? 0 : file.over_range)}}));
+            {"clippedSamples", number(wave.format == AudioFileFormat::ogg || wave.samples == WaveSamples::float32 ? 0 : file.over_range)}}));
     for (const auto& skip : result.plan.skipped)
         skipped.add(object({{"channelId", number(skip.channel)}, {"kind", kind(skip.group)}, {"reason", std::string(skip.reason).c_str()}}));
     out.setProperty("files", files);
@@ -1518,13 +1542,19 @@ void LiveSession::advance_export() {
         record_outcome(file_outcomes, {finished.id, finished.owner, "completed", {}, {}, std::move(result)});
         return;
     }
-    out.setProperty("format", object({{"sampleRateHz", int(task.result.sample_rate)}, {"channels", int(task.result.channels)},
-        {"samples", std::string(wave_samples_name(task.result.options.samples)).c_str()}, {"dither", task.result.options.dither}}));
+    const auto& wave = task.result.options;
+    auto fmt = object({{"fileFormat", std::string(audio_file_format_name(wave.format)).c_str()},
+        {"sampleRateHz", int(task.result.sample_rate)}, {"channels", int(task.result.channels)},
+        {"samples", std::string(wave_samples_name(wave.samples)).c_str()}, {"dither", wave.dither}});
+    if (wave.format == AudioFileFormat::ogg)
+        fmt.getDynamicObject()->setProperty("quality", wave.quality.value_or(vorbis_quality_default));
+    out.setProperty("format", fmt);
     out.setProperty("frameCount", number(task.result.frames));
     out.setProperty("durationSeconds", static_cast<double>(task.result.frames) / task.result.sample_rate);
     out.setProperty("wholeRenderPreClampOverRangeSamples", number(task.result.left_over_range + task.result.right_over_range));
     out.setProperty("effectTailFrames", number(task.result.effect_tail_frames));
     out.setProperty("effectTailTruncated", task.result.effect_tail_truncated);
+    out.setProperty("measurementsStage", std::string(task.result.measurements_stage).c_str());
     const auto peak = std::max(task.result.left_peak, task.result.right_peak);
     out.setProperty("trimmedFrames", number(task.result.trimmed_frames));
     out.setProperty("peakDbfs", peak_decibels(peak));
@@ -2619,10 +2649,12 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
             require_render_extent(*range, extent);
         }
         const auto bar_at = [&](Tick tick) { return "bar " + std::to_string(state.meter().position(tick).bar); };
+        const char* file_type_label = request->options.wave.format == AudioFileFormat::flac ? "FLAC" :
+                                      request->options.wave.format == AudioFileFormat::ogg ? "OGG Vorbis" : "WAV";
         request->info.content = (r.section ? "Section \"" + *r.section + "\"" : range ? std::string("Part of the arrangement")
                                                                                      : std::string("Whole arrangement")) +
             (range ? ", from " + bar_at(range->start) + " to " + bar_at({range->end.value - 1}) : "") +
-            ", stereo WAV at " + std::to_string(rate) + " Hz, " + describe_wave_options(request->options.wave);
+            ", stereo " + file_type_label + " at " + std::to_string(rate) + " Hz, " + describe_wave_options(request->options.wave);
         if (r.method == export_tracks) {
             const auto plan = plan_track_export(*request->project, request->options);
             request->info.files = plan.files.size();
@@ -2636,7 +2668,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
         if (!request->info.new_folder) AtomicFolder::target(request->info.path);
     } else {
         const bool saving = r.method == project_save_as;
-        const auto name = output_file_name(r.name_arg, saving ? ".kj" : ".wav");
+        const auto name = output_file_name(r.name_arg, saving ? ".kj" : audio_file_extension(request->options.wave.format));
         propose(*request, saving ? name.substr(0, name.rfind('.')) : state.display_name(),
                 [&](const auto& folder) { return available_output(folder, name); });
     }
