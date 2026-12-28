@@ -272,6 +272,22 @@ std::vector<float> tone(double hz, double seconds = 1) {
 }
 } // namespace
 
+TEST_CASE("Closing the library stops an analysis that is under way", "[unit][persistence]") {
+    const Place place;
+    const auto pad = place.write("Kit/Pad.wav", tone(220, 60));
+    for (int i = 0; i < 5; ++i) {
+        SampleLibrary library(place.own, place.data);
+        if (i == 0) library.add_folder(place.path / "Kit");
+        library.start_scan();
+        for (int wait = 0; wait < 1000 && !library.progress().analyzing; ++wait) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(library.progress().analyzing);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10 * i)); // Reading the file, then listening to it.
+    }
+    SampleLibrary library(place.own, place.data);
+    library.analyze();
+    CHECK(library.find(pad).analysis.state == SoundAnalysis::State::done);
+}
+
 TEST_CASE("Tags are detected once, and corrections outlive analyses, names and folders", "[unit][persistence]") {
     const Place place;
     const auto bass = place.write("Kit/Bass.wav", tone(110));

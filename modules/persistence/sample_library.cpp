@@ -417,6 +417,8 @@ std::optional<SampleLibrary::Analyzed> SampleLibrary::analyze_sound(const std::s
     } catch (const Error& error) {
         if (token.stop_requested() || error.code == ErrorCode::missing || error.code == ErrorCode::io) return std::nullopt;
         result = {error.what()};
+    } catch (const AudioCancelled&) { // KJ is closing, or a command was stopped. The sound waits for the next analysis.
+        return std::nullopt;
     }
     return result;
 }
