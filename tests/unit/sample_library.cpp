@@ -254,6 +254,28 @@ std::vector<float> tone(double hz, double seconds = 1) {
 }
 } // namespace
 
+TEST_CASE("Closing KJ ends an analysis that runs", "[unit][persistence]") {
+    const Place place;
+    const auto id = place.write("Kit/Long.wav", tone(220, 120));
+    {
+        SampleLibrary library(place.own, place.data);
+        library.add_folder(place.path / "Kit");
+        library.start_scan();
+        // The last sound left the queue, so its analysis has begun.
+        const auto begun = [&] { const auto now = library.progress(); return now.analyzing && !now.waiting; };
+        for (int i = 0; i < 2000 && !begun(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        REQUIRE(begun());
+        library.stop();
+        CHECK_FALSE(library.progress().running);
+        CHECK_FALSE(library.progress().analyzing);
+    }
+    // It starts again the next time.
+    SampleLibrary library(place.own, place.data);
+    library.start_scan();
+    library.stop();
+    CHECK(library.find(id).name == "Long");
+}
+
 TEST_CASE("Tags are detected once, and corrections outlive analyses, names and folders", "[unit][persistence]") {
     const Place place;
     const auto bass = place.write("Kit/Bass.wav", tone(110));
