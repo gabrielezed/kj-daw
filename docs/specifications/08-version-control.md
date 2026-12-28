@@ -1,5 +1,7 @@
 # Musical version history
 
+The approved direction for variants of parts, the switch in the workspace and a compact store is the [variants specification](19-variants-and-history.md) (proposed, no code).
+
 **Baseline contract for REQ-05.** Undo/redo is linear, in-memory and scoped to a session. Project files retain the allocator and working state. Reopening can restore the newest 32 entries in each direction when the saved document matches the undo index. `Revision` is an optimistic-concurrency generation in the process.
 
 **Phase 1 (implemented).** [ADR-032](../decisions/0032-checkpoints-and-variants.md) stores whole-project checkpoints with SHA-256 identities, parents and provenance, and named variants with movable heads, in `PROJECT.kj.kj-history`. The desktop preserves the working state before leaving it. A new variant branches from the open checkpoint or current head and records the working state.
