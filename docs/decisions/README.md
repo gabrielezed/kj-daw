@@ -100,7 +100,10 @@
 | [ADR-098](0098-instruments-from-audio-items.md) | An instrument from an audio item, described by its provider | Proposed, implemented, #223 |
 | [ADR-099](0099-short-replies.md) | Compact reads and short receipts on request | Proposed, implemented, #228 |
 | [ADR-100](0100-open-plug-in-windows-and-agents.md) | Open plug-in windows do not stop an agent's renders, and refusals name them | Proposed, implemented, #245 |
+| [ADR-101](0101-recording-with-low-latency.md) | Recording, monitoring with a delay budget, measured round trip, format 31 | Proposed, implemented, AUDIO-005 |
+| [ADR-103](0103-cpu-load-of-devices.md) | CPU load of each device in live playback, renders refused before a plug-in starts | Proposed, implemented, #156 |
 | [ADR-110](0110-fit-rhythm-and-candidates.md) | Rhythm fit for unpitched material, Wave Synth written notes and multi-candidate comparison | Proposed, implemented, #225 |
+| [ADR-115](0115-sample-library.md) | A library of the user's sounds, in their own folders, with one permission for agents | Proposed, first part implemented, #249 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

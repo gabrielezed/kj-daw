@@ -69,5 +69,6 @@ void prune_autosaves(const std::filesystem::path& root);
 void copy_autosave(const std::filesystem::path& root, const std::string& id, const std::filesystem::path& destination);
 
 std::filesystem::path default_autosave_folder(); // Empty when the environment names no user folder.
+std::filesystem::path default_recordings_folder(); // Takes that no saved project holds yet (AUDIO-005). The same.
 
 } // namespace kj

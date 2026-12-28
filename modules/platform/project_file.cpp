@@ -228,6 +228,27 @@ std::uint64_t LocalMediaFile::size() const {
 
 void LocalMediaFile::close() noexcept { impl_.reset(); }
 
+bool on_local_drive([[maybe_unused]] const fs::path& folder) {
+#ifdef _WIN32
+    const auto full = fs::absolute(folder);
+    if (full.root_name().native().size() != 2 || full.root_name().native()[1] != L':') return false;
+    const auto drive = GetDriveTypeW(full.root_path().c_str());
+    return drive != DRIVE_REMOTE && drive != DRIVE_UNKNOWN && drive != DRIVE_NO_ROOT_DIR;
+#else
+    return true;
+#endif
+}
+
+bool stored_locally([[maybe_unused]] const fs::path& file) {
+#ifdef _WIN32
+    const auto attributes = GetFileAttributesW(file.c_str());
+    return attributes == INVALID_FILE_ATTRIBUTES ||
+           !(attributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS));
+#else
+    return true;
+#endif
+}
+
 LocalMediaFile LocalMediaFile::open(const fs::path& path, std::size_t limit, bool require_absolute) {
     if (require_absolute) validate_remote_media_path(path);
     // Validate before absolute() so platform path normalization cannot hide a redirect component.
@@ -244,10 +265,7 @@ LocalMediaFile LocalMediaFile::open(const fs::path& path, std::size_t limit, boo
     auto impl = std::make_unique<Impl>();
     impl->full = full;
 #ifdef _WIN32
-    if (full.root_name().native().size() != 2 || full.root_name().native()[1] != L':')
-        throw Error(ErrorCode::io, "Media must be on a local drive");
-    const auto drive = GetDriveTypeW(full.root_path().c_str());
-    if (drive == DRIVE_REMOTE || drive == DRIVE_UNKNOWN || drive == DRIVE_NO_ROOT_DIR)
+    if (!on_local_drive(full))
         throw Error(ErrorCode::io, "Media must be on a local drive");
     // Keep parent directories open without delete sharing while opening the file.
     std::vector<std::unique_ptr<NativeFile>> parents;

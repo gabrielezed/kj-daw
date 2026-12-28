@@ -195,6 +195,10 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "pan", number(track.mix.pan));
         Builder::set(e, "mute", boolean(track.mix.mute));
         Builder::set(e, "inverted", boolean(track.mix.inverted));
+        Builder::set(e, "input", number(track.input.first));
+        Builder::set(e, "inputChannels", number(track.input.channels));
+        Builder::set(e, "armed", boolean(track.input.armed));
+        Builder::set(e, "monitor", boolean(track.input.monitor));
         Builder::device(e, "instrument.", track.instrument);
         for (const auto& clip : track.clips) {
             auto& c = b.add("clip", "clip:" + number(clip.id.value));

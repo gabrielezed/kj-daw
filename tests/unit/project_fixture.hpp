@@ -72,10 +72,20 @@ inline DeviceCatalog catalog_with_operation() {
     return catalog;
 }
 
+// The application's services with a library where every sound is the same recording.
+inline const MediaServices& services_with_library() {
+    static const MediaServices services = [] {
+        auto result = application_media_services();
+        result.library = [content = silence(4000)](std::string_view) { return LibraryAudio{"Library sound", content}; };
+        return result;
+    }();
+    return services;
+}
+
 // One project where the sample of every operation is valid.
 struct Fixture {
     DeviceCatalog devices = catalog_with_operation();
-    Session session{Project{"Ranges", 120'000, 1, {}}, devices, application_media_services()};
+    Session session{Project{"Ranges", 120'000, 1, {}}, devices, services_with_library()};
     std::map<std::string, std::string> ids;
 
     std::vector<Command> read(std::string line) const {
@@ -157,6 +167,7 @@ inline const std::map<std::string, std::string> samples{
     {"tracks.set-pan", "{track} 100"},
     {"tracks.set-mute", "{track} 1"},
     {"tracks.set-polarity", "{track} 1"},
+    {"tracks.set-input", "{track} 1 1 0 0"},
     {"tracks.set-solo", "{track} 1"},
     {"master.set-gain", "-600"},
     {"clips.add", "{track} \"New\" 0 960"},
@@ -200,6 +211,7 @@ inline const std::map<std::string, std::string> samples{
     {"devices.apply-preset", "{track} " + std::string(64, 'a')},
     {"inserts.apply-preset", "{track} {compressor} " + std::string(64, 'b')},
     {"devices.bind-audio", "{track} \"sample\" {asset}"},
+    {"assets.add-from-library", std::string(64, 'c') + " \"New\""},
     {"assets.rename", "{asset} \"New\""},
     {"assets.set-tempo", "{asset} 100000 0 4"},
     {"assets.clear-tempo", "{asset}"},

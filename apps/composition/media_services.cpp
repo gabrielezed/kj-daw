@@ -11,7 +11,16 @@ const MediaServices& application_media_services() {
             return DerivedAudio{glued.start, AssetMedia::create(glued.rate, glued.channels, glued.samples)};
         },
         [](const Project& project, const PlacedPair& pair) { return measure_pair(project, pair); },
+        [](std::string_view sound) {
+            auto loaded = application_sample_library().load(sound);
+            return LibraryAudio{std::move(loaded.name), std::move(loaded.content)};
+        },
     };
     return services;
+}
+
+SampleLibrary& application_sample_library() {
+    static SampleLibrary library(default_sample_folder(), default_library_data_folder());
+    return library;
 }
 }

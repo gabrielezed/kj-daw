@@ -22,6 +22,7 @@
 #include <cctype>
 #include <cmath>
 #include <future>
+#include <set>
 #include <string>
 
 namespace kj::ui {
@@ -165,6 +166,8 @@ unsigned parse_scopes(std::string_view fields) {
         throw Error(ErrorCode::invalid, "Save and audio export require project.read");
     if ((scopes & scope_for("presets.manage")) && !(scopes & project_read))
         throw Error(ErrorCode::invalid, "Presets require project.read");
+    if ((scopes & (scope_for("library.read") | scope_for("library.add"))) && !(scopes & project_read))
+        throw Error(ErrorCode::invalid, "The sample library requires project.read");
     return scopes;
 }
 
@@ -175,12 +178,22 @@ LiveError missing_scope(const char* scope, unsigned granted, std::string message
     return {"permission", std::move(message), nullptr, object({{"required", scope}, {"granted", scope_list(granted)}})};
 }
 
+// ADR-115: a project that takes a sound of the library shows which sounds the musician keeps, so that needs its permission.
+void require_library(std::span<const Command> commands, unsigned granted) {
+    if (!(granted & scope_for("library.read")) &&
+        std::ranges::any_of(commands, [](const Command& command) { return std::holds_alternative<AddLibrarySound>(command); }))
+        throw missing_scope("library.read", granted, "Using a sound of the library requires library.read");
+}
+
 // The KJ that answers, for a message about two builds that do not fit.
 juce::String product_build() {
     auto* app = juce::JUCEApplicationBase::getInstance();
     const auto commit = juce::String(KJ_BUILD_COMMIT).substring(0, 7);
     return (app ? app->getApplicationVersion() : juce::String("unknown")) + " (" + commit + ")";
 }
+
+// Of the time that the audio callback has, with one decimal.
+double load_percent(float share) { return std::round(1000.0 * share) / 10.0; }
 
 // Make extension compatibility decidable before a request for musician consent.
 var with_versions(var data) {
@@ -393,6 +406,7 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
     constexpr std::array loop_sources{"playhead", "placement", "initial", "chosen"};
     const auto& loop = transport.loop_tempo();
     constexpr std::array modes{"stopped", "playing", "paused", "ended"};
+    constexpr std::array recording_states{"idle", "preparing", "recording", "finishing"};
     return object({{"session", juce::String(session)}, {"revision", number(snapshot.revision)},
         {"state", modes[static_cast<std::size_t>(position.mode)]}, {"generation", number(position.generation)},
         {"patternId", number(transport.pattern_context().value)}, {"looping", transport.pattern_context().value != 0},
@@ -412,6 +426,9 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
         {"latencyFrames", number(transport.latency_status().latency)},
         {"compensation", transport.latency_status().state},
         {"elapsedMillis", static_cast<juce::int64>(clock.milliseconds)},
+        {"recording", object({{"state", recording_states[static_cast<std::size_t>(transport.recording_state())]},
+            {"originTicks", tick_value(transport.recording_origin())}, {"frames", number(transport.recorded_frames())},
+            {"metronome", transport.metronome.load()}})},
         {"error", transport.playback_failed() ? var("plan") : transport.device_status().failed ? var("device") : var{}}});
 }
 } // namespace
@@ -467,6 +484,8 @@ struct LiveSession::Request {
     bool publish{}; // The script commits its own result.
     bool brief{};   // A short receipt.
     ItemInstrumentRequest item;
+    LibraryFilter library;
+    unsigned granted{}; // The scopes of the client, once it is known.
 
     bool writing() const { return method >= plan_document && method <= redo; }
     bool describes() const { return method == plan_document || method == apply_document; }
@@ -515,7 +534,11 @@ struct LiveSession::Request {
     // Turns names into the IDs that the commands before them will create.
     void resolve_names(const PreviewBatch& preview_batch) {
         if (named_batch.empty()) return;
-        auto resolved = read_named_batch(named_batch, preview_batch);
+        auto resolved = read_named_batch(named_batch, [&](std::span<const Command> before) {
+            require_library(before, granted);
+            return preview_batch(before);
+        });
+        require_library(resolved.commands, granted);
         if (resolved.commands.size() > batch_limit) refuse_batch_size();
         commands = std::move(resolved.commands);
         names = std::move(resolved.names);
@@ -739,6 +762,17 @@ struct LiveSession::Request {
         if (method == preset_import) {
             device_filter = header.name();
             import_files.push_back(read_import_file(header));
+        }
+        if (method == library_list) {
+            offset = header.integer<std::size_t>();
+            count = header.integer<std::size_t>();
+            library.text = header.name();
+            if (header.more()) library.source = header.name();
+        }
+        if (method == library_add) {
+            base = header.integer<Revision>();
+            asset = {header.integer<std::uint64_t>()};
+            if (header.more()) name_arg = header.name();
         }
         if (method == changes) {
             base = header.integer<Revision>();
@@ -994,7 +1028,9 @@ juce::String LiveSession::Pairing::scope_description() const {
         "Read historical music and variants", "Save durable checkpoints", "Create, rename and remove variant references",
         "Replace working music and reset undo, transport and connections",
         "Import local audio files", "Save the project to its own file or to a new one", "Export WAV files",
-        "Save, rename and remove presets of your library, and import or export preset files"};
+        "Save, rename and remove presets of your library, and import or export preset files",
+        "See and use the sounds of every folder of your sample library, also folders you add later",
+        "Add sounds to KJ's own sample folder. It can never remove or replace one"};
     static_assert(labels.size() == scope_names.size());
     juce::StringArray requested_labels;
     for (std::size_t i = 0; i < labels.size(); ++i)
@@ -1875,6 +1911,8 @@ juce::var LiveSession::dispatch(Request& r) {
     auto& grant = *found;
     const auto required = scope_for(methods[r.method].permission);
     if (required && !(grant.scopes & required)) throw missing_scope(methods[r.method].permission, grant.scopes);
+    r.granted = grant.scopes;
+    require_library(r.commands, r.granted);
     if (r.method == disconnect) {
         transport.revoke_intent(grant.client.ticket);
         audio.discard(grant.client.ticket);
@@ -1977,7 +2015,9 @@ juce::var LiveSession::dispatch(Request& r) {
             records.add(object({{"channelId", number(h.channel)}, {"slotId", number(h.slot.value)},
                 {"type", juce::String(h.type)}, {"generation", number(h.generation)},
                 {"mode", h.mode}, {"state", h.state}, {"reason", h.reason},
-                {"faults", number(h.faults)}, {"underruns", number(h.underruns)}, {"restartable", h.restartable}}));
+                {"faults", number(h.faults)}, {"underruns", number(h.underruns)}, {"restartable", h.restartable},
+                {"loadPercent", h.load ? var(load_percent(h.load->average)) : var{}},
+                {"worstLoadPercent", h.load ? var(load_percent(h.load->worst)) : var{}}}));
         result.getDynamicObject()->setProperty("hostingVersion", 1);
         result.getDynamicObject()->setProperty("hosting", records);
         juce::Array<var> editors;
@@ -2000,7 +2040,11 @@ juce::var LiveSession::dispatch(Request& r) {
         return reply(object({{"session", juce::String(session_id)},
             {"state", device.rate ? "active" : device.failed ? "failed" : device.attempted ? "inactive" : "uninitialized"},
             {"available", device.outputs != 0}, {"sampleRateHz", int(device.rate)}, {"blockFrames", int(device.block)},
-            {"outputChannels", int(device.outputs)}, {"playbackReady", device.ready},
+            {"outputChannels", int(device.outputs)}, {"inputChannels", int(transport.input_count())}, {"playbackReady", device.ready},
+            {"roundTrip", object({{"frames", static_cast<juce::int64>(transport.round_trip())},
+                {"source", transport.measured_round_trip ? "measured" : "reported"},
+                {"offsetFrames", static_cast<juce::int64>(transport.recording_offset)}})},
+            {"monitoring", transport.monitoring()},
             {"error", device.failed ? var("device") : var{}}}));
     }
     if (r.method >= transport_play && r.method <= transport_restart_instrument) {
@@ -2039,6 +2083,8 @@ juce::var LiveSession::dispatch(Request& r) {
             grant.runtime_response = failure(r.id, "device", "No usable audio output"); break;
         case TransportError::plan:
             grant.runtime_response = failure(r.id, "plan", "No usable playback plan"); break;
+        case TransportError::recording:
+            grant.runtime_response = failure(r.id, "recording", "A recording is running. Stop it first"); break;
         case TransportError::none:
             grant.runtime_response = reply(object({{"accepted", true},
                 {"changed", before != transport.observation().generation || was_pending != transport.pending_play() ||
@@ -2166,6 +2212,21 @@ juce::var LiveSession::dispatch(Request& r) {
             measured.add(entry);
         }
         if (!r.offset) result.getDynamicObject()->setProperty("effects", measured);
+        // ADR-103: the devices of the tracks on this page. The first page also has those of the groups and the master.
+        std::set<std::uint64_t> channels;
+        for (std::size_t i = r.offset; i < std::min<std::size_t>(project.tracks.size(), std::size_t{r.offset} + r.count); ++i)
+            channels.insert(project.tracks[i].id.value);
+        if (!r.offset) {
+            channels.insert(0);
+            for (const auto& group : project.groups) channels.insert(group.id.value);
+        }
+        juce::Array<var> loads;
+        for (const auto& device : transport.loads(project))
+            if (channels.contains(device.channel))
+                loads.add(object({{"channelId", number(device.channel)}, {"slotId", number(device.slot.value)},
+                    {"type", juce::String(device.type)}, {"loadPercent", load_percent(device.load.average)},
+                    {"worstLoadPercent", load_percent(device.load.worst)}}));
+        result.getDynamicObject()->setProperty("loads", loads);
         result.getDynamicObject()->setProperty("generation", number(transport.observation().generation));
         return reply(result);
     }
@@ -2214,6 +2275,27 @@ juce::var LiveSession::dispatch(Request& r) {
             const auto removed = state.presets.info(r.preset);
             state.presets.remove(r.preset);
             write_preset(data, removed, state.devices);
+        }
+        auto result = juce::JSON::parse(juce::String::fromUTF8(data.str().c_str()));
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
+    }
+    if (r.method >= library_list && r.method <= library_add) {
+        auto& library = application_sample_library();
+        std::ostringstream data;
+        if (r.method == library_add) {
+            if (r.base != snapshot.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+            const auto* asset = find_asset(project, r.asset);
+            if (!asset || !asset->content) throw Error(ErrorCode::missing, "Audio asset not found, or its audio is unavailable");
+            const auto kept = library.add(*asset->content, r.name_arg.empty() ? asset->name : r.name_arg);
+            data << "{\"added\":" << (kept.added ? "true" : "false") << ",\"sound\":";
+            write_library_sound(data, kept.sound);
+            data << '}';
+        } else {
+            if (r.method == library_rescan) library.start_scan();
+            else if (r.count == 0 || r.count > page_limit) throw Error(ErrorCode::limit, "Library pages hold between 1 and 128 sounds");
+            // A rescan answers at once with the state and no sounds.
+            write_library_page(data, library, r.library, r.offset, r.method == library_rescan ? 0 : r.count);
         }
         auto result = juce::JSON::parse(juce::String::fromUTF8(data.str().c_str()));
         result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
@@ -2318,6 +2400,8 @@ juce::var LiveSession::dispatch(Request& r) {
                 {"soloChanged", edited.solo_changed}}));
             if (r.method == apply_document)
                 grant.last_response["result"].getDynamicObject()->setProperty("operationCount", int(r.commands.size()));
+        } catch (const LiveError& error) {
+            grant.last_response = failure(r.id, error.code, error.message.c_str(), error.reason, error.details);
         } catch (const Error& error) {
             grant.last_response = refusal(r, error);
         }
@@ -2364,7 +2448,9 @@ juce::var LiveSession::dispatch_script(const Request& r, Grant& grant) {
         request.base = state.view;
         request.request = r.script;
         request.publish = r.publish;
-        request.needs_preparation = [&devices = state.devices](const Command& command) {
+        request.needs_preparation = [&devices = state.devices, scopes = grant.scopes](const Command& command) {
+            if (std::holds_alternative<AddLibrarySound>(command) && !(scopes & scope_for("library.read")))
+                throw Error(ErrorCode::invalid, "Using a sound of the library requires library.read");
             const auto* type = named_device(command);
             return type && !DeviceOffers::loaded(devices, *type);
         };
@@ -2395,6 +2481,18 @@ juce::var LiveSession::dispatch_script(const Request& r, Grant& grant) {
             write_preset_page(data, state.presets.list(), state.devices, filter ? *filter : std::string{}, 0, std::numeric_limits<std::size_t>::max());
             return *find_value(std::get<ValueMap>(read_json(data.str()).data), "items");
         };
+        if (grant.scopes & scope_for("library.read"))
+            request.queries["library"] = [](const ValueMap& fields) {
+                LibraryFilter filter;
+                for (const auto& [name, value] : fields) {
+                    const auto* chosen = std::get_if<std::string>(&value.data);
+                    if (!chosen || (name != "text" && name != "folder")) throw Error(ErrorCode::format, "Expected only text and folder, both text");
+                    (name == "text" ? filter.text : filter.source) = *chosen;
+                }
+                std::ostringstream data;
+                write_library_page(data, application_sample_library(), filter, 0, max_library_files);
+                return *find_value(std::get<ValueMap>(read_json(data.str()).data), "items");
+            };
         const auto id = request.id;
         scripts.start(std::move(request));
         grant.last_response = describe(scripts.find(id, owner));
@@ -2696,7 +2794,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                     require_media(project);
                     source.checkpoint = r.checkpoint;
                     if (r.candidate) {
-                        Session isolated(std::move(project), state.devices);
+                        Session isolated(std::move(project), state.devices, application_media_services());
                         r.resolve_names([&](std::span<const Command> commands) { return isolated.preview(0, commands, creation_limit); });
                         source.project = isolated.preview(0, r.commands, creation_limit).state.project;
                         source.candidate = platform::LocalPipe::random_id();
@@ -2773,6 +2871,8 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
             auto accepted = describe_job(admitted);
             if (!pending.empty()) accepted.getDynamicObject()->setProperty("pendingEditors", describe_editors(pending));
             grant.audio_response = reply(accepted);
+        } catch (const LiveError& error) {
+            grant.audio_response = failure(r.id, error.code, error.message.c_str(), error.reason, error.details);
         } catch (const RenderLimitError& error) {
             grant.audio_response = failure(r.id, code_name(error.code), error.what(), nullptr,
                 limit_details(error.limit, error.actual, error.maximum, error.fits));
