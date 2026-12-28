@@ -1,5 +1,6 @@
 #pragma once
 
+#include <kj/device_load.hpp>
 #include <kj/frame_range.hpp>
 #include <kj/project.hpp>
 #include <kj/processor_domain.hpp>
@@ -239,6 +240,8 @@ struct EffectStage {
     std::uint64_t upstream{};
     std::size_t key{~std::size_t{}}; // Index in MixPlan::keys, or none.
     std::size_t notes{~std::size_t{}}; // Index in PlaybackPlan::note_feeds, or none.
+    SlotId slot{};
+    LoadMeter* load{}; // One of MixPlan::loads, or none.
 };
 
 struct StereoLevel { float left{}, right{}; };
@@ -350,6 +353,7 @@ struct ChannelRoute {
     bool inverted{}; // The polarity of its own material and its children, before the effects.
     bool passes{}; // Open for a soloed child, without the channel's own material.
     bool tapped{}; // Feeds a key, so it is processed even when it is silent.
+    LoadMeter* load{}; // Of the instrument. One of MixPlan::loads, or none.
     bool delayed() const noexcept {
         return output_delay || std::ranges::any_of(sends, [](const SendRoute& send) { return send.delay != 0; });
     }
@@ -398,6 +402,7 @@ struct MixPlan {
     // Channels and then groups, numbered as in KeyFeed::source, each after the ones it hears.
     // Empty without keys and folders: channels then run in order, followed by the groups.
     std::vector<std::size_t> order{};
+    std::vector<std::shared_ptr<LoadMeter>> loads{}; // ADR-103: only of a live mix.
 };
 
 // True when both mixes delay the same edges by the same amounts, so delay state can carry over.
@@ -405,6 +410,8 @@ bool same_compensation(const MixPlan&, const MixPlan&) noexcept;
 
 struct MixScratch {
     std::chrono::steady_clock::time_point deadline{};
+    // ADR-103: a number for the running callback and the time that its audio lasts. Devices are measured while this is set.
+    std::uint64_t callback{}, available_nanos{};
     // Every overlapping occurrence occupies at least one frame in this block.
     static constexpr auto block_occurrences = playback_max_simultaneous * playback_block;
     std::array<std::uint16_t, playback_max_tracks> first, active;

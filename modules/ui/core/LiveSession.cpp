@@ -22,6 +22,7 @@
 #include <cctype>
 #include <cmath>
 #include <future>
+#include <set>
 #include <string>
 
 namespace kj::ui {
@@ -190,6 +191,9 @@ juce::String product_build() {
     const auto commit = juce::String(KJ_BUILD_COMMIT).substring(0, 7);
     return (app ? app->getApplicationVersion() : juce::String("unknown")) + " (" + commit + ")";
 }
+
+// Of the time that the audio callback has, with one decimal.
+double load_percent(float share) { return std::round(1000.0 * share) / 10.0; }
 
 // Make extension compatibility decidable before a request for musician consent.
 var with_versions(var data) {
@@ -1988,7 +1992,9 @@ juce::var LiveSession::dispatch(Request& r) {
             records.add(object({{"channelId", number(h.channel)}, {"slotId", number(h.slot.value)},
                 {"type", juce::String(h.type)}, {"generation", number(h.generation)},
                 {"mode", h.mode}, {"state", h.state}, {"reason", h.reason},
-                {"faults", number(h.faults)}, {"underruns", number(h.underruns)}, {"restartable", h.restartable}}));
+                {"faults", number(h.faults)}, {"underruns", number(h.underruns)}, {"restartable", h.restartable},
+                {"loadPercent", h.load ? var(load_percent(h.load->average)) : var{}},
+                {"worstLoadPercent", h.load ? var(load_percent(h.load->worst)) : var{}}}));
         result.getDynamicObject()->setProperty("hostingVersion", 1);
         result.getDynamicObject()->setProperty("hosting", records);
         juce::Array<var> editors;
@@ -2183,6 +2189,21 @@ juce::var LiveSession::dispatch(Request& r) {
             measured.add(entry);
         }
         if (!r.offset) result.getDynamicObject()->setProperty("effects", measured);
+        // ADR-103: the devices of the tracks on this page. The first page also has those of the groups and the master.
+        std::set<std::uint64_t> channels;
+        for (std::size_t i = r.offset; i < std::min<std::size_t>(project.tracks.size(), std::size_t{r.offset} + r.count); ++i)
+            channels.insert(project.tracks[i].id.value);
+        if (!r.offset) {
+            channels.insert(0);
+            for (const auto& group : project.groups) channels.insert(group.id.value);
+        }
+        juce::Array<var> loads;
+        for (const auto& device : transport.loads(project))
+            if (channels.contains(device.channel))
+                loads.add(object({{"channelId", number(device.channel)}, {"slotId", number(device.slot.value)},
+                    {"type", juce::String(device.type)}, {"loadPercent", load_percent(device.load.average)},
+                    {"worstLoadPercent", load_percent(device.load.worst)}}));
+        result.getDynamicObject()->setProperty("loads", loads);
         result.getDynamicObject()->setProperty("generation", number(transport.observation().generation));
         return reply(result);
     }

@@ -4453,7 +4453,8 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
         const Event synth_crash{CreateEventW(nullptr, FALSE, FALSE, (prefix + "SynthCrash").toWideCharPointer())};
         const Event synth_hang{CreateEventW(nullptr, FALSE, FALSE, (prefix + "SynthHang").toWideCharPointer())};
         require(crash.value && hang.value && synth_crash.value && synth_hang.value &&
-                SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()),
+                SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()) &&
+                SetEnvironmentVariableW(L"KJ_TEST_FX_BUSY_US", L"500"),
                 "Could not arm effect verification");
         setSize(1280, 800);
         const auto track = TrackId{state.commit({AddTrack{"Recovery"}}).front()};
@@ -4639,6 +4640,8 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
             return 0;
         }
         step("editor-hang", [&] {
+            // The loads are measured by now. The render that follows has a time limit and starts its own, quick effect.
+            SetEnvironmentVariableW(L"KJ_TEST_FX_BUSY_US", nullptr);
             SetEnvironmentVariableW(L"KJ_TEST_EDITOR_PHASE", L"Hidle");
             show_fx_editor(track.value, slot);
             wait([&] { return fx_session.phase && fx_session.phase() == EditorPhase::open; });

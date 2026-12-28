@@ -76,6 +76,18 @@ async def recovery(args):
             await tool("transport_control", **address(current), error="conflict")
             await tool("transport_control", action="play")
             await audible()
+            # ADR-103: the effect is made slow on purpose, 0.5 ms in each block of 5.3 ms. The instrument is not.
+            with anyio.fail_after(20):
+                while True:
+                    loads = {row["slotId"]: row for row in (await tool("query", kind="meters_live", base=base))["loads"]}
+                    if len(loads) == 2 and loads[current["slotId"]]["loadPercent"] > loads["0"]["loadPercent"]:
+                        break
+                    await anyio.sleep(0.1)
+            assert loads[current["slotId"]]["loadPercent"] >= 9, loads
+            assert all(row["worstLoadPercent"] >= row["loadPercent"] for row in loads.values()), loads
+            measured = await record("running")
+            assert measured["loadPercent"] > 0 and measured["worstLoadPercent"] >= measured["loadPercent"], measured
+            print("Device loads", loads, flush=True)
             await desktop_step(directory, "editor-hang", app)
             stuck = (await invoke(reader, "session_status"))["editors"][0]
             assert stuck["state"] == "not responding" and stuck["pending"]

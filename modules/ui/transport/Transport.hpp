@@ -488,6 +488,10 @@ public:
                             stable, current ? current->schedule_id : 0);
     }
 
+    // ADR-103: how much of the callback the devices of the playing mix use. Message thread.
+    std::optional<CpuLoad> load(std::uint64_t channel, SlotId slot) const { return hosts.load(channel, slot); }
+    std::vector<LoadRecord> loads(const Project& project) const { return hosts.measured(project); }
+
     // Public runtime action shared by the workspace and the authorized live gateway.
     bool restart_device(const std::shared_ptr<const Project>& project, std::uint64_t channel, SlotId slot,
                         std::string_view type, std::uint64_t generation) {
@@ -707,6 +711,7 @@ public:
                 continues ? current->clock : ++clock_generation, preview_pattern, loop, 0, std::move(clicks)});
             planned_extension = extension;
             if (device_epoch.load() != epoch || observed_project != project || next->generation != requested) return;
+            hosts.measure(next->mix, *next->schedule, *project);
             editing = false;
             publish(std::move(next), reuse, project.get(), continues);
             last_error = std::exchange(timing_rebuild, false)
@@ -1514,6 +1519,8 @@ private:
         const auto callback_rate = device_rate.load();
         mixer->scratch.deadline = started + std::chrono::nanoseconds(
             callback_rate ? std::int64_t{count} * 750'000'000 / callback_rate : 0);
+        mixer->scratch.available_nanos = callback_rate ? static_cast<std::uint64_t>(count) * 1'000'000'000 / callback_rate : 0;
+        ++mixer->scratch.callback;
         for (int channel = 0; channel < channels; ++channel)
             if (outputs[channel]) std::fill_n(outputs[channel], count, 0.0f);
         const auto heard = static_cast<std::size_t>(std::max(0, received));

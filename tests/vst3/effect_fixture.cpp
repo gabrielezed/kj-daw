@@ -18,6 +18,7 @@ public:
                 crash = OpenEventW(SYNCHRONIZE, FALSE, (prefix + "Crash").toWideCharPointer());
                 hang = OpenEventW(SYNCHRONIZE, FALSE, (prefix + "Hang").toWideCharPointer());
             }
+            busy = juce::SystemStats::getEnvironmentVariable("KJ_TEST_FX_BUSY_US", "0").getIntValue();
         }
         // Shows percent but reads a typed text as the bare value, like plug-ins that never implemented the parser.
         addParameter(gain = new juce::AudioParameterFloat({"gain", 1}, "Gain", {0.0f, 1.0f}, 0.5f,
@@ -54,6 +55,10 @@ public:
         if (fault == 3) {
             fault = 0;
             Sleep(100);
+        }
+        if (busy) { // ADR-103: a deliberately slow device.
+            const auto until = juce::Time::getMillisecondCounterHiRes() + busy / 1000.0;
+            while (juce::Time::getMillisecondCounterHiRes() < until) {}
         }
         audio.applyGain(gain->get());
     }
@@ -111,7 +116,7 @@ private:
         juce::GenericAudioProcessorEditor controls;
     };
     HANDLE crash{}, hang{};
-    int fault{}, warmup{};
+    int fault{}, warmup{}, busy{}; // Microseconds in each block.
     juce::AudioParameterFloat* gain{};
 };
 }
