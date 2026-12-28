@@ -1,6 +1,6 @@
 # Handoff
 
-Keep owner projects, listening archives and builds. Every push uploads a `KJ-windows-x64-release` CI artifact.
+Keep owner projects, listening archives and builds. Pushes upload a `KJ-windows-x64-release` CI artifact.
 
 ## In flight
 
@@ -13,9 +13,10 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)): listening, tempo-following lengths.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
-- **API-004-EXPORT and TIME-003** (#78, #82): agent save, export and sections. Check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
+- **API-004-EXPORT, TIME-003** (#78, #82): check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): agent use.
 - **CHOP-002, AGENT-003** (#222, #223, #228, #243, #245): owner check with commercial editors.
+- **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): tags, tab.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 - **ENGINE-002** [CPU load](../decisions/0103-cpu-load-of-devices.md) (#156): owner check.
 
@@ -33,8 +34,8 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 - **RENDER-001** [Render to Audio](../decisions/0075-render-to-audio.md) (#152) with VST3, **UX-008** Settings (#171, #128): owner checks.
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.
 - **PERSIST-002** [autosave](../decisions/0081-autosave.md) (#196), **PERSIST-003** [older projects](../decisions/0086-saving-older-projects-in-place.md): owner check.
-- **MIX-008** [Distortion](../engineering/native-distortion.md) (#192), **MIX-009** [Envelope](../engineering/native-envelope.md) (#209), **MIX-011** [IR Loader](../engineering/native-convolver.md) (#237), **INST-004** [Drum](../engineering/native-drum.md) (#210), **#189** [loop tempo](../decisions/0087-pattern-loop-tempo.md): listening, CPU.
-- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): owner review of the [panel](../decisions/0068-dedicated-device-panels.md).
+- **MIX-008** [Distortion](../engineering/native-distortion.md) (#192), **MIX-009** [Envelope](../engineering/native-envelope.md) (#209), **MIX-011** [IR Loader](../engineering/native-convolver.md) (#237), **INST-004** [Drum](../engineering/native-drum.md) (#210), [levels](../engineering/factory-levels.md), **#189** [loop tempo](../decisions/0087-pattern-loop-tempo.md): listening, CPU.
+- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): review of the [panel](../decisions/0068-dedicated-device-panels.md).
 
 ## Owner checks still open
 

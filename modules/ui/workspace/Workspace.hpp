@@ -13,7 +13,7 @@
 #include "../components/PanelFrame.hpp"
 #include "AssetLibrary.hpp"
 #include "AudioRenderPanel.hpp"
-#include "PluginFolders.hpp"
+#include "FolderList.hpp"
 #include "RecoveryPanel.hpp"
 #include "RenderPanel.hpp"
 #include "SettingsPanel.hpp"
@@ -46,7 +46,7 @@ enum Action {
     versions_view, save_checkpoint, item_properties, relations_view,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
     typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications,
-    clear_recent, settings_view, recover_unsaved, record_audio, metronome_click,
+    clear_recent, settings_view, recover_unsaved, record_audio, metronome_click, sample_folders,
     recent_project = 2000 // And the ones after it, one per entry of the list.
 };
 
@@ -113,10 +113,16 @@ public:
     // offered plug-ins load when first chosen or when the open project needs them.
     struct PluginHost {
         DeviceOffers offers;
-        PluginFolderHost folders;
+        FolderHost folders;
         std::function<void()> rescan, show_report;
     };
     void set_plugin_host(PluginHost);
+    // ADR-115: the folders of the sample library, without which Settings has no page for them.
+    struct SampleHost {
+        FolderHost folders;
+        std::function<void()> rescan, open_own;
+    };
+    void set_sample_host(SampleHost host) { sample_host = std::move(host); }
     // Dedicated device panels. They must outlive the workspace.
     void set_device_panels(const DevicePanels& panels) { instrument_editor.panels = device_panels = &panels; }
     // The host's offers changed: load the plug-ins the open project needs.
@@ -308,6 +314,7 @@ private:
     void close_fx_editor();
     void refresh_fx();
     PluginHost plugin_host;
+    SampleHost sample_host;
     struct Document;
     struct PluginBatch;
     static Document read_document(const std::filesystem::path&, std::shared_ptr<ProjectStorage> owner);
