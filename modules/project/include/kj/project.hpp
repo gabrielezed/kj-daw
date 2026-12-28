@@ -183,6 +183,31 @@ struct InsertKey {
     bool operator==(const InsertKey&) const = default;
 };
 
+// ADR-103: which settings a device had when somebody described them. `readable` covers what every client can read: the
+// value, the parameters and the bound audio. `hidden` covers the opaque state, such as a file that a plug-in loaded.
+// These are change detectors, not content addresses. Zero equals no settings, so such a mark is always out of date.
+struct SettingsMark {
+    std::uint64_t readable{}, hidden{};
+    bool operator==(const SettingsMark&) const = default;
+};
+SettingsMark settings_mark(const DeviceState&, int value = 0);
+std::uint64_t hidden_mark(const DeviceBlob&); // FNV-1a 64, never zero.
+
+// Words about the settings of a device, with the settings they were written for. An empty text is no tag.
+struct DeviceTag {
+    std::string text;
+    SettingsMark mark;
+    bool operator==(const DeviceTag&) const = default;
+};
+struct DeviceTags {
+    DeviceTag label{};  // What a person or an agent wrote, such as the cabinet that a plug-in loaded.
+    DeviceTag preset{}; // The name of the preset applied last. The library can rename or remove it later.
+    bool empty() const noexcept { return label.text.empty() && preset.text.empty(); }
+    bool operator==(const DeviceTags&) const = default;
+};
+// Keeps the tags that were current for `before` current for `after`, when KJ only rewrites the same settings.
+void carry_tags(DeviceTags&, SettingsMark before, SettingsMark after);
+
 // A static kernel insert uses value. A retained processor effect keeps its complete
 // configuration in state, whose type equals the insert type, and ignores value.
 struct Insert {
@@ -193,6 +218,7 @@ struct Insert {
     DeviceState state{};
     InsertKey key{};
     TrackId notes{}; // The track whose notes play this effect (ADR-089). Zero is the insert's own track.
+    DeviceTags tags{};
     bool operator==(const Insert&) const = default;
 };
 
@@ -309,6 +335,7 @@ struct Track {
     std::vector<AudioRegion> regions{};
     std::vector<Automation> automation{};
     TrackRole role{};
+    DeviceTags instrument_tags{};
     bool operator==(const Track&) const = default;
 };
 

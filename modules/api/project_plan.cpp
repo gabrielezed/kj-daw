@@ -435,7 +435,7 @@ private:
             if (!audio_only(instrument_of(track.id))) step(path, "devices.remove-instrument", {target});
             return;
         }
-        check_fields(instrument, path, {"type", "audio", "parameters"});
+        check_fields(instrument, path, {"type", "audio", "parameters", "label"});
         if (const auto* type = instrument.find("type")) {
             const auto wanted = string(*type, member(path, "type"));
             const auto& current = instrument_of(track.id);
@@ -452,6 +452,8 @@ private:
                            [&](std::string_view id) -> const ParameterDescriptor& { return devices_.parameter(state, id); },
                            "devices.set-parameter", {target});
         }
+        if (const auto* label = instrument.find("label"))
+            step(path, "devices.set-label", {target, text_field("label", label->kind == Kind::null ? "" : string(*label, member(path, "label")))});
     }
 
     void set_audio(const Json& audio, const std::string& path, DeviceState state, const std::string& operation, const std::vector<Field>& target) {
@@ -503,7 +505,7 @@ private:
             entry.id = id;
         };
         for (auto& entry : wanted) {
-            check_fields(*entry.json, entry.path, {"as", "id", "type", "value", "bypass", "audio", "parameters", "key", "notes", "remove"});
+            check_fields(*entry.json, entry.path, {"as", "id", "type", "value", "bypass", "audio", "parameters", "key", "notes", "label", "remove"});
             const auto *id = entry.find("id"), *type = entry.find("type");
             if (!id && !type) fail(entry.path, "Give a type or an id");
             if (type) (void)string(*type, member(entry.path, "type"));
@@ -593,6 +595,9 @@ private:
             for (const auto& track : project().tracks) tracks.push_back({track.id, track.name});
             step(path, "inserts.set-notes", {target, slot, entity_field("source", notes->kind == Kind::null ? 0 : refer(*notes, path, tracks))});
         }
+        // Last, because it describes the settings above.
+        if (const auto* label = entry.find("label"))
+            step(entry.path, "inserts.set-label", {target, slot, text_field("label", label->kind == Kind::null ? "" : string(*label, member(entry.path, "label")))});
     }
 
     void set_key(const Entry& entry, const Json& key, const Field& target, const Field& slot, const InsertKey& current) {

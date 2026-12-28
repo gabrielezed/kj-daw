@@ -110,7 +110,7 @@ public:
             };
             row.name.attach(drag, i);
             row.name.setWantsKeyboardFocus(false); // The chain has the keys: arrows select, Enter opens.
-            row.name.setTooltip("Click to open. Drag to reorder (Alt+Up, Alt+Down)");
+            row.name.colors = &theme.colors;
             row.name.onClick = [this, i] {
                 select(static_cast<int>(i));
                 open_selected();
@@ -190,7 +190,11 @@ public:
             const auto& slot = (*chain)[i];
             const auto name = describe(slot);
             row.name.setButtonText(juce::String(static_cast<int>(i + 1)) + "   " + name + (slot.bypass ? "   (bypassed)" : ""));
-            row.name.setTitle("Insert " + juce::String(static_cast<int>(i + 1)) + " " + name);
+            row.name.tag = slot.tags.empty() ? TagText{} : TagText{slot.tags, settings_mark(slot.state, slot.value)};
+            const auto& tag = row.name.tag;
+            row.name.setTitle("Insert " + juce::String(static_cast<int>(i + 1)) + " " + name +
+                              (tag.shown.isEmpty() ? juce::String() : ", " + tag.shown + (tag.outdated ? ", may be out of date" : "")));
+            row.name.setTooltip((tag.details.isEmpty() ? juce::String() : tag.details + "\n") + "Click to open. Drag to reorder (Alt+Up, Alt+Down)");
             row.name.setToggleState(static_cast<int>(i) == active, juce::dontSendNotification);
             row.power.setButtonText(slot.bypass ? "off" : "on");
             row.power.setToggleState(!slot.bypass, juce::dontSendNotification);
@@ -312,6 +316,9 @@ private:
         const auto* slot = current();
         if (openable(slot) && open_editor) open_editor(owner, slot->id);
     }
+    void edit_label() {
+        if (const auto* slot = current()) ask_label(*this, theme, state, slot->tags, SetInsertLabel{owner, slot->id, {}}, apply, report);
+    }
     // A missing plug-in or a single control has nothing to open.
     bool openable(const Insert* slot) const {
         return slot && !slot->state.type.empty() && has_editor && has_editor(slot->type);
@@ -319,11 +326,12 @@ private:
     void show_row_menu() {
         const auto* slot = current();
         if (!slot) return;
-        enum Choice { open = 1, toggle, preset, take_out };
+        enum Choice { open = 1, toggle, preset, describe_it, take_out };
         juce::PopupMenu menu;
         menu.addItem(open, "Open", openable(slot));
         menu.addItem(toggle, slot->bypass ? "Enable" : "Bypass");
         menu.addItem(preset, "Presets...", presets.isEnabled());
+        menu.addItem(describe_it, slot->tags.label.text.empty() ? "Add Label..." : "Edit Label...");
         menu.addSeparator();
         menu.addItem(take_out, "Remove");
         menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),
@@ -338,6 +346,7 @@ private:
                 if (choice == open) guard->open_selected();
                 else if (choice == toggle) guard->toggle_bypass();
                 else if (choice == preset) guard->presets.triggerClick();
+                else if (choice == describe_it) guard->edit_label();
                 else guard->submit(RemoveInsert{channel, id});
             });
     }

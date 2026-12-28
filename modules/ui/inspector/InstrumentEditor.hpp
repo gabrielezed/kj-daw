@@ -5,6 +5,7 @@
 #include "../components/PresetButton.hpp"
 #include "../components/RestartSwitch.hpp"
 #include "../components/SoundChoice.hpp"
+#include "../components/TagButton.hpp"
 #include "../core/Text.hpp"
 #include "../transport/DeviceHosting.hpp"
 #include "../core/WorkspaceState.hpp"
@@ -30,6 +31,13 @@ public:
         };
         addAndMakeVisible(close_button);
         close_button.onClick = [this] { if (dismissed) dismissed(); };
+        addChildComponent(tag);
+        tag.onClick = [this] {
+            const auto& tracks = state.view.project->tracks;
+            const auto found = std::ranges::find(tracks, track, &Track::id);
+            if (found == tracks.end()) return;
+            ask_label(*this, theme, state, found->instrument_tags, SetDeviceLabel{track, {}}, [this](Command command, Revision) { apply(std::move(command)); }, report);
+        };
         addAndMakeVisible(type);
         addAndMakeVisible(scroll);
         addAndMakeVisible(reset);
@@ -80,6 +88,7 @@ public:
             restart_button.setButtonText(std::string_view(item->state) == "restarting" ? "Restarting" : "Restart");
             restart_button.setTooltip(juce::String(item->reason) + ". Restart from the last committed settings.");
         }
+        tag.setVisible(taggable && !fault);
         repaint(0, 0, getWidth(), 42);
     }
 
@@ -120,6 +129,9 @@ public:
                 catch (const Error&) { provider = nullptr; }
             }
         }
+        taggable = found != tracks.end() && !audio_only(found->instrument);
+        tag.setVisible(taggable && !fault);
+        tag.show(!taggable || found->instrument_tags.empty() ? TagText{} : TagText{found->instrument_tags, settings_mark(found->instrument)});
         type.setEnabled(found != tracks.end());
         if (found != tracks.end() && audio_only(found->instrument)) {
             type.setSelectedId(audio_only_item, juce::dontSendNotification);
@@ -217,6 +229,7 @@ public:
         auto bounds = getLocalBounds().reduced(12);
         auto top = bounds.removeFromTop(30);
         close_button.setBounds(top.removeFromRight(CloseButton::size).withHeight(CloseButton::size).translated(4, -4));
+        tag.setBounds(top.withTrimmedRight(6).removeFromRight(tag_width()).withHeight(25).translated(0, -4));
         restart_button.setBounds(top.withTrimmedRight(6).removeFromRight(108).withHeight(25).translated(0, -4));
         auto heading = bounds.removeFromTop(28);
         for (auto offer = offers.rbegin(); offer != offers.rend(); ++offer) {
@@ -248,7 +261,7 @@ public:
 
     void paint(juce::Graphics& g) override {
         g.fillAll(theme.colors.panel);
-        text(g, fault ? juce::String(fault->reason) : title, {12, 0, getWidth() - 12 - (fault ? 156 : 42), 38},
+        text(g, fault ? juce::String(fault->reason) : title, {12, 0, getWidth() - 12 - (fault ? 156 : tag.isVisible() ? 48 + tag_width() : 42), 38},
              fault ? theme.colors.danger : theme.colors.ink, 14, true);
     }
 
@@ -351,6 +364,9 @@ private:
     juce::ComboBox type;
     juce::TextButton reset{"Reset Defaults"}, preview{"Audition"};
     CloseButton close_button{theme};
+    TagButton tag{theme}; // The label, or the last preset without one.
+    bool taggable{};
+    int tag_width() const { return std::min(220, getWidth() / 2 - 24); }
     PresetButton presets{state, theme};
     ControlPanels rows{theme};
     juce::Viewport scroll;

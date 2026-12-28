@@ -113,9 +113,11 @@ struct Apply {
     // Applies the rules between parameters that wait for the end of a batch. A reader in the middle of one keeps a device
     // that breaks them as it is.
     void finish(bool reading = false) {
-        const auto complete = [&](const Trace::Device& device, auto& state, auto&& effective) {
+        const auto complete = [&](const Trace::Device& device, auto& state, DeviceTags& tags, auto&& effective) {
             try {
-                state = effective(state);
+                auto settled = effective(state);
+                if (!tags.empty()) carry_tags(tags, settings_mark(state), settings_mark(settled));
+                state = std::move(settled);
             } catch (const Error& error) {
                 if (reading) return;
                 if (!device.command) throw;
@@ -125,7 +127,7 @@ struct Apply {
         for (const auto& device : trace.devices) {
             if (device.slot.value) continue;
             if (const auto found = std::ranges::find(project.tracks, TrackId{device.channel}, &Track::id); found != project.tracks.end() && !audio_only(found->instrument))
-                complete(device, found->instrument, [&](const DeviceState& state) { return devices.effective(state); });
+                complete(device, found->instrument, found->instrument_tags, [&](const DeviceState& state) { return devices.effective(state); });
         }
         for (const auto& device : trace.devices) {
             const auto channel = device.channel;
@@ -139,7 +141,7 @@ struct Apply {
             if (!inserts) continue;
             const auto insert = std::ranges::find(*inserts, slot, &Insert::id);
             if (insert != inserts->end() && !insert->state.type.empty())
-                complete(device, insert->state, [&](const DeviceState& state) { return devices.effective_effect(state); });
+                complete(device, insert->state, insert->tags, [&](const DeviceState& state) { return devices.effective_effect(state); });
         }
     }
 
@@ -775,12 +777,16 @@ struct Apply {
         auto& track = get(project.tracks, cmd.track);
         const auto replacement = devices.defaults(cmd.type);
         if (track.instrument.type != cmd.type) drop_instrument_automation(track);
-        if (track.instrument.type != cmd.type || !devices.resolve(track.instrument)) track.instrument = replacement;
+        if (track.instrument.type != cmd.type || !devices.resolve(track.instrument)) {
+            track.instrument = replacement;
+            track.instrument_tags = {};
+        }
     }
     void operator()(const RemoveInstrument& cmd) {
         auto& track = get(project.tracks, cmd.track);
         drop_instrument_automation(track);
         track.instrument = audio_only_device;
+        track.instrument_tags = {};
     }
     static void drop_instrument_automation(Track& track) {
         std::erase_if(track.automation, [](const Automation& lane) { return !instrument_parameter(lane).empty(); });
@@ -807,24 +813,41 @@ struct Apply {
             throw Error(ErrorCode::conflict, "The checkpoint belongs to a different device");
         current = devices.effective(cmd.state);
     }
-    DeviceState preset_state(std::string_view id, const DeviceState& current, bool effect) const {
+    struct AppliedPreset { std::string name; DeviceState state; };
+    AppliedPreset preset_state(std::string_view id, const DeviceState& current, bool effect) const {
         auto preset = devices.preset(id);
         if (preset.effect != effect || preset.state.type != current.type)
             throw Error(ErrorCode::conflict, "The preset \"" + preset.name + "\" belongs to another device: " + preset.state.type);
         preset.state.audio_bindings = current.audio_bindings;
         const auto* provider = effect ? devices.processor_effect(current.type) : devices.find(current.type);
-        if (provider && provider->adopt) return provider->adopt(preset.state);
-        return std::move(preset.state);
+        if (provider && provider->adopt) preset.state = provider->adopt(preset.state);
+        return {std::move(preset.name), std::move(preset.state)};
     }
     void operator()(const ApplyDevicePreset& cmd) {
-        auto& instrument = get(project.tracks, cmd.track).instrument;
-        instrument = devices.effective(preset_state(cmd.preset, instrument, false), deferred);
+        auto& track = get(project.tracks, cmd.track);
+        auto preset = preset_state(cmd.preset, track.instrument, false);
+        track.instrument = devices.effective(preset.state, deferred);
+        track.instrument_tags.preset = {std::move(preset.name), settings_mark(track.instrument)};
         defer(cmd.track);
     }
     void operator()(const ApplyInsertPreset& cmd) {
         auto& slot = processor_slot(cmd.channel, cmd.slot);
-        slot.state = devices.effective_effect(preset_state(cmd.preset, slot.state, true), deferred);
+        auto preset = preset_state(cmd.preset, slot.state, true);
+        slot.state = devices.effective_effect(preset.state, deferred);
+        slot.tags.preset = {std::move(preset.name), settings_mark(slot.state)};
         defer(cmd.channel, cmd.slot);
+    }
+    static DeviceTag label(const std::string& text, bool outdated, const DeviceState& state, int value = 0) {
+        return {text, text.empty() || outdated ? SettingsMark{} : settings_mark(state, value)};
+    }
+    void operator()(const SetDeviceLabel& cmd) {
+        auto& track = get(project.tracks, cmd.track);
+        if (audio_only(track.instrument)) throw Error(ErrorCode::invalid, "This track has no instrument");
+        track.instrument_tags.label = label(cmd.text, cmd.outdated, track.instrument);
+    }
+    void operator()(const SetInsertLabel& cmd) {
+        auto& slot = get(chain(cmd.channel), cmd.slot);
+        slot.tags.label = label(cmd.text, cmd.outdated, slot.state, slot.value);
     }
     void operator()(const ResetDeviceParameters& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;
@@ -1557,6 +1580,7 @@ bool upgrade_effects(Project& project, const DeviceCatalog& devices) {
                         point.value = devices.effective_automation(insert.state, lane.parameter, point.value);
                     lane.parameter = devices.effective_parameter(insert.state, lane.parameter);
                 }
+            if (!insert.tags.empty()) carry_tags(insert.tags, settings_mark(insert.state), settings_mark(next));
             insert.state = std::move(next);
             changed = true;
         }
