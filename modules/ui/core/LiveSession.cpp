@@ -2823,7 +2823,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
             r.resolve_names([&](std::span<const Command> commands) {
                 load_offered(state, commands);
                 return state.preview(commands, r.base, creation_limit);
-            });
+            }, state.presets);
             load_offered(state, r.commands);
             return state.preview(r.commands, r.base, creation_limit).state.project;
         };
@@ -2852,7 +2852,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                     source.checkpoint = r.checkpoint;
                     if (r.candidate) {
                         Session isolated(std::move(project), state.devices, application_media_services());
-                        r.resolve_names([&](std::span<const Command> commands) { return isolated.preview(0, commands, creation_limit); });
+                        r.resolve_names([&](std::span<const Command> commands) { return isolated.preview(0, commands, creation_limit); }, state.presets);
                         source.project = isolated.preview(0, r.commands, creation_limit).state.project;
                         source.candidate = platform::LocalPipe::random_id();
                     } else source.project = std::make_shared<const Project>(std::move(project));
