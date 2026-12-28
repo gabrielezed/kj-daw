@@ -356,6 +356,14 @@ TEST_CASE("A search asks for tags and counts what it cannot tell", "[unit][persi
     };
     CHECK(found("kind:loop") == "Fall, Rise, 1");
     CHECK(found("kind:one-shot") == "1");
+    library.set_tag(loop, "class", "voice");
+    CHECK(library.find(loop).tags.family == Tag{SoundFamily::tonal}); // Follows from the class
+    CHECK(found("class:voice").starts_with("Rise"));
+    CHECK_FALSE(found("sound:percussive").starts_with("Rise"));
+    library.set_tag(loop, "sound", "noise");
+    CHECK(library.find(loop).tags.family == Tag{SoundFamily::noise});
+    library.set_tag(loop, "sound", "");
+    library.set_tag(loop, "class", "");
     CHECK(found("kind:one-shot length:1-") == "0"); // The length says no, whatever the kind.
     CHECK(found("length:1.5-2.5") == "Rise, 0");
     CHECK(found("key:Am") == "Rise 0, 1");
@@ -366,7 +374,7 @@ TEST_CASE("A search asks for tags and counts what it cannot tell", "[unit][persi
     CHECK(found("tempo:179-182") == "Rise, 1");
     CHECK(found("tempo:70-") == "Fall, Rise, 1");
     CHECK(found("RISE confidence:100 tempo:45") == "Rise, 0");
-    for (const auto* wrong : {"colour:red", "kind:drum", "key:H", "transpose:7", "tempo:", "tempo:9-1", "length:2", "root:x", "confidence:101", "tempo:-"})
+    for (const auto* wrong : {"colour:red", "kind:drum", "sound:loud", "class:guitar", "key:H", "transpose:7", "tempo:", "tempo:9-1", "length:2", "root:x", "confidence:101", "tempo:-"})
         CHECK(failure([&] { static_cast<void>(library.list({wrong, {}})); }) == ErrorCode::invalid);
 }
 

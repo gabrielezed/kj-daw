@@ -78,7 +78,7 @@ constexpr auto usage =
     "kj-headless library-list [TEXT [FOLDER_NAME]]\n"
     "kj-headless library-add PROJECT ASSET_ID [NAME]\n"
     "kj-headless library-remove SOUND_ID\n"
-    "kj-headless library-analyze [SOUND_ID] | library-set-tag SOUND_ID kind|root|key|tempo [VALUE|none]\n"
+    "kj-headless library-analyze [SOUND_ID] | library-set-tag SOUND_ID kind|sound|class|root|key|tempo [VALUE|none]\n"
     "kj-headless import-audio PROJECT WAV NAME [--report]\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
     "kj-headless import-midi PROJECT MIDI OUTPUT [--report]\n"

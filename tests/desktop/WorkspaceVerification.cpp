@@ -3375,6 +3375,12 @@ bool Workspace::verify(const juce::File& folder) {
             sounds->refresh_now();
             require(sounds->shown().size() == 1 && sounds->shown()[0].id == high, "The Loop lamp does not filter");
             control<juce::Button>(*sounds, "Loop")->onClick();
+            library.set_tag(low, "class", "kick");
+            const auto classes = control<juce::ComboBox>(*sounds, "Class");
+            for (int i = 0; i < classes->getNumItems(); ++i) if (classes->getItemText(i) == "Kick") classes->setSelectedItemIndex(i, juce::sendNotificationSync);
+            sounds->refresh_now();
+            require(sounds->shown().size() == 1 && sounds->shown()[0].id == low && sounds->shown()[0].tags.family->value == SoundFamily::percussive, "The class menu does not filter");
+            classes->setSelectedId(1, juce::sendNotificationSync);
             const auto assets_before = state.view.project->assets.size(), tracks_before = state.view.project->tracks.size();
             const auto sound = library.find(low);
             const auto before = state.view.revision;

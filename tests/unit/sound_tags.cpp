@@ -1,4 +1,4 @@
-// ADR-116 (#249): the kind, root, key and tempo of a sound, each with the chance that it is right.
+// ADR-116 (#249): the kind, family, class, root, key and tempo of a sound, each with the chance that it is right.
 #include <kj/sound_tags.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -100,6 +100,52 @@ TEST_CASE("A name can say the kind, the key and the tempo", "[unit][signal]") {
         const auto key = tags(audio, name).key;
         CHECK((!key || key->origin == TagOrigin::detected || std::string_view(name).starts_with("Bm")));
     }
+}
+
+TEST_CASE("A kick, a decaying note and steady noise tell what they are", "[unit][signal]") {
+    auto audio = silence(0.4);
+    strike(audio, 0, 0.3, 120, 50);
+    const auto kick = tags(audio);
+    REQUIRE(kick.family);
+    CHECK(kick.family->value == SoundFamily::percussive);
+    REQUIRE(kick.source);
+    CHECK(kick.source->value == SoundClass::kick);
+    CHECK(kick.source->origin == TagOrigin::detected);
+
+    audio = silence(2);
+    for (std::size_t i = 0; i < audio.size(); ++i)
+        for (int partial = 1; partial < 6; ++partial)
+            audio[i] += static_cast<float>(0.3 / partial * std::sin(2 * std::numbers::pi * 330 * partial * static_cast<double>(i) / rate) * std::exp(-static_cast<double>(i) / rate));
+    const auto note = tags(audio);
+    REQUIRE(note.family);
+    CHECK(note.family->value == SoundFamily::tonal);
+    REQUIRE(note.source);
+    CHECK(note.source->value == SoundClass::instrument);
+
+    audio = silence(4);
+    std::mt19937 random(3);
+    std::uniform_real_distribution<float> noise(-0.3f, 0.3f);
+    for (auto& sample : audio) sample = noise(random);
+    const auto hum = tags(audio);
+    REQUIRE(hum.family);
+    CHECK(hum.family->value == SoundFamily::noise);
+    CHECK_FALSE(hum.source);
+}
+
+TEST_CASE("A name gives the class, and doubts it where the sound disagrees", "[unit][signal]") {
+    auto audio = silence(0.4);
+    strike(audio, 0, 0.3, 120, 50);
+    const auto source = [&](const char* name) { return tags(audio, name).source.value(); };
+    CHECK(source("Drums/Kick 01") == Tag{SoundClass::kick, 95u, TagOrigin::name});
+    CHECK(source("BassDrum_3").value == SoundClass::kick);
+    CHECK(source("Kicks/HiHatClosed2").value == SoundClass::hat); // The file, not its folder
+    CHECK(source("Kicks/07").value == SoundClass::kick);
+    CHECK(source("Vocals").confidence == 50);                     // A voice is not percussive
+    CHECK(source("Bassline").origin == TagOrigin::detected);      // Not a word on its own
+    CHECK(tags(silence(1), "Kick") == SoundTags{});
+    CHECK(family_of(SoundClass::drums) == SoundFamily::percussive);
+    CHECK(family_of(SoundClass::voice) == SoundFamily::tonal);
+    CHECK_FALSE(family_of(SoundClass::effect));
 }
 
 TEST_CASE("Keys are read as musicians write them", "[unit][signal]") {

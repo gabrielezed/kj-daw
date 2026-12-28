@@ -14,6 +14,8 @@ namespace kj::library {
 struct Search {
     std::vector<std::string> words{}; // In lower case.
     std::optional<SoundKind> kind{};
+    std::optional<SoundFamily> family{};
+    std::optional<SoundClass> source{};
     std::optional<int> root{};
     std::optional<MusicalKey> key{};
     int transpose{};
@@ -30,7 +32,7 @@ Match match(LibrarySound&, const Search&);
 
 // What the musician says. Throws `invalid` for a value that the field cannot hold.
 void correct(SoundTags&, std::string_view field, std::string_view value);
-// Leaves out detected values that make no sense for the kind, and counts the beats of a loop whose tempo was corrected.
+// Leaves out detected values that make no sense beside the others, and counts the beats of a loop whose tempo was corrected.
 void agree(SoundTags&, const std::optional<SoundFacts>&);
 
 // One line of the cache.

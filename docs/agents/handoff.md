@@ -17,7 +17,7 @@ Preserve projects, listening archives and builds.
 - **API-004-EXPORT, TIME-003** (#78, #82): check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): agent use.
 - **CHOP-002, AGENT-003** (#222, #223, #228, #243-#245): owner check with commercial editors.
-- **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): class, presets.
+- **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): presets.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 - **ENGINE-002** [CPU load](../decisions/0103-cpu-load-of-devices.md) (#156): owner check.
 

@@ -43,7 +43,7 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 
 [Listening analysis validation](listening-analysis-validation.md) independently validates `loudness` (ITU-R BS.1770-4, EBU Tech 3341/3342), `bands` (naive DFT and analytic references) and `stereo` (closed-form cases) for ANALYSIS-001.
 
-[Sound tag accuracy](sound-tags.md) measures the kind, root, key and tempo that the sample library shows, by confidence, for #249.
+[Sound tag accuracy](sound-tags.md) measures the kind, sound, class, root, key and tempo that the sample library shows, by confidence, for #249.
 
 [Sample analysis accuracy](sample-analysis.md) measures notes, keys, tempo and phrase cuts of audio assets on rendered instruments, synthetic singing, drum patterns and mixes for #154.
 
