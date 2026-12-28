@@ -1,4 +1,4 @@
-# ADR-103 | One switch for a whole effect chain
+# ADR-104 | One switch for a whole effect chain
 
 Status: proposed, implemented for MIX-012 (#252).
 

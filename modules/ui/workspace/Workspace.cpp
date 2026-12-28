@@ -1,7 +1,7 @@
 #include "Workspace.hpp"
 #include "AudioImport.hpp"
 #include "AudioSettings.hpp"
-#include "PluginSettings.hpp"
+#include "FolderSettings.hpp"
 #include "../core/FloatingWindow.hpp"
 #include "../core/Paths.hpp"
 #include "../core/Preferences.hpp"
@@ -354,6 +354,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                 report("The device has changed or is busy. Check its current status.");
         } catch (const std::exception& e) { report(error_text(e)); }
     };
+    fx_chain.load = [this](std::uint64_t owner, SlotId slot) { return transport.load(owner, slot); };
     instrument_editor.restart = fx_chain.restart;
     fx_chain.apply = [this](Command command, Revision base) {
         try { state.commit(std::span(&command, 1), base); }
@@ -1140,6 +1141,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
             plugins.addItem(plugin_report, "Scan Report...");
             m.addSubMenu("Plug-ins", plugins);
         }
+        if (sample_host.folders.list) m.addItem(sample_folders, "Sample Folders...");
         m.addItem(instrument_view, "Track Instrument...", state.selection.track.value != 0);
         m.addItem(relations_view, "Roles and Relations...    Ctrl+Alt+K");
         m.addItem(render_to_audio, "Render to Audio...");
@@ -1344,6 +1346,7 @@ void Workspace::dispatch(int action) {
         }
         else if (action == rescan_plugins) rescan_project_plugins();
         else if (action == plugin_folders && plugin_host.folders.list) show_settings("Plug-ins");
+        else if (action == sample_folders && sample_host.folders.list) show_settings("Samples");
         else if (action == plugin_report && plugin_host.show_report) plugin_host.show_report();
         else if (action == split_items) split_at_playhead();
         else if (action == save || action == save_as) save_action(action == save_as);
@@ -3539,9 +3542,15 @@ void Workspace::show_settings(const juce::String& section) {
     std::vector<std::unique_ptr<SettingsSection>> pages;
     pages.push_back(std::make_unique<AudioSettings>(theme, transport, [this] { remember_audio_device(); }, [this] { store_input_timing(); }));
     if (plugin_host.folders.list) {
-        auto page = std::make_unique<PluginSettings>(theme, plugin_host.folders);
+        auto page = std::make_unique<FolderSettings>(theme, "Plug-ins", "vst vst3 report", plugin_host.folders, plugin_folder_words);
         page->folders.rescan = [this] { rescan_project_plugins(); };
-        page->folders.show_report = plugin_host.show_report;
+        page->folders.extra = plugin_host.show_report;
+        pages.push_back(std::move(page));
+    }
+    if (sample_host.folders.list) {
+        auto page = std::make_unique<FolderSettings>(theme, "Samples", "sample sound library loop one shot open", sample_host.folders, sample_folder_words);
+        page->folders.rescan = sample_host.rescan;
+        page->folders.extra = sample_host.open_own;
         pages.push_back(std::move(page));
     }
     pages.push_back(std::make_unique<AppearanceSettings>(theme, AppearanceSettings::Link{

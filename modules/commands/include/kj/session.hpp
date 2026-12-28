@@ -128,7 +128,7 @@ struct AddInsert { std::uint64_t channel; std::string type; int value; };
 struct RemoveInsert { std::uint64_t channel; SlotId slot; };
 struct MoveInsert { std::uint64_t channel; SlotId slot; unsigned position; };
 struct BypassInsert { std::uint64_t channel; SlotId slot; bool bypass; };
-struct BypassEffects { std::uint64_t channel; bool bypass; }; // The whole chain. The switch of each insert stays (ADR-103).
+struct BypassEffects { std::uint64_t channel; bool bypass; }; // The whole chain. The switch of each insert stays (ADR-104).
 struct SetInsert { std::uint64_t channel; SlotId slot; int value; };
 struct SetInsertKey { std::uint64_t channel; SlotId slot; InsertKey key; }; // Key channel zero removes the key.
 struct BindInsertAudio { std::uint64_t channel; SlotId slot; std::string binding; AudioAssetId asset; }; // Asset zero clears.
@@ -184,6 +184,9 @@ struct ReplaceSourceControlRange {
     std::vector<AutomationQuantity> quantities{};
 };
 struct AdmitAudioAsset { std::string name; std::shared_ptr<const AudioAssetContent> content; };
+// ADR-115: copies a sound of the user's library into the project. Needs MediaServices::library. Without a name it keeps
+// the one of the library.
+struct AddLibrarySound { std::string sound; std::string name{}; };
 struct ReattachAudioAsset { AudioAssetId asset; std::shared_ptr<const AudioAssetContent> content; };
 struct RenameAudioAsset { AudioAssetId asset; std::string name; };
 // ADR-063: the confirmed tempo of a recording. Unset, KJ only proposes one.
@@ -253,7 +256,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
                              AssignInstrument, RemoveInstrument, SetDeviceParameter, CheckpointDeviceState, SetTrackGain, SetTrackPan,
                              SetTrackMute, SetTrackSolo, SetTrackPolarity, SetTrackInput, SetMasterGain, ResetDeviceParameters,
-                             AdmitAudioAsset, RenameAudioAsset, SetAssetTempo, ClearAssetTempo, RemoveAudioAsset, BindDeviceAudio, ReattachAudioAsset,
+                             AdmitAudioAsset, AddLibrarySound, RenameAudioAsset, SetAssetTempo, ClearAssetTempo, RemoveAudioAsset, BindDeviceAudio, ReattachAudioAsset,
                              AddPattern, RenamePattern, ResizePattern, DuplicatePattern, RemovePattern,
                              AddPatternLane, RenamePatternLane, BindPatternLane, ReorderPatternLane, RemovePatternLane,
                              PlacePattern, MovePatternPlacement, DuplicatePatternPlacement, MakePatternUnique,
@@ -273,6 +276,7 @@ using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
 inline constexpr std::size_t max_bulk_notes = 8192;
+inline constexpr std::size_t max_library_sounds = 64; // In one batch. Each one reads a file.
 inline constexpr std::size_t max_measurements = 64; // Of relations in one batch. Each one reads audio.
 // Undo depth. Beyond history_floor entries, older ones also yield to the estimated memory budget.
 inline constexpr std::size_t history_capacity = 128, history_floor = 32;
@@ -320,14 +324,21 @@ struct DerivedAudio {
     Tick start;
     std::shared_ptr<const AudioAssetContent> content;
 };
+struct LibraryAudio {
+    std::string name;
+    std::shared_ptr<const AudioAssetContent> content;
+};
 struct MediaServices {
     // Renders the items, as the arrangement plays them, into new content that starts at `start`.
     // Pure and bounded: reads only the supplied project and its loaded audio.
     std::function<DerivedAudio(const Project&, std::span<const AudioRegion>)> glue;
     // Compares the two recordings over the range where they play together (ADR-093). Pure and bounded.
     std::function<PairMeasurement(const Project&, const PlacedPair&)> measure{};
+    // Reads and decodes one sound of the user's library (ADR-115).
+    std::function<LibraryAudio(std::string_view sound)> library{};
 };
 inline const MediaServices no_media_services{};
+
 
 // Moves processor inserts stored with an older provider schema, and their automation, to the registered
 // one. Sessions do this on open and on every edit; other readers of a file call it after loading (ADR-053).

@@ -4,6 +4,7 @@
 #include "../core/Text.hpp"
 #include "../components/InsertRow.hpp"
 #include "../components/LampButton.hpp"
+#include "../components/LoadReadout.hpp"
 #include "../components/PresetButton.hpp"
 #include "../components/RestartSwitch.hpp"
 #include "../transport/DeviceHosting.hpp"
@@ -31,6 +32,7 @@ public:
 
     std::function<std::vector<HostingRecord>()> hosting;
     std::function<void(const HostingRecord&)> restart;
+    std::function<std::optional<CpuLoad>(std::uint64_t, SlotId)> load;
 
     void refresh_hosts() {
         const auto* chain = slots();
@@ -49,6 +51,9 @@ public:
             const bool show_fault = match != records.end();
             layout_changed |= show_fault != row.restart.isVisible();
             row.restart.setVisible(show_fault);
+            // A faulted effect is silent and shows its switch instead.
+            const bool measured = load && !show_fault && chain && i < chain->size() && !(*chain)[i].bypass;
+            layout_changed |= row.load.show(measured ? load(owner, (*chain)[i].id) : std::nullopt);
             row.fault.reset();
             if (!show_fault) continue;
             row.fault = *match;
@@ -100,6 +105,8 @@ public:
                 if (chain && i < chain->size() && open_editor) open_editor(owner, (*chain)[i].id);
             };
             addChildComponent(row.restart);
+            row.load.attach(theme);
+            addChildComponent(row.load);
             row.restart.onClick = [this, i] {
                 const auto fault = rows[i].fault;
                 if (fault && fault->restartable && generation == state.generation && restart) restart(*fault);
@@ -175,7 +182,7 @@ public:
         generation = state.generation;
         drag.check();
         if (!chain) {
-            for (auto& row : rows) { row.power.setVisible(false); row.name.setVisible(false); row.editor.setVisible(false); row.restart.setVisible(false); }
+            for (auto& row : rows) { row.power.setVisible(false); row.name.setVisible(false); row.editor.setVisible(false); row.restart.setVisible(false); row.load.setVisible(false); }
             return false;
         }
         count = static_cast<int>(chain->size());
@@ -245,6 +252,7 @@ public:
             line.removeFromLeft(4);
             if (row.restart.isVisible()) row.restart.setBounds(line.removeFromRight(112).reduced(3, 0));
             if (row.editor.isVisible()) row.editor.setBounds(line.removeFromRight(126).reduced(3, 0));
+            if (row.load.isVisible()) row.load.setBounds(line.removeFromRight(98).reduced(3, 0));
             row.name.setBounds(line);
         }
         area.removeFromTop(6);
@@ -271,6 +279,7 @@ private:
         juce::Rectangle<int> bounds;
         RestartSwitch restart;
         EditorSwitch editor;
+        LoadReadout load;
         std::optional<HostingRecord> fault;
     };
     WorkspaceState& state;

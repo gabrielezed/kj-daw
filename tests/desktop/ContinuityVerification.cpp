@@ -248,7 +248,7 @@ void verify_effect_edits(const DeviceCatalog& catalog) {
     require(std::abs(level() - before) < .5f, "The compressed sound did not come back");
 }
 
-// ADR-103: the whole chain off and on again. The effects go on running, so nothing restarts and nothing moves in time.
+// ADR-104: the whole chain off and on again. The effects go on running, so nothing restarts and nothing moves in time.
 void verify_chain_switch(const DeviceCatalog& catalog) {
     Setup setup = with({SetDeviceParameter{track, "amp-sustain", 100.0}, AddInsert{track.value, "kj.compressor", 0}}, {note(0, 9'000, 48)});
     const auto play_with = [&](int blocks, const Script& script) {

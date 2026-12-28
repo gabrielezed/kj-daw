@@ -5,7 +5,7 @@
 
 namespace kj::ui {
 
-// The lamp beside FX: lit while the chain plays, dark while the whole chain is bypassed (ADR-103).
+// The lamp beside FX: lit while the chain plays, dark while the whole chain is bypassed (ADR-104).
 struct ChainPower final : juce::Button {
     explicit ChainPower(Theme& appearance) : Button("Effects power"), theme(appearance) { setWantsKeyboardFocus(true); }
     void show(const juce::String& channel, const std::vector<Insert>& chain, bool bypass) {

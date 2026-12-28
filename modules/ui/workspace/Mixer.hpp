@@ -2,6 +2,7 @@
 
 #include "../components/ChainPower.hpp"
 #include "../components/LampButton.hpp"
+#include "../components/LoadReadout.hpp"
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
@@ -206,7 +207,6 @@ class Mixer final : public juce::Component {
             inserts = "FX   " + juce::String(static_cast<int>(enabled)) + " / " + juce::String(static_cast<int>(chain.size()));
             fx.setButtonText(chain.empty() ? juce::String("FX") : inserts);
             fx.show(chain, bypass);
-            fx.setTooltip(bypass ? "Open the FX chain. All its effects are bypassed" : "Open the FX chain");
             power.show(id.value || is_group ? name.getTitle() : juce::String("Master"), chain, bypass);
             place_fx();
         }
@@ -341,8 +341,22 @@ class Mixer final : public juce::Component {
 
         }
 
+        // How much CPU a button's devices use, as a line along its lower edge.
+        void paint_load(juce::Graphics& g, const juce::Button& button, const std::optional<float>& share) const {
+            if (!share || !button.isVisible()) return;
+            const auto& colors = mixer.theme.colors;
+            // Below the descenders of the text.
+            const auto line = button.getBounds().toFloat().reduced(6.0f, 1.0f).removeFromBottom(2.0f);
+            g.setColour(colors.well);
+            g.fillRoundedRectangle(line, 1.0f);
+            g.setColour(load_colour(colors, *share));
+            g.fillRoundedRectangle(line.withWidth(std::max(2.0f, line.getWidth() * std::min(1.0f, *share))), 1.0f);
+        }
+
         // The volume lane at the playhead, on the scale of the fader.
         void paintOverChildren(juce::Graphics& g) override {
+            paint_load(g, instrument, instrument_load);
+            paint_load(g, fx, fx_load);
             if (!gain_lane || compact) return;
             const auto y = static_cast<float>(gain.getY()) + gain.getPositionOfValue(automation_value(*gain_lane, playhead) / 100.0);
             juce::Path arrow;
@@ -354,6 +368,7 @@ class Mixer final : public juce::Component {
         void tick(const Transport& transport) {
             playhead = transport.position();
             reading = transport.meter(id, group);
+            show_load(transport);
             const auto now = juce::Time::getMillisecondCounterHiRes();
             const auto hold = [now](float level, float& peak, double& until) {
                 if (level >= peak || now >= until) {
@@ -428,7 +443,21 @@ class Mixer final : public juce::Component {
         Tick playhead{};
         Transport::MeterReading reading{};
         StereoLevel held{};
+        std::optional<float> instrument_load, fx_load; // Average shares. The effects are added up.
         double left_until{}, right_until{};
+
+        void show_load(const Transport& transport) {
+            const auto channel = is_group ? group.value : id.value;
+            const auto own = channel && !is_group ? transport.load(channel, {}) : std::nullopt;
+            instrument_load = own ? std::optional(own->average) : std::nullopt;
+            instrument.setTooltip(own ? instrument.getButtonText() + "  /  " + load_tooltip(*own) : juce::String());
+            fx_load.reset();
+            if (const auto* chain = find_chain(*mixer.state.view.project, channel))
+                for (const auto& insert : *chain)
+                    if (const auto load = transport.load(channel, insert.id)) fx_load = fx_load.value_or(0.0f) + load->average;
+            fx.setTooltip(juce::String(fx.bypassed ? "Open the FX chain. All its effects are bypassed" : "Open the FX chain") +
+                          (fx_load ? "  /  CPU: " + load_text(*fx_load) + " of the time available" : juce::String()));
+        }
 
         void bind(juce::Slider& slider, std::optional<Revision>& gesture, auto command) {
             slider.onDragStart = [this, &gesture] {

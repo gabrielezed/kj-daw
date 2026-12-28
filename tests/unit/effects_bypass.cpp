@@ -1,4 +1,4 @@
-// #252 (ADR-103): one switch for all the effects of a channel.
+// #252 (ADR-104): one switch for all the effects of a channel.
 #include <catch2/catch_test_macros.hpp>
 #include <kj/api.hpp>
 #include <kj/asset_media.hpp>

@@ -197,7 +197,7 @@ struct Insert {
     bool operator==(const Insert&) const = default;
 };
 
-// The effects of a channel that sound: none while its whole chain is bypassed (ADR-103), and never one that is itself.
+// The effects of a channel that sound: none while its whole chain is bypassed (ADR-104), and never one that is itself.
 inline auto sounding(const std::vector<Insert>& inserts, bool chain_bypass) {
     return inserts | std::views::filter([chain_bypass](const Insert& insert) { return !chain_bypass && !insert.bypass; });
 }
@@ -230,7 +230,7 @@ struct Group {
     int gain{};
     std::vector<Insert> inserts{};
     std::vector<Automation> automation{};
-    bool effects_bypass{}; // The whole chain (ADR-103). Every insert keeps its own switch.
+    bool effects_bypass{}; // The whole chain (ADR-104). Every insert keeps its own switch.
     bool operator==(const Group&) const = default;
 };
 
@@ -328,7 +328,7 @@ struct Track {
     std::vector<Automation> automation{};
     TrackRole role{};
     TrackInput input{};
-    bool effects_bypass{}; // The whole chain (ADR-103). Every insert keeps its own switch.
+    bool effects_bypass{}; // The whole chain (ADR-104). Every insert keeps its own switch.
     bool operator==(const Track&) const = default;
 };
 
