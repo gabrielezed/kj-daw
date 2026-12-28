@@ -37,6 +37,7 @@ target_sources(kj-tests PRIVATE unit/instrument_automation.cpp unit/effect_host.
 target_sources(kj-tests PRIVATE unit/wave_synth_patches.cpp)
 target_sources(kj-tests PRIVATE unit/drum.cpp unit/factory_levels.cpp)
 target_sources(kj-tests PRIVATE unit/sample_analysis_pages.cpp)
+target_sources(kj-tests PRIVATE unit/pitch_and_key_check.cpp)
 target_sources(kj-tests PRIVATE unit/script_frames.cpp unit/script_run.cpp unit/script_project.cpp unit/script_runs.cpp unit/script_sandbox.cpp)
 target_compile_definitions(kj-tests PRIVATE KJ_SCRIPT_PROGRAM="$<TARGET_FILE:kj-script>")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)

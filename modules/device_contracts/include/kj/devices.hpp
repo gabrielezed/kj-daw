@@ -583,6 +583,17 @@ struct AudioInstrumentSupport {
     AudioInstrument (*make)(DeviceState initial, const AudioSelection&);
 };
 
+// How a provider maps written MIDI notes to heard MIDI pitch (in semitones from C-1, A4 = 69) for one effective state
+// and its available bound audio. When `fixed` is false, `reason` explains why there is no single fixed pitch mapping
+// (for example, slices mapped to keys or an unpitched sample).
+struct PitchMapping {
+    bool fixed{};
+    bool follows_keyboard{true}; // True: heard = written + semitones; false: heard = semitones for every key.
+    double semitones{};
+    bool uncertain{};            // True when the mapping rests on an uncertain pitch estimate of bound audio.
+    std::string reason{};
+};
+
 struct InstrumentProvider {
     std::string_view id, name;
     unsigned schema;
@@ -645,6 +656,8 @@ struct InstrumentProvider {
     std::optional<AudioInstrumentSupport> from_audio{};
     // ADR-096: a device edited in place whose running instance also takes other bound audio, through deliver_audio().
     bool in_place_audio{};
+    // Optional: how written MIDI notes map to heard pitch for this effective state and its available bound audio.
+    PitchMapping (*pitch_mapping)(const DeviceState&, std::span<const ResolvedAudioAsset>){};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,
