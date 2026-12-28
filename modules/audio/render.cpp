@@ -37,7 +37,35 @@ RenderLimitError limit_error(std::string name, std::string value, std::string th
     return {std::move(name), std::move(value), std::move(threshold)};
 }
 
+Project with_chosen_tracks(const Project& project, std::span<const TrackId> tracks) {
+    for (std::size_t i = 0; i < tracks.size(); ++i) {
+        const auto id = tracks[i];
+        if (std::ranges::find(tracks.first(i), id) != tracks.first(i).end())
+            throw Error(ErrorCode::invalid, "Duplicate track");
+        if (std::ranges::find(project.tracks, id, &Track::id) == project.tracks.end())
+            throw Error(ErrorCode::missing, "Unknown track");
+    }
+    Project selected = project;
+    for (auto& track : selected.tracks)
+        track.mix.solo = std::ranges::find(tracks, track.id) != tracks.end();
+    return selected;
+}
+
 } // namespace
+
+Tick render_extent(const Project& project) {
+    const auto content = playback_extent(project);
+    if (content.value == 0) return content;
+    const MeterIndex meter(project.meters);
+    const auto pos = meter.position(content);
+    Tick limit = (pos.beat == 1 && pos.beat_tick == 0) ? content : pos.bar_end;
+    for (unsigned i = 0; i < render_trailing_bars; ++i) {
+        const auto next = meter.next_bar(limit);
+        if (next.value > max_tick || next <= limit) break;
+        limit = next;
+    }
+    return std::min(limit, Tick{max_tick});
+}
 
 void require_render_extent(TickRange range, Tick extent) {
     if (range.end > extent)
@@ -45,12 +73,28 @@ void require_render_extent(TickRange range, Tick extent) {
                     ", past the project extent at tick " + std::to_string(extent.value));
 }
 
+void require_render_extent(TickRange range, const Project& project, std::optional<Tick> extent) {
+    const auto content = extent.value_or(playback_extent(project));
+    if (content.value == 0) {
+        require_render_extent(range, content);
+        return;
+    }
+    if (range.start >= content)
+        throw Error(ErrorCode::invalid, "Render range starts at tick " + std::to_string(range.start.value) +
+                    ", at or after the arrangement end at tick " + std::to_string(content.value));
+    const auto allowed = std::max(render_extent(project), content);
+    if (range.end > allowed)
+        throw Error(ErrorCode::invalid, "Render range ends at tick " + std::to_string(range.end.value) +
+                    ", past the allowed render extent at tick " + std::to_string(allowed.value) +
+                    " (arrangement ends at tick " + std::to_string(content.value) + ")");
+}
+
 TickRange section_range(const Project& project, std::string_view name) {
     const auto& section = find_section(project, name);
-    // A last section often reaches the end of its bar, past the last sounding tick.
-    const Tick end{std::min(section.start.value + section.length.value, playback_extent(project).value)};
-    if (end <= section.start)
+    const auto content = playback_extent(project);
+    if (section.start >= content)
         throw Error(ErrorCode::invalid, "The section \"" + section.name + "\" starts after the end of the arrangement");
+    const Tick end{std::min(section.start.value + section.length.value, max_tick)};
     return {section.start, end};
 }
 
@@ -74,22 +118,29 @@ ReferenceSignal render_signal(const Project& project, const RenderConfig& config
     if (config.production_stereo) return render_production_signal(project, config, devices, stop);
     const auto prepare = devices.historical().mono_note;
     if (!prepare) throw Error(ErrorCode::missing, "The historical mono instrument is unavailable");
+    std::optional<Project> filtered;
+    if (!config.tracks.empty()) filtered = with_chosen_tracks(project, config.tracks);
+    const auto& active_project = filtered ? *filtered : project;
+    const auto audibility = filtered ? track_audibility(active_project) : std::vector<TrackAudibility>{};
     const auto sample_rate = config.sample_rate;
-    const TempoIndex timing{project.tempos, sample_rate};
+    const TempoIndex timing{active_project.tempos, sample_rate};
     const auto budget = render_frame_budget(config, timing);
     const auto frame = [&](Tick tick) { return timing.frame(tick).value; };
-    const auto extent = playback_extent(project);
+    const auto extent = playback_extent(active_project);
     const auto ticks = config.range.value_or(TickRange{{}, extent});
-    require_render_extent(ticks, extent);
+    if (config.range) require_render_extent(ticks, active_project, config.extent);
+    else require_render_extent(ticks, extent);
     const auto start = frame(ticks.start), end_frame = frame(ticks.end);
     if (end_frame - start > budget)
         throw limit_error("renderSeconds", format_seconds(end_frame - start, sample_rate),
                           std::to_string(render_max_seconds));
     std::uint64_t work = 0;
     std::vector<Voice> voices;
-    const auto schedule = source_occurrences(project, 1'000'000, stop, nullptr, ticks);
-    for (const auto& track : project.tracks) {
+    const auto schedule = source_occurrences(active_project, 1'000'000, stop, nullptr, ticks);
+    for (std::size_t track_index = 0; track_index < active_project.tracks.size(); ++track_index) {
         check_audio_stop(stop);
+        if (filtered && (audibility[track_index].muted || audibility[track_index].soloed_out)) continue;
+        const auto& track = active_project.tracks[track_index];
         const auto placements = schedule.find(track.id);
         if (placements == schedule.end()) continue;
         for (const auto& [source, offset] : placements->second) {
@@ -145,15 +196,34 @@ ReferenceSignal render_production_signal(const Project& project, const RenderCon
     const auto render = prepare_production_render(project, config, devices, true, stop);
     ReferenceSignal signal{{config.sample_rate, {}, {}, true}, render.ticks, render.start, render.work, 0};
     signal.audio.stereo.reserve(static_cast<std::size_t>((render.end - render.start) * 2));
-    const auto levels = process_production_render(render, playback_block, stop, [&](auto pcm) {
-        signal.audio.stereo.insert(signal.audio.stereo.end(), pcm.begin(), pcm.end());
+    // Match production exports (TailFollower): only report a truncated tail when a full render reached
+    // the declared tail limit while audio was still audible there. An explicit range cut is not truncated.
+    const bool keeps_tail = config.tail.value_or(!config.range);
+    const double silence_threshold = std::pow(10.0, wave_silence_min_db / 20.0);
+    std::uint64_t completed{}, sounding_end{};
+    std::uint64_t left_over{}, right_over{};
+    process_production_mix(render, playback_block, stop, [&](std::span<const float> left, std::span<const float> right) {
+        const auto write_offset = signal.audio.stereo.size();
+        signal.audio.stereo.resize(write_offset + left.size() * 2);
+        for (std::size_t i = 0; i < left.size(); ++i) {
+            const float l = left[i], r = right[i];
+            left_over += l < -1.0f || l > 1.0f;
+            right_over += r < -1.0f || r > 1.0f;
+            if (std::max(std::abs(static_cast<double>(l)), std::abs(static_cast<double>(r))) >= silence_threshold)
+                sounding_end = completed + i + 1;
+            signal.audio.stereo[write_offset + 2 * i] = quantize_pcm16(l);
+            signal.audio.stereo[write_offset + 2 * i + 1] = quantize_pcm16(r);
+        }
+        completed += left.size();
     });
-    signal.left_over_range = levels.left_over;
-    signal.right_over_range = levels.right_over;
-    signal.over_range_samples = levels.left_over + levels.right_over;
+    signal.left_over_range = left_over;
+    signal.right_over_range = right_over;
+    signal.over_range_samples = left_over + right_over;
     signal.compensation_frames = render.mix.latency;
     signal.effect_tail_frames = render.plan.effect_tail;
-    signal.effect_tail_truncated = render.plan.effect_tail_truncated;
+    const auto quiet_window = std::uint64_t{config.sample_rate} * wave_ring_silence_seconds;
+    const bool ringing = sounding_end > 0 && completed < sounding_end + quiet_window;
+    signal.effect_tail_truncated = keeps_tail && render.plan.effect_tail_truncated && ringing;
     return signal;
 }
 
@@ -280,9 +350,10 @@ ProductionRender prepare_render(const Project& project, const RenderConfig& conf
     auto mix = prepare_mix(project, plan, true);
     const auto budget = std::uint64_t{config.sample_rate} * (retain_pcm ? render_max_seconds : wave_export_max_seconds);
     const auto ticks = config.range.value_or(TickRange{{}, plan.length});
-    require_render_extent(ticks, config.extent.value_or(until ? playback_extent(project) : plan.length));
-    // Effects keep sounding between the last material of a partial project and the end of the range.
-    if (config.extent) plan.frames = std::max(plan.frames, plan.timing.frame(ticks.end).value);
+    if (config.range) require_render_extent(ticks, project, config.extent);
+    else require_render_extent(ticks, config.extent.value_or(until ? playback_extent(project) : plan.length));
+    // Effects keep sounding between the last material and the end of a range that extends past it.
+    if (config.range || config.extent) plan.frames = std::max(plan.frames, plan.timing.frame(ticks.end).value);
     const auto start = plan.timing.frame(ticks.start).value;
     const auto end = tail ? plan.frames : plan.timing.frame(ticks.end).value;
     if (config.range && plan.timing.frame(ticks.end).value == start)
@@ -391,13 +462,16 @@ ProductionRender prepare_render(const Project& project, const RenderConfig& conf
 
 ProductionRender prepare_production_render(const Project& project, const RenderConfig& config,
                                            const DeviceCatalog& devices, bool retain_pcm, std::stop_token stop) {
+    std::optional<Project> filtered;
+    if (!config.tracks.empty()) filtered = with_chosen_tracks(project, config.tracks);
+    const auto& active_project = filtered ? *filtered : project;
     // ADR-103: a plug-in can take seconds to load, so a render that cannot fit is refused before the first one starts.
-    if (const auto counted = without_processes(project, devices)) {
+    if (const auto counted = without_processes(active_project, devices)) {
         auto alone = config;
         alone.domain = nullptr;
-        (void)prepare_render(project, alone, counted->catalog, retain_pcm, stop, true);
+        (void)prepare_render(active_project, alone, counted->catalog, retain_pcm, stop, true);
     }
-    return prepare_render(project, config, devices, retain_pcm, stop, false);
+    return prepare_render(active_project, config, devices, retain_pcm, stop, false);
 }
 
 void process_production_mix(const ProductionRender& render, std::size_t block_frames, std::stop_token stop,

@@ -243,6 +243,12 @@ var describe_render(const RenderDescription& render) {
         result.getDynamicObject()->setProperty("preClampOverRangeByChannel",
             object({{"left", number(render.left_over_range)}, {"right", number(render.right_over_range)}}));
     }
+    if (!render.tracks.empty()) {
+        juce::Array<var> chosen_tracks;
+        for (const auto& chosen : render.tracks)
+            chosen_tracks.add(object({{"id", number(chosen.id.value)}, {"name", utf8(chosen.name)}}));
+        result.getDynamicObject()->setProperty("tracks", chosen_tracks);
+    }
     return result;
 }
 
@@ -866,6 +872,10 @@ struct LiveSession::Request {
             if (source.starts_with("run")) {
                 audio_id = header.word();
                 if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid script run ID");
+            }
+            if (header.more()) {
+                if (header.word() != "tracks") throw Error(ErrorCode::format, "Expected tracks");
+                render_config.tracks = read_tracks(header, listening_table_max_rows);
             }
         } else if (method == analysis_tracks) {
             base = header.integer<Revision>();
@@ -2609,7 +2619,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
         if (r.section) range = section_range(*request->project, *r.section);
         if (range) {
             if (range->start.value < 0 || range->end <= range->start) throw Error(ErrorCode::invalid, "Invalid export range");
-            require_render_extent(*range, extent);
+            require_render_extent(*range, *request->project);
         }
         const auto bar_at = [&](Tick tick) { return "bar " + std::to_string(state.meter().position(tick).bar); };
         request->info.content = (r.section ? "Section \"" + *r.section + "\"" : range ? std::string("Part of the arrangement")

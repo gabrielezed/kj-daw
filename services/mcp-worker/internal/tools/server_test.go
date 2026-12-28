@@ -375,7 +375,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"revision": "7", "device": obj{"id": "kj.keys", "role": "instrument", "asked": strings.Join(words[6:], " "),
 			"parameters": []any{obj{"id": "tune", "description": "Pitch"}}}, "total": 300, "offset": 128, "nextOffset": 256}
 	case "render.submit":
-		if strings.Contains(string(body), " section ") {
+		if strings.Contains(string(body), " section ") || strings.Contains(string(body), " tracks ") {
 			out = obj{"record": strings.Join(words[6:], " ")}
 			break
 		}
@@ -1215,5 +1215,24 @@ func TestLuaCall(t *testing.T) {
 		obj{"name": "end", "type": "tick", "minimum": json.Number("0")}, obj{"name": "notes", "type": "noteList"}}})
 	if got != `kj.audio_regions.set_fades{ region = region, ["end"] = 0, notes = { { 0, 480, 60, 100 } } }` {
 		t.Fatal(got)
+	}
+}
+
+func TestRenderAudioTracks(t *testing.T) {
+	p := start(t, "compat")
+	p.authorize()
+	got := p.call("render_audio", obj{
+		"session": session, "base": "7", "profile": "production-stereo",
+		"tracks": []any{2, 5},
+	}, "")
+	if get(got, "record") != "revision-stereo 7 48000 full tracks 2,5" {
+		t.Fatalf("unexpected tracks render record: %#v", got)
+	}
+	got = p.call("render_audio", obj{
+		"session": session, "base": "7", "profile": "production-stereo",
+		"section": "Drop A", "checkpoint": session, "tracks": []any{1, 4},
+	}, "")
+	if get(got, "record") != `checkpoint-revision-stereo 7 48000 section "Drop A" `+session+" tracks 1,4" {
+		t.Fatalf("unexpected checkpoint+tracks render record: %#v", got)
 	}
 }

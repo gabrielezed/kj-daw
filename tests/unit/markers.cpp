@@ -86,7 +86,7 @@ TEST_CASE("A section name resolves to one tick range", "[unit][audio]") {
     const auto drop = section_range(project, "Drop A");
     CHECK(drop.start == Tick{960});
     CHECK(drop.end == Tick{1920});
-    CHECK(section_range(project, "Outro").end == Tick{2880}); // Clipped to the arrangement.
+    CHECK(section_range(project, "Outro").end == Tick{5760}); // Keeps its full section length past the last note.
     CHECK(code_of([&] { section_range(project, "drop a"); }) == ErrorCode::missing);
     for (const auto* name : {"Hit", "Twice", "Late"})
         CHECK(code_of([&] { section_range(project, name); }) == ErrorCode::invalid);

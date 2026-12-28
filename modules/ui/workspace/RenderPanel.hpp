@@ -271,7 +271,9 @@ public:
     std::optional<TickRange> ticks() const {
         if (settings.range == RenderSettings::Range::section) return section_range(*project, settings.section);
         if (settings.range == RenderSettings::Range::selection && selection) {
-            const Tick end{std::min(selection->second.value, playback_extent(*project).value)};
+            if (selection->first >= playback_extent(*project))
+                throw Error(ErrorCode::invalid, "The time selection starts after the end of the arrangement");
+            const Tick end{std::min(selection->second.value, render_extent(*project).value)};
             if (end <= selection->first) throw Error(ErrorCode::invalid, "The time selection starts after the end of the arrangement");
             return TickRange{selection->first, end};
         }

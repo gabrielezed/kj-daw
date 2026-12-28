@@ -87,11 +87,11 @@ constexpr auto usage =
     "kj-headless script PROJECT SCRIPT.lua OUTPUT [--args JSON] [--seed N] [--report]\n"
     "kj-headless script PROJECT SCRIPT.lua --preview [--args JSON] [--seed N]\n"
     "kj-headless discover-script\n"
-    "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--format pcm16|pcm24|float32] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--solo] [--overwrite | --keep-both] [--report [--loudness]]\n"
+    "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--format pcm16|pcm24|float32] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--solo | --only-tracks ID[,ID...]] [--overwrite | --keep-both] [--report [--loudness]]\n"
     "kj-headless render PROJECT FOLDER --stereo --tracks all|ID[,ID...] [--effects before|after|both] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--format pcm16|pcm24|float32] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--keep-both] [--report]\n"
     "kj-headless render-to-audio PROJECT TRACK|GROUP|master [--before-effects] [--range START_TICK END_TICK | --section NAME] [--items ITEM[,ITEM...]] [--cut-tail] [--rate HZ] [--name NAME] [--asset-only] [--mute-original] [--report]\n"
-    "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo]\n"
-    "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] [--only-tracks ID[,ID...]]\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] [--only-tracks ID[,ID...]] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] --table all|mix|TRACK[,TRACK...] [--bars-per-section BARS] [--analyzers all|ID[,ID...]]\n"
     "kj-headless graph PROJECT\n"
     "kj-headless bench PROJECT\n";
@@ -206,6 +206,8 @@ unsigned sample_rate(const std::string& value) {
     return rate;
 }
 
+std::vector<kj::TrackId> track_ids(std::string_view rest, std::size_t limit);
+
 void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
     using namespace kj;
     RenderConfig config;
@@ -222,6 +224,8 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
             std::istringstream ids(list);
             if (list != "all") for (std::string id; std::getline(ids, id, ',');) tracks->channels.push_back(number(id));
             if (list != "all" && tracks->channels.empty()) throw Error(ErrorCode::invalid, "Expected all or track and group IDs");
+        } else if (option == "--only-tracks" && config.tracks.empty() && args.size() - index >= 2) {
+            config.tracks = track_ids(args[++index], listening_table_max_rows);
         } else if (option == "--effects" && !set_effects && tracks && args.size() - index >= 2) {
             const auto& effects = args[++index];
             if (effects != "before" && effects != "after" && effects != "both")
@@ -268,6 +272,8 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
         throw Error(ErrorCode::invalid, "--silence-db requires --tail trim");
     if (options.measure && !report) throw Error(ErrorCode::invalid, "--loudness requires --report");
     validate_wave_options(options, config.production_stereo);
+    if (!config.tracks.empty() && tracks) throw Error(ErrorCode::invalid, "Choose --tracks or --only-tracks, not both");
+    if (!config.tracks.empty() && options.solo) throw Error(ErrorCode::invalid, "Choose --solo or --only-tracks, not both");
     if (tracks && !config.production_stereo) throw Error(ErrorCode::invalid, "--tracks requires --stereo");
     if (tracks && replace) throw Error(ErrorCode::invalid, "--tracks writes a new folder. Use --keep-both instead of --overwrite");
     if (tracks && options.measure) throw Error(ErrorCode::invalid, "--loudness measures one file, not separate tracks");
@@ -487,6 +493,8 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         const auto& option = args[index];
         if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
         else if (option == "--section" && !section && !config.range && index + 1 < args.size()) section = args[++index];
+        else if (option == "--only-tracks" && config.tracks.empty() && index + 1 < args.size())
+            config.tracks = track_ids(args[++index], listening_table_max_rows);
         else if (option == "--bars" && !bars) bars = true;
         else if (option == "--events" && !events) events = true;
         else if (option == "--analyzers" && !list && index + 1 < args.size()) list = args[++index];
@@ -498,7 +506,7 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         else throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete analyze option: " + option);
     }
     if (table) {
-        if (bars || events || compare || stems)
+        if (bars || events || compare || stems || !config.tracks.empty())
             throw Error(ErrorCode::invalid, "--table takes only --analyzers, --bars-per-section and a range");
         const auto project = load_music(args[1]);
         if (section) config.range = section_range(project, *section);
@@ -514,6 +522,7 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         return;
     }
     if (table_bars) throw Error(ErrorCode::invalid, "--bars-per-section needs --table");
+    if (!config.tracks.empty() && stems) throw Error(ErrorCode::invalid, "Choose --only-tracks or --stems, not both");
     if (!list) throw Error(ErrorCode::invalid, "--bars, --events, --compare and --stems need --analyzers");
     const auto analyzers = parse_listening_analyzers(*list);
     // Production stereo streams block by block, so it is bounded by the local export limit rather than the
@@ -1000,13 +1009,24 @@ int run(const std::vector<std::string>& args) {
     } else if (op == "analyze" && size >= 3 &&
                (std::ranges::find(args, "--analyzers") != args.end() || std::ranges::find(args, "--table") != args.end())) {
         listen_to(args, devices);
-    } else if (op == "analyze" && size >= 2 &&
-               (args.back() == "--stereo" ? size == 3 || size == 5 : size == 2 || size == 4)) {
+    } else if (op == "analyze" && size >= 2) {
         RenderConfig config;
-        config.production_stereo = args.back() == "--stereo";
+        std::optional<std::string> section;
+        std::size_t index = 2;
+        if (size >= 4 && !args[2].starts_with("--")) {
+            config.range = TickRange{tick(args[2]), tick(args[3])};
+            index = 4;
+        }
+        for (; index < size; ++index) {
+            const auto& option = args[index];
+            if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
+            else if (option == "--section" && !section && !config.range && index + 1 < size) section = args[++index];
+            else if (option == "--only-tracks" && config.tracks.empty() && index + 1 < size)
+                config.tracks = track_ids(args[++index], listening_table_max_rows);
+            else throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete analyze option: " + option);
+        }
         const auto project = load_music(args[1]);
-        if (size >= 4)
-            config.range = args[2] == "--section" ? section_range(project, args[3]) : TickRange{tick(args[2]), tick(args[3])};
+        if (section) config.range = section_range(project, *section);
         const auto signal = render_signal(project, config, devices);
         if (config.production_stereo) write_stereo_analysis(signal);
         else write_analysis(signal);

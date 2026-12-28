@@ -28,6 +28,9 @@ func (c *catalog) submission(method obj) *definition {
 	if d.props["run_id"] != nil {
 		dict(d.props["run_id"])["description"] = "a finished preview of kj_run_script, instead of operations"
 	}
+	if d.props["tracks"] != nil {
+		dict(d.props["tracks"])["description"] = "hear only these tracks (with their parents, groups, sends and sidechain keys), without changing the project"
+	}
 	d.run = func(ctx context.Context, a obj) (obj, live.Error) {
 		opName := get(method, "name")
 		var records []string
@@ -120,6 +123,13 @@ func (c *catalog) submission(method obj) *definition {
 				return nil, e
 			}
 			parts = append(parts, run)
+		}
+		if a["tracks"] != nil {
+			tracks, e := encodeField("tracks")
+			if e != nil {
+				return nil, e
+			}
+			parts = append(parts, "tracks", tracks)
 		}
 		for _, flag := range []string{"bars", "events"} {
 			if _, ok := a[flag].(bool); !ok && a[flag] != nil {

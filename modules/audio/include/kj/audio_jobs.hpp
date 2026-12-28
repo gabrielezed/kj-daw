@@ -20,6 +20,11 @@ struct RenderSource {
     std::string checkpoint{};
 };
 
+struct RenderTrack {
+    TrackId id;
+    std::string name;
+};
+
 struct RenderDescription {
     std::string session, candidate;
     std::uint64_t base_revision;
@@ -33,6 +38,7 @@ struct RenderDescription {
     std::uint64_t effect_tail_frames{};
     bool effect_tail_truncated{};
     std::string checkpoint{};
+    std::vector<RenderTrack> tracks{};
 };
 
 // ANALYSIS-001 (ADR-040): listening analyzers for an analysis job. They measure the whole render, optionally per
