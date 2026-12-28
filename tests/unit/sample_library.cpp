@@ -14,6 +14,8 @@
 #include <random>
 #include <sstream>
 #include <thread>
+#include <tuple>
+#include <utility>
 
 namespace {
 using namespace kj;
@@ -388,4 +390,26 @@ TEST_CASE("A search asks for tags and counts what it cannot tell", "[unit][persi
     CHECK(found("RISE confidence:100 tempo:45") == "Rise, 0");
     for (const auto* wrong : {"colour:red", "kind:drum", "key:H", "transpose:7", "tempo:", "tempo:9-1", "length:2", "root:x", "confidence:101", "tempo:-"})
         CHECK(failure([&] { static_cast<void>(library.list({wrong, {}})); }) == ErrorCode::invalid);
+}
+
+TEST_CASE("The local user can find the file of a sound, and changes are counted", "[unit][persistence]") {
+    const Place place;
+    const auto hit = place.write("Kit/Hit.wav", 0.5f);
+    SampleLibrary library(place.own, place.data);
+    auto seen = library.changes();
+    const auto changed = [&] { return std::exchange(seen, library.changes()) != seen; };
+    library.add_folder(place.path / "Kit");
+    CHECK(changed());
+    library.scan();
+    CHECK(changed());
+    CHECK(library.file(hit) == place.path / "Kit/Hit.wav");
+    CHECK(library.file(std::string(64, '0')).empty());
+    library.set_tag(hit, "kind", "loop");
+    CHECK(changed());
+    library.analyze();
+    CHECK(changed());
+    static_cast<void>(library.list());
+    CHECK_FALSE(changed());
+    fs::remove(place.path / "Kit/Hit.wav");
+    CHECK(library.file(hit).empty());
 }

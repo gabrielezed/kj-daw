@@ -14,6 +14,7 @@
 #include "../components/KeyWatch.hpp"
 #include "../components/KeysLamp.hpp"
 #include "AssetLibrary.hpp"
+#include "LibraryPanel.hpp"
 #include "AudioRenderPanel.hpp"
 #include "FolderList.hpp"
 #include "RecoveryPanel.hpp"
@@ -42,7 +43,7 @@ enum Action {
     live_enable, live_review, live_review_import, live_review_file, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
-    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
+    mixer_view, export_reference_wave, assets_view, import_audio, library_view, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, plugin_folders, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties, relations_view,
@@ -69,6 +70,8 @@ public:
     void request_replace(std::function<void()> continuation);
     void request_app_close(std::function<void()> continuation);
     void stop_live();
+    // Turns local access on when the musician chose that for each start.
+    void start_live();
     // PERSIST-002: keeps recovery copies of unsaved work in this folder and offers the ones that an ended KJ left there.
     void set_autosave(std::filesystem::path folder);
     // AUDIO-005: writes takes below this folder and offers the ones that an ended KJ left there.
@@ -82,6 +85,8 @@ public:
     // Opens a project and its plug-ins without blocking the message thread. Editing, playback and live requests
     // wait until it has finished.
     void open(const juce::File& file, Startup startup = {});
+    // A start without a file: the project used last when the musician chose that, otherwise the new one already here.
+    void open_at_start(Startup startup);
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     void verify_export_close(Project, WaveDestination);
     bool capture(const juce::File& folder);
@@ -126,8 +131,9 @@ public:
     struct SampleHost {
         FolderHost folders;
         std::function<void()> rescan, open_own;
+        SampleLibrary* library{}; // For the Library tab. It must outlive the workspace.
     };
-    void set_sample_host(SampleHost host) { sample_host = std::move(host); }
+    void set_sample_host(SampleHost);
     // Dedicated device panels. They must outlive the workspace.
     void set_device_panels(const DevicePanels& panels) { instrument_editor.panels = device_panels = &panels; }
     // The host's offers changed: load the plug-ins the open project needs.
@@ -220,6 +226,7 @@ private:
     juce::Component::SafePointer<juce::AlertWindow> connection_dialog, import_dialog, file_review;
     std::string prompted_ticket, prompted_import_id, prompted_file_id;
     void update_notifications();
+    void set_notifications(bool);
     juce::TextButton live_request{"Review Connection"};
     void show_live_request();
     juce::Label editor_wait;
@@ -244,6 +251,8 @@ private:
     PatternLibrary patterns{state, theme};
     ChannelRack rack{state, theme};
     AssetLibrary assets{state, theme};
+    std::unique_ptr<LibraryPanel> sounds;
+    void add_library_sound(const LibrarySound&, bool on_track);
     std::unique_ptr<juce::CallOutBox> properties_popup;
     void request_editor_close(bool effect, bool discard, std::function<void()> resume = {});
     void service_editor(EditorSession&, bool effect);
@@ -335,6 +344,8 @@ private:
     void set_autosave_minutes(int);
     juce::File projects_folder() const; // Holds one folder for each project that an agent saves first.
     void set_projects_folder(const juce::File&); // Empty for the default.
+    bool opens_last() const;
+    void set_opens_last(bool);
     void tick_autosave();
     void find_unsaved_work(bool asked);
     void show_unsaved_work(std::vector<AutosaveInfo>);
@@ -399,7 +410,7 @@ private:
     juce::TextButton play_button{"Play"}, stop_button{"Stop"}, take_button{"Record"}, click_button{"Click"}, add_button{"+ Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
         record_button{"Step"},
-        piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},
+        piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"}, library_button{"Library"},
         conductor_button{"Conductor"}, audio_button{"Audio"};
     LampButton punch_button{theme, "PUNCH", "Punch: record only inside the time selection, with up to one bar before it"},
         loop_button{theme, "LOOP", "Loop recording: repeat the time selection and keep every pass as a take"};
@@ -445,7 +456,7 @@ private:
     bool dark{true};
     bool show_piano{true};
     bool show_patterns{};
-    bool show_assets{};
+    bool show_assets{}, show_library{};
     bool show_mixer{};
     bool dock_mixer{};
     int dock_height{default_dock_height};
