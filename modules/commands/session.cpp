@@ -1249,6 +1249,14 @@ struct Apply {
         if (!cmd.bypass && devices.effect(slot.type)) check_effect(slot.type, slot.value);
         slot.bypass = cmd.bypass;
     }
+    void operator()(const BypassEffects& cmd) {
+        if (!cmd.channel) {
+            project.master_effects_bypass = cmd.bypass;
+            return;
+        }
+        const auto group = std::ranges::find(project.groups, GroupId{cmd.channel}, &Group::id);
+        (group != project.groups.end() ? group->effects_bypass : get(project.tracks, TrackId{cmd.channel}).effects_bypass) = cmd.bypass;
+    }
     void operator()(const SetInsertKey& cmd) {
         auto& slot = processor_slot(cmd.channel, cmd.slot);
         if (!cmd.key.channel) {

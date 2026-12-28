@@ -7,6 +7,7 @@
 #include <kj/devices.hpp>
 #include <kj/assets.hpp>
 #include <optional>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -196,6 +197,11 @@ struct Insert {
     bool operator==(const Insert&) const = default;
 };
 
+// The effects of a channel that sound: none while its whole chain is bypassed (ADR-103), and never one that is itself.
+inline auto sounding(const std::vector<Insert>& inserts, bool chain_bypass) {
+    return inserts | std::views::filter([chain_bypass](const Insert& insert) { return !chain_bypass && !insert.bypass; });
+}
+
 // AUTO-001 parameter automation. A lane holds breakpoints in project ticks with linear
 // interpolation between them and the first and last values held outside. Slot zero addresses
 // the channel mixer: "gain" in centi-dB and, on tracks, "pan" in permille. With the prefix
@@ -224,6 +230,7 @@ struct Group {
     int gain{};
     std::vector<Insert> inserts{};
     std::vector<Automation> automation{};
+    bool effects_bypass{}; // The whole chain (ADR-103). Every insert keeps its own switch.
     bool operator==(const Group&) const = default;
 };
 
@@ -309,6 +316,7 @@ struct Track {
     std::vector<AudioRegion> regions{};
     std::vector<Automation> automation{};
     TrackRole role{};
+    bool effects_bypass{}; // The whole chain (ADR-103). Every insert keeps its own switch.
     bool operator==(const Track&) const = default;
 };
 
@@ -331,6 +339,7 @@ struct Project {
     // Inserts on the master bus, applied after group summing and before the master gain. Channel ID 0.
     std::vector<Insert> master_inserts{};
     std::vector<Automation> master_automation{};
+    bool master_effects_bypass{};
     // Ordered by start, then ID.
     std::vector<Marker> markers{};
     std::vector<Relation> relations{}; // Ordered by ID.

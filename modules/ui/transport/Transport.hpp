@@ -951,6 +951,7 @@ private:
         std::array<std::pair<SendId, std::size_t>, playback_max_tracks * max_sends> sends{}; // And its group.
         std::array<float, max_groups> groups_from{}, groups_target{};
         std::array<float, playback_max_tracks> polarity_from{}, polarity_target{};
+        std::array<float, playback_max_tracks + max_groups + 1> effects_from{}, effects_target{}; // As MixRamp::effects_from.
         float master_from{}, master_target{};
         ItemRamp item{};
         unsigned ramp_elapsed{}, ramp_frames{}, clip_frames{};
@@ -1229,6 +1230,12 @@ private:
             for (std::size_t i = 0; i < live.mix.groups.size(); ++i)
                 retarget(work.groups_from[i], work.groups_target[i], group_level(live.mix, i, level));
             retarget(work.master_from, work.master_target, master_level(live.mix, level));
+            const auto effects = [&](std::size_t node, const ChainSwitch& chain) {
+                retarget(work.effects_from[node], work.effects_target[node], effects_level(chain));
+            };
+            for (std::size_t i = 0; i < channels; ++i) effects(i, live.mix.routes[i].effects);
+            for (std::size_t i = 0; i < live.mix.groups.size(); ++i) effects(channels + i, live.mix.groups[i].effects);
+            effects(channels + live.mix.groups.size(), live.mix.master_effects);
             // The moving item keeps its place after the gesture, until it has returned to its own gain.
             if (!same_schedule) work.item = {};
             if (level.target == LevelPreview::Target::item && level.index < plan.regions.size() && work.item.index != level.index) {
@@ -1265,7 +1272,8 @@ private:
                     {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames,
                      std::span<const SendLevel>(work.sends_from).first(channels * max_sends),
                      std::span(work.groups_from).first(live.mix.groups.size()), level, work.item,
-                     std::span<const float>(work.polarity_from).first(channels)}, tap.get())) {
+                     std::span<const float>(work.polarity_from).first(channels),
+                     std::span<const float>(work.effects_from).first(channels + live.mix.groups.size() + 1)}, tap.get())) {
                 // The compensation no longer matches the processors. Suppress the callback, hold the
                 // cursor and invalidate the epoch.
                 continuous = false;

@@ -14,8 +14,8 @@
 namespace kj {
 namespace {
 
-bool active(const std::vector<Insert>& inserts) {
-    return std::ranges::any_of(inserts, [](const Insert& slot) { return !slot.bypass; });
+bool active(const std::vector<Insert>& inserts, bool bypass) {
+    return !std::ranges::empty(sounding(inserts, bypass));
 }
 
 bool rides_gain(const std::vector<Automation>& lanes) {
@@ -46,18 +46,18 @@ std::set<TrackId> playing_tracks(const Project& project) {
 
 // Whether the files add up to the mix: every sound is in one file, and what it passes outside its file is unchanged.
 bool adds_up(const Project& project, const std::set<TrackId>& audible, const std::set<std::uint64_t>& written) {
-    if (project.master_gain || active(project.master_inserts) || rides_gain(project.master_automation)) return false;
+    if (project.master_gain || active(project.master_inserts, project.master_effects_bypass) || rides_gain(project.master_automation)) return false;
     const auto audibility = track_audibility(project);
     const auto playing = playing_tracks(project);
     const auto passes = [](const Track& track) {
-        return !track.mix.gain && !track.mix.pan && !active(track.inserts) &&
+        return !track.mix.gain && !track.mix.pan && !active(track.inserts, track.effects_bypass) &&
             std::ranges::none_of(track.automation, [](const Automation& lane) { return !lane.slot.value && (lane.parameter == "gain" || lane.parameter == "pan"); });
     };
     // For each track, in preorder: a file that already holds it, and whether its sound reaches the master unchanged.
     std::map<std::uint64_t, bool> held, unchanged;
     for (const auto& group : project.groups) {
         held[group.id.value] = written.contains(group.id.value);
-        unchanged[group.id.value] = !group.gain && !active(group.inserts) && !rides_gain(group.automation);
+        unchanged[group.id.value] = !group.gain && !active(group.inserts, group.effects_bypass) && !rides_gain(group.automation);
     }
     std::set<std::uint64_t> sent;
     for (std::size_t i = 0; i < project.tracks.size(); ++i) {

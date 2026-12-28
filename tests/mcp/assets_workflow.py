@@ -393,6 +393,7 @@ async def routing_entities(tool, base, track):
         op("inserts.add", channel=track, type="kj.drive", value=600),
         op("inserts.add", channel=group, type="kj.drive", value=300),
         op("inserts.add", channel="0", type="kj.drive", value=150),
+        op("inserts.bypass-all", channel=group, bypass=1),
         op("automation.set", channel=track, slot="0", parameter="gain",
            points=[{"tick": 0, "value": -300}, {"tick": 960, "value": 0}]),
         op("devices.assign-instrument", track=child, type="kj.poly-synth"),

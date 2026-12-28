@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- #252: a lamp beside **FX**, in the track header and in the mixer, bypasses all the effects of a track, a group or the master with one click, also while the song plays. A second click brings them back as they were: an effect that was off stays off. **Chain** in the FX panel does the same. Agents use `inserts.bypass-all`. Projects are saved in format 31 ([ADR-103](docs/decisions/0103-one-switch-for-a-whole-chain.md)).
 - #245: an open plug-in window with changes no longer stops an agent from rendering or measuring. The agent hears the saved settings and is told which windows it did not hear. An export asks whether to apply the changes first. When an edit has to wait, KJ names the track, the slot and the plug-in, and the footer shows which agent waits, with **Apply** and **Close** ([ADR-100](docs/decisions/0100-open-plug-in-windows-and-agents.md)).
 - #243: agents can measure the loudness and peaks of a whole song without a file, also for changes that nobody has committed (`kj_analyze_tracks` with `mix_only` and `operations`, `analyze --table mix`). Two minutes with 40 effects now fit in one render, and a range that is too long is answered with the longest one that fits.
 - #228: shorter replies for agents. `inserts` finds an effect among all tracks in one read, `instruments` lists only what differs from the defaults, `short` returns a brief receipt, and `detail: "short"` sends repeated choices once. Clients that do not ask get the same replies as before ([ADR-099](docs/decisions/0099-short-replies.md)).

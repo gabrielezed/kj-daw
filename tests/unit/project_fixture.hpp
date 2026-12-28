@@ -254,6 +254,7 @@ inline const std::map<std::string, std::string> samples{
     {"inserts.remove", "{track} {gate}"},
     {"inserts.move", "{track} {gate} 0"},
     {"inserts.bypass", "{track} {gate} 1"},
+    {"inserts.bypass-all", "{track} 1"},
     {"inserts.set-key", "{track} {compressor} {other} 0"},
     {"inserts.set-notes", "{track} {envelope} {other}"},
     {"inserts.set", "{track} {scalar} 0"},

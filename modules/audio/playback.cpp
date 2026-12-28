@@ -177,6 +177,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
         plan.boundaries.push_back({0, loop.milli_bpm, loop.meter});
     }
     plan.effects = devices.effects();
+    plan.runs_bypassed = !offline;
     plan.historical_type = devices.historical().type;
     plan.default_type = devices.default_type();
     plan.historical_scale = devices.historical().live_scale;
@@ -271,7 +272,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
         const auto effects = [&] {
             if (plan.tracks.empty() || plan.tracks.back() != track.id) return;
             std::uint64_t chain{};
-            prepare_effects(plan, project, track.id.value, track.inserts, devices, preview != nullptr, offline, stop,
+            prepare_effects(plan, project, track.id.value, track.inserts, track.effects_bypass, devices, preview != nullptr, offline, stop,
                             domain, chain, bindings);
             track_tails.emplace_back(&track, chain);
         };
@@ -315,11 +316,11 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
         std::uint64_t input{}, chain{};
         for (const auto& [track, tail] : track_tails)
             if (track->output == group.id || find_send(*track, group.id)) input = std::max(input, tail);
-        prepare_effects(plan, project, group.id.value, group.inserts, devices, preview != nullptr, offline, stop, domain, chain, bindings);
+        prepare_effects(plan, project, group.id.value, group.inserts, group.effects_bypass, devices, preview != nullptr, offline, stop, domain, chain, bindings);
         master_input = std::max(master_input, input + chain);
     }
     std::uint64_t master_chain{};
-    prepare_effects(plan, project, 0, project.master_inserts, devices, preview != nullptr, offline, stop, domain, master_chain, bindings);
+    prepare_effects(plan, project, 0, project.master_inserts, project.master_effects_bypass, devices, preview != nullptr, offline, stop, domain, master_chain, bindings);
     if (master_input + master_chain > cap) plan.effect_tail_truncated = true;
     plan.effect_tail = std::min(cap, master_input + master_chain);
     if (!plan.effect_lanes.empty()) plan.frames += plan.effect_tail;
@@ -574,7 +575,7 @@ std::uint64_t chain_latency(std::vector<EffectStage>& chain, std::vector<KeyFeed
 // ADR-031 serial plan: every track enters its chain at residual delay zero. Each group input edge is
 // delayed up to the slowest of its main and send inputs, and each master input edge up to the slowest
 // direct track or group path. The master chain then adds its own latency to give D.
-void compensate(MixPlan& mix, CompensationPool* pool) {
+void compensate(MixPlan& mix, CompensationPool* pool, bool switches) {
     const auto channels = mix.routes.size();
     const auto heard = [&](std::size_t node) {
         return node < channels ? mix.routes[node].chain_latency
@@ -637,8 +638,20 @@ void compensate(MixPlan& mix, CompensationPool* pool) {
         if (key.delay) key.delay_line = line(key.delay);
         if (key.wait) key.wait_line = line(key.wait);
     }
+    // The dry side of every chain that a musician may switch while it plays, also of one that is on now: a line that is
+    // already filled is what makes the switch seamless.
+    std::uint64_t waiting = 0;
+    const auto dry = [&](ChainSwitch& effects, std::uint64_t delay) {
+        if (!switches || !delay) return;
+        effects.line = state->lines.size();
+        waiting += delay;
+        state->lines.push_back({delay, std::vector<float>(delay), std::vector<float>(delay)});
+    };
+    for (auto& route : mix.routes) dry(route.effects, route.chain_latency - route.input_latency);
+    for (auto& group : mix.groups) dry(group.effects, group.chain_latency);
+    dry(mix.master_effects, mix.master_chain_latency);
     if (pool) {
-        const auto bytes = total * 2 * sizeof(float);
+        const auto bytes = (total + waiting) * 2 * sizeof(float);
         if (!pool->reserve(bytes))
             throw RenderLimitError("compensationPoolBytes", std::to_string(pool->used() + bytes),
                                    std::to_string(pool->capacity()));
@@ -650,19 +663,20 @@ void compensate(MixPlan& mix, CompensationPool* pool) {
 } // namespace
 
 bool same_compensation(const MixPlan& a, const MixPlan& b) noexcept {
-    if (a.latency != b.latency || a.routes.size() != b.routes.size() || a.groups.size() != b.groups.size()) return false;
+    if (a.latency != b.latency || a.master_chain_latency != b.master_chain_latency || a.master_effects.line != b.master_effects.line || a.routes.size() != b.routes.size() || a.groups.size() != b.groups.size()) return false;
     for (std::size_t i = 0; i < a.routes.size(); ++i) {
         const auto& x = a.routes[i];
         const auto& y = b.routes[i];
         // A line also belongs to its send, so the signal of a removed one never plays into another group.
         if (x.output_delay != y.output_delay || x.output_line != y.output_line || x.parent != y.parent ||
-            x.input_latency != y.input_latency || x.own_line != y.own_line ||
+            x.input_latency != y.input_latency || x.own_line != y.own_line || x.chain_latency != y.chain_latency || x.effects.line != y.effects.line ||
             !std::ranges::equal(x.sends, y.sends, [](const SendRoute& p, const SendRoute& q) {
                 return p.delay == q.delay && p.line == q.line && (!p.delay || (p.id == q.id && p.group == q.group));
             })) return false;
     }
     for (std::size_t i = 0; i < a.groups.size(); ++i)
-        if (a.groups[i].output_delay != b.groups[i].output_delay || a.groups[i].output_line != b.groups[i].output_line)
+        if (a.groups[i].output_delay != b.groups[i].output_delay || a.groups[i].output_line != b.groups[i].output_line ||
+            a.groups[i].chain_latency != b.groups[i].chain_latency || a.groups[i].effects.line != b.groups[i].effects.line)
             return false;
     return std::ranges::equal(a.keys, b.keys, [](const KeyFeed& x, const KeyFeed& y) {
         return x.source == y.source && x.pre == y.pre && x.delay == y.delay && x.wait == y.wait &&
@@ -692,10 +706,9 @@ CompensationPool& live_compensation_pool() noexcept {
 
 MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force_production, CompensationPool* pool) {
     MixPlan mix{{}, linear_gain(project.master_gain)};
-    const auto chain = [&](std::uint64_t owner, const std::vector<Insert>& slots) {
+    const auto chain = [&](std::uint64_t owner, const std::vector<Insert>& slots, bool bypass) {
         std::vector<EffectStage> stages;
-        for (const auto& slot : slots) {
-            if (slot.bypass) continue;
+        for (const auto& slot : sounding(slots, bypass && !plan.runs_bypassed)) {
             if (!slot.state.type.empty()) {
                 const auto lane = std::ranges::find_if(plan.effect_lanes, [&](const auto& item) {
                     return item->owner == owner && item->slot == slot.id;
@@ -726,8 +739,10 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     };
     if (project.groups.size() > max_groups) throw Error(ErrorCode::limit, "Group budget exceeded");
     for (const auto& group : project.groups)
-        mix.groups.push_back({group.id, linear_gain(group.gain), chain(group.id.value, group.inserts)});
-    mix.master_chain = chain(0, project.master_inserts);
+        mix.groups.push_back({group.id, linear_gain(group.gain), chain(group.id.value, group.inserts, group.effects_bypass)});
+    for (std::size_t i = 0; i < mix.groups.size(); ++i) mix.groups[i].effects.bypass = project.groups[i].effects_bypass;
+    mix.master_chain = chain(0, project.master_inserts, project.master_effects_bypass);
+    mix.master_effects.bypass = project.master_effects_bypass;
     const auto destination = [&](GroupId id) -> std::size_t {
         if (!id.value) return max_groups;
         const auto found = std::ranges::find(mix.groups, id, &GroupMix::id);
@@ -760,7 +775,8 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         route.inverted = track.mix.inverted;
         for (const auto& send : track.sends)
             route.sends.push_back({send.id, destination(send.destination), {}, send.gain, send.pre, send.enabled});
-        route.chain = chain(track.id.value, track.inserts);
+        route.chain = chain(track.id.value, track.inserts, track.effects_bypass);
+        route.effects.bypass = track.effects_bypass;
         route.silent = audible.muted || audible.soloed_out;
         route.static_gain = track.mix.gain;
         route.static_pan = track.mix.pan;
@@ -806,7 +822,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
                 mix.order.push_back(mix.routes.size() + static_cast<std::size_t>(group - mix.groups.begin()));
         }
     }
-    compensate(mix, pool);
+    compensate(mix, pool, plan.runs_bypassed);
     // Processor parameters follow the arrangement position their stage hears.
     const auto drive = [&](std::vector<ParameterAutomation>& into, ProcessorLane& device, std::string_view written,
                            const Automation& lane, const DeviceState& state) -> ParameterAutomation& {
@@ -1098,6 +1114,26 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             }
         }
     };
+    // Runs a chain, or its dry input where the whole chain is bypassed (ADR-103). `node` counts as in MixRamp::effects_from.
+    const auto run_chain = [&](const std::vector<EffectStage>& chain, const ChainSwitch& effects, std::size_t node,
+                               std::span<float> a, std::span<float> b, const auto& stage) {
+        const auto to = effects_level(effects);
+        const auto from = smoothing && node < ramp.effects_from.size() ? ramp.effects_from[node] : to;
+        const bool blended = to != 1.0f || from != 1.0f, waits = effects.line != no_delay_line;
+        auto dry_left = std::span(work.dry_left).first(a.size()), dry_right = std::span(work.dry_right).first(b.size());
+        if (!chain.empty() && (blended || waits)) {
+            std::ranges::copy(a, dry_left.begin());
+            std::ranges::copy(b, dry_right.begin());
+            if (waits) lines[effects.line].process(dry_left, dry_right);
+        }
+        for (std::size_t i = 0; i < chain.size(); ++i) stage(i);
+        if (chain.empty() || !blended) return;
+        for (std::size_t j = 0; j < a.size(); ++j) {
+            const auto level = smoothing ? std::lerp(from, to, position(j)) : to;
+            a[j] = level == 0.0f ? dry_left[j] : std::lerp(dry_left[j], a[j], level);
+            b[j] = level == 0.0f ? dry_right[j] : std::lerp(dry_right[j], b[j], level);
+        }
+    };
     const auto play_track = [&](std::uint16_t channel) {
         const auto track_t0 = now();
         const auto& route = mix.routes[channel];
@@ -1142,7 +1178,11 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         const bool stereo = plugin || audio || wide;
         const bool delayed = route.delayed();
         const bool folder = route.folder != no_channel;
-        if (!folder && !stereo && !delayed && !route.tapped && !pre_fader && work.sources.empty() && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) return;
+        if (!folder && !stereo && !delayed && !route.tapped && !pre_fader && work.sources.empty() && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) {
+            // The effects start afresh when the channel is heard again, and so does their dry side.
+            if (route.effects.line != no_delay_line) lines[route.effects.line].reset();
+            return;
+        }
         auto mono = std::span(work.mono).first(left.size());
         std::ranges::fill(mono, 0.0f);
         auto other = stereo || folder ? std::span(work.right).first(left.size()) : mono;
@@ -1228,11 +1268,11 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         }
         capture(work.sources, channel, mono, other);
         if constexpr (Profiled) record(profile->track_node[channel], track_t0, true);
-        for (std::size_t stage_idx = 0; stage_idx < route.chain.size(); ++stage_idx) {
+        run_chain(route.chain, route.effects, channel, mono, other, [&](std::size_t stage_idx) {
             const auto stage_t0 = now();
             apply(route.chain[stage_idx], mono, other);
             if constexpr (Profiled) record(profile->track_insert_nodes[channel][stage_idx], stage_t0, true);
-        }
+        });
         if (route.tapped) {
             // The solo of another track silences this one in the mix, not in what it drives.
             const bool soloed_out = route.silent && !route.muted;
@@ -1317,11 +1357,11 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         auto a = std::span(work.buses[index].left).first(left.size());
         auto b = std::span(work.buses[index].right).first(right.size());
         capture(work.sources, mix.routes.size() + index, a, b);
-        for (std::size_t stage_idx = 0; stage_idx < group.chain.size(); ++stage_idx) {
+        run_chain(group.chain, group.effects, mix.routes.size() + index, a, b, [&](std::size_t stage_idx) {
             const auto stage_t0 = now();
             apply(group.chain[stage_idx], a, b);
             if constexpr (Profiled) record(profile->group_insert_nodes[index][stage_idx], stage_t0, true);
-        }
+        });
         const auto group_t0 = now();
         StereoLevel peak;
         const auto lag = group.input_latency + group.chain_latency;
@@ -1369,11 +1409,11 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         }
     }
     capture(work.sources, mix.routes.size() + mix.groups.size(), left, right);
-    for (std::size_t stage_idx = 0; stage_idx < mix.master_chain.size(); ++stage_idx) {
+    run_chain(mix.master_chain, mix.master_effects, mix.routes.size() + mix.groups.size(), left, right, [&](std::size_t stage_idx) {
         const auto stage_t0 = now();
         apply(mix.master_chain[stage_idx], left, right);
         if constexpr (Profiled) record(profile->master_insert_nodes[stage_idx], stage_t0, true);
-    }
+    });
     const auto master_t0 = now();
     const auto master = master_level(mix, ramp.preview);
     const auto master_from = mix.master_curve.empty() ? 1.0f : curve_gain(mix.master_curve.at(behind(first, mix.latency)));

@@ -248,6 +248,44 @@ void verify_effect_edits(const DeviceCatalog& catalog) {
     require(std::abs(level() - before) < .5f, "The compressed sound did not come back");
 }
 
+// ADR-103: the whole chain off and on again. The effects go on running, so nothing restarts and nothing moves in time.
+void verify_chain_switch(const DeviceCatalog& catalog) {
+    Setup setup = with({SetDeviceParameter{track, "amp-sustain", 100.0}, AddInsert{track.value, "kj.compressor", 0}}, {note(0, 9'000, 48)});
+    const auto play_with = [&](int blocks, const Script& script) {
+        Live live(catalog, setup);
+        const auto slot = live.state.project->tracks.front().inserts.front().id;
+        const auto change = [&](std::string id, ParameterValue value) { return SetInsertParameter{track.value, slot, std::move(id), std::move(value)}; };
+        live.edit({change("threshold", -40.0), change("release", 2'500.0), change("auto-release", false), change("lookahead", std::int32_t{2})});
+        live.transport.seek({0});
+        live.stream.clear();
+        live.run(100);
+        script(live);
+        live.run(blocks - static_cast<int>(live.stream.size() / block));
+        return std::move(live.stream);
+    };
+    const auto wet = play_with(300, [](Live&) {});
+    const auto heard = play_with(300, [&](Live& live) {
+        const auto schedules = live.transport.schedule_count();
+        const auto devices = live.transport.domain().peak();
+        live.edit({BypassEffects{track.value, true}});
+        live.run(100);
+        live.undo();
+        live.run(5);
+        require(live.transport.schedule_count() == schedules && live.transport.domain().peak() == devices, "The switch restarted a device");
+    });
+    const auto part = [](const std::vector<float>& stream, std::size_t from, std::size_t count) { return std::span(stream).subspan(from * block, count * block); };
+    const auto loudest = [](std::span<const float> audio) {
+        float peak = 0;
+        for (const auto value : audio) peak = std::max(peak, std::abs(value));
+        return peak;
+    };
+    require(std::ranges::equal(part(heard, 0, 100), part(wet, 0, 100)), "The runs differ before the switch");
+    require(loudest(part(heard, 110, 80)) > 1.5f * loudest(part(wet, 110, 80)), "The bypassed chain still plays");
+    require(std::ranges::equal(part(heard, 205, 95), part(wet, 205, 95)), "The chain did not come back as if it had never been off");
+    const auto limit = 1.1f * steepest(part(heard, 110, 80));
+    require(steepest(part(heard, 98, 8)) < limit && steepest(part(heard, 198, 8)) < limit, "The switch clicked");
+}
+
 void verify_random_edits(const DeviceCatalog& catalog) {
     Live live(catalog, with({}, {note(0, 2'000, 40), note(100, 3'000, 47)}));
     std::minstd_rand random(64);
@@ -430,6 +468,7 @@ int verify_continuity() {
     check("note edits", verify_note_edits);
     check("parameter edits", verify_parameter_edits);
     check("effect edits", verify_effect_edits);
+    check("chain switch", verify_chain_switch);
     check("random edits", verify_random_edits);
     check("concurrent edits", verify_concurrent_edits);
     check("capacity", verify_capacity);

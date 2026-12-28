@@ -138,7 +138,7 @@ TEST_CASE("Compensation delays every mix edge to the slowest path", "[unit][audi
     CHECK(mix.latency == 43);
     CHECK(mix.compensated_channels == std::vector<std::uint16_t>{0});
     REQUIRE(mix.compensation);
-    CHECK(mix.compensation->lines.size() == 2);
+    CHECK(mix.compensation->lines.size() == 2 + 4); // Two edges, and the dry side of each chain (ADR-103).
     CHECK(same_compensation(mix, prepare_mix(*state.project, plan, true)));
 
     // Bypass adds zero: without inserts there is no delay work at all.

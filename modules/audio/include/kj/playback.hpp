@@ -194,6 +194,9 @@ struct PlaybackPlan {
     bool looping{};
     std::size_t processor_notes{}, control_events{};
     std::vector<const EffectProvider*> effects{};
+    // Live schedules run the effects of a bypassed chain too, so that its switch neither restarts nor clicks (ADR-103).
+    // Renders leave them out.
+    bool runs_bypassed{};
     std::vector<PreparedRegion> regions{};
     std::vector<std::shared_ptr<ProcessorLane>> effect_lanes{};
     std::vector<NoteFeed> note_feeds{};
@@ -323,12 +326,19 @@ struct SendRoute {
 
 inline constexpr std::size_t no_channel = ~std::size_t{};
 
+// ADR-103: the switch of a whole chain. The dry signal waits as long as the chain takes, so nothing else moves in time.
+struct ChainSwitch {
+    bool bypass{};
+    std::size_t line{no_delay_line};
+};
+
 struct ChannelRoute {
     std::size_t output{max_groups};
     std::size_t parent{no_channel}; // The channel that this one plays into, instead of `output` (ADR-091).
     std::size_t folder{no_channel}; // Where the children of this channel are summed.
     std::vector<SendRoute> sends{}; // In the order of the track.
     std::vector<EffectStage> chain{};
+    ChainSwitch effects{};
     // How far the children trail the arrangement, and how far this channel does after its effects, children included.
     std::uint64_t input_latency{}, chain_latency{};
     std::size_t own_line{no_delay_line}; // Holds the channel's own material until its children arrive.
@@ -357,6 +367,7 @@ struct GroupMix {
     std::size_t output_line{no_delay_line};
     AutomationCurve gain_curve{}; // Centi-dB.
     bool tapped{};
+    ChainSwitch effects{};
 };
 
 struct StereoBlock { std::array<float, playback_block> left, right; };
@@ -377,6 +388,7 @@ struct MixPlan {
     std::vector<ChannelRoute> routes{};
     std::vector<GroupMix> groups{};
     std::vector<EffectStage> master_chain{}; // Before the master gain.
+    ChainSwitch master_effects{};
     // Total plug-in delay D: mix_stereo at frame F presents the arrangement at F - D.
     std::uint64_t latency{}, master_input_latency{}, master_chain_latency{};
     std::shared_ptr<Compensation> compensation{};
@@ -404,7 +416,7 @@ struct MixScratch {
     std::array<std::uint16_t, block_occurrences> next;
     std::array<std::uint32_t, block_occurrences> voice;
     std::array<float, playback_block> mono, right;
-    std::array<float, playback_block> edge_left, edge_right, send_left, send_right;
+    std::array<float, playback_block> edge_left, edge_right, send_left, send_right, dry_left, dry_right;
     // Besides the events of the block: one value per control and one end per held note when a schedule takes over.
     static constexpr std::size_t event_capacity = 576, control_capacity = 128, held_capacity = playback_max_simultaneous;
     std::array<ProcessorEvent, event_capacity> events;
@@ -433,6 +445,7 @@ StereoLevel track_level(const MixPlan&, std::size_t track, const LevelPreview& =
 constexpr std::size_t send_index(std::size_t track, std::size_t send) noexcept { return track * max_sends + send; }
 static_assert(send_index(playback_max_tracks - 1, max_sends - 1) <= 0xffff);
 inline float polarity_level(const ChannelRoute& route) noexcept { return route.inverted ? -1.0f : 1.0f; }
+inline float effects_level(const ChainSwitch& effects) noexcept { return effects.bypass ? 0.0f : 1.0f; }
 SendLevel send_level(const MixPlan&, std::size_t track, std::size_t send, const LevelPreview& = {}) noexcept;
 float group_level(const MixPlan&, std::size_t group, const LevelPreview& = {}) noexcept;
 float master_level(const MixPlan&, const LevelPreview& = {}) noexcept;
@@ -455,6 +468,8 @@ struct MixRamp {
     LevelPreview preview{};
     ItemRamp item{};
     std::span<const float> polarity_from{}; // By channel, so that a change of polarity does not click.
+    // How much of its effects each channel, then each group, then the master has. Empty starts at the target.
+    std::span<const float> effects_from{};
 };
 
 // With `until`, notes and audio items end there at the latest and later ones are left out.

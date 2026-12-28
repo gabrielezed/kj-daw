@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../components/ChainPower.hpp"
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
@@ -218,9 +219,14 @@ public:
             const auto y = row(i) + (size - 24) / 2;
             if (size < 26 || y < lane_top() || y + 24 > getHeight()) continue;
             if (visible == switches.size()) {
-                auto& pair = switches.emplace_back(std::make_unique<Switches>());
+                auto& pair = switches.emplace_back(std::make_unique<Switches>(theme));
                 addChildComponent(pair->fx);
                 pair->fx.onClick = [this, controls = pair.get()] { if (open_fx) open_fx(controls->id.value); };
+                addChildComponent(pair->power);
+                pair->power.onClick = [this, controls = pair.get()] {
+                    const Command command = BypassEffects{controls->id.value, controls->power.getToggleState()};
+                    perform([&, base = controls->base] { state.commit(std::span(&command, 1), base); });
+                };
                 for (auto* button : {&pair->mute, &pair->solo}) {
                     addChildComponent(button);
                     button->onClick = [this, controls = pair.get(), button] {
@@ -248,12 +254,14 @@ public:
             };
             bind(pair.mute, false, track.mix.mute, header_width - 56);
             bind(pair.solo, true, track.mix.solo, header_width - 29);
-            const auto active = std::ranges::count_if(track.inserts, [](const Insert& slot) { return !slot.bypass; });
+            const auto active = std::ranges::distance(sounding(track.inserts, track.effects_bypass));
             pair.fx.setBounds(header_width - 87, y, 28, 24);
             pair.fx.setVisible(true);
-            pair.fx.setToggleState(active > 0, juce::dontSendNotification);
+            pair.fx.show(track.inserts, track.effects_bypass);
+            pair.power.setBounds(header_width - 108, y, 20, 24);
+            pair.power.show(juce::String(track.name), track.inserts, track.effects_bypass);
             const auto summary = "FX chain " + juce::String(track.name) + ": " + juce::String(static_cast<int>(active)) + " of " +
-                                 juce::String(static_cast<int>(track.inserts.size())) + " active";
+                                 juce::String(static_cast<int>(track.inserts.size())) + " active" + (track.effects_bypass ? ", all bypassed" : "");
             pair.fx.setTitle(summary);
             pair.fx.setTooltip(summary);
         }
@@ -261,6 +269,7 @@ public:
             switches[visible]->mute.setVisible(false);
             switches[visible]->solo.setVisible(false);
             switches[visible]->fx.setVisible(false);
+            switches[visible]->power.setVisible(false);
         }
         repaint();
     }
@@ -297,11 +306,12 @@ public:
                 if (parent) paint_folder_button(g, p, folder_button(i), folder(track.id));
             }
             const int indent = paint_ancestry(g, track.parent, y, lane_height);
+            const bool lamp = !track.inserts.empty() || track.effects_bypass; // Beside FX.
             if (lane_height > compact_height)
-                text(g, track.name, {35 + indent, y + std::min(4, (lane_height - 21) / 2), header_width - 125 - indent, 21}, p.ink,
+                text(g, track.name, {35 + indent, y + std::min(4, (lane_height - 21) / 2), header_width - (lamp ? 146 : 125) - indent, 21}, p.ink,
                      lane_height < 28 ? 12 : 14, true);
             if (lane_height >= 40)
-                text(g, !track.regions.empty() && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 95 - indent, 17}, p.muted, 12);
+                text(g, !track.regions.empty() && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - (lamp ? 146 : 95) - indent, 17}, p.muted, 12);
             g.setColour(p.line);
             g.drawHorizontalLine(y + lane_height - 1, 0, static_cast<float>(getWidth()));
         }
@@ -859,7 +869,14 @@ public:
 private:
     WorkspaceState& state;
     Theme& theme;
-    struct Switches { TrackId id{}; Revision base{}; juce::TextButton mute{"M"}, solo{"S"}, fx{"FX"}; };
+    struct Switches {
+        explicit Switches(Theme& appearance) : fx(appearance), power(appearance) {}
+        TrackId id{};
+        Revision base{};
+        juce::TextButton mute{"M"}, solo{"S"};
+        ChainButton fx;
+        ChainPower power;
+    };
     std::vector<std::unique_ptr<Switches>> switches;
     int scroll_y{};
     ClipId hover;

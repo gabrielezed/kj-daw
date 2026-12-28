@@ -132,10 +132,10 @@ public:
         check_fields(document, "", {"groups", "tracks", "master"});
         auto groups = entries(document, "", "groups"), tracks = entries(document, "", "tracks");
         for (const auto& group : groups)
-            check_fields(*group.json, group.path, {"as", "id", "name", "gain", "inserts", "automation", "remove"});
+            check_fields(*group.json, group.path, {"as", "id", "name", "gain", "effectsBypass", "inserts", "automation", "remove"});
         for (const auto& track : tracks)
             check_fields(*track.json, track.path, {"as", "id", "name", "role", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
-                                                   "instrument", "inserts", "automation", "remove"});
+                                                   "instrument", "effectsBypass", "inserts", "automation", "remove"});
         // Names and existing entities first, so that entries may refer to each other in any order.
         for (auto& group : groups) find_channel(group, true);
         for (auto& track : tracks) find_channel(track, false);
@@ -150,7 +150,7 @@ public:
         const auto* master = document.find("master");
         const Entry bus{master, "master", 0};
         if (master) {
-            check_fields(*master, bus.path, {"gain", "inserts", "automation"});
+            check_fields(*master, bus.path, {"gain", "effectsBypass", "inserts", "automation"});
             if (const auto* gain = bus.find("gain"))
                 step(bus.path, "master.set-gain", {number_field("gain", integer(*gain, member(bus.path, "gain")))});
         }
@@ -159,7 +159,12 @@ public:
         if (master) channels.push_back(bus);
         for (const auto* list : {&groups, &tracks})
             for (const auto& entry : *list) if (!entry.flagged("remove")) channels.push_back(entry);
-        for (const auto& channel : channels) set_inserts(channel);
+        for (const auto& channel : channels) {
+            set_inserts(channel);
+            if (const auto* bypass = channel.find("effectsBypass"))
+                step(channel.path, "inserts.bypass-all", {entity_field("channel", channel.id),
+                     number_field("bypass", boolean(*bypass, member(channel.path, "effectsBypass")))});
+        }
         for (const auto& channel : channels) set_automation(channel);
         // Removals come last, when nothing in the document still points at what goes.
         for (const auto& track : tracks)
