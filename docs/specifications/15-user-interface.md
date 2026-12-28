@@ -24,13 +24,14 @@ Edit > Settings (Ctrl+,) opens one window for the preferences of this computer. 
 | Plug-ins | Folders searched for VST3 plug-ins, with their state, rescan and scan report, also from Track > Plug-ins. It has no defaults to restore. |
 | Appearance | Theme and workspace layout. Its defaults are the dark theme and the panels of the first start. |
 | Editing | Snap, instrument mode (off at each start) and previews that follow automation. |
-| Saving | Autosave interval, or off. The folder where KJ creates one folder for each project that an agent saves first. |
+| Projects | Whether KJ starts with a new project (default) or the one used last. Autosave interval, or off. The folder where KJ creates one folder for each project that an agent saves first. |
+| Agents (Windows) | Local access now and at each start (off by default), connected clients with their permissions and Revoke All, system notifications and what Windows did with the last one. Restore Defaults leaves the access of now as it is. |
 
-Other settings apply at once. The menus and the toolbar stay, and the window reads the same values from their owner, so the two cannot differ. A damaged value in the settings file gives its default and leaves the others alone. A section appears only when its settings work. Agents have no access to these settings. A new section derives from `SettingsSection` in `modules/ui/workspace/SettingsPanel.hpp`.
+Other settings apply at once. The menus and the toolbar stay, and the window reads the same values from their owner, so the two cannot differ. A damaged value in the settings file gives its default and leaves the others alone. A project opened from its file comes before the one used last. If that one is gone, KJ says so and starts with a new project. If KJ ended while opening it, the next start asks first. A section appears only when its settings work. Agents have no access to these settings. A new section derives from `SettingsSection` in `modules/ui/workspace/SettingsPanel.hpp`.
 
 ## Live request notifications
 
-On Windows, Session > System Notifications is checked by default and remembered per user. When KJ is minimised or another application is in front, a new connection, audio import, Save As or export request triggers one notification. A request first seen in the foreground notifies if KJ goes to the background before the answer. Changing focus never repeats it. The Session menu shows what Windows did with the last one: accepted, held back with the reason Windows reports, or refused. Turning the switch off withdraws current notifications.
+On Windows, Session > System Notifications, also in Settings > Agents, is checked by default and remembered per user. When KJ is minimised or another application is in front, a new connection, audio import, Save As or export request triggers one notification. A request first seen in the foreground notifies if KJ goes to the background before the answer. Changing focus never repeats it. The Session menu shows what Windows did with the last one: accepted, held back with the reason Windows reports, or refused. Turning the switch off withdraws current notifications.
 
 Clicking restores KJ and opens or focuses the matching review dialog. A late click, or one while a project is opening, only restores KJ. Only the dialog can grant access or approve files. The footer, Session menu and automatic import prompt remain available when notifications are disabled, suppressed or unavailable. See the [live protocol](../engineering/live-protocol.md).
 

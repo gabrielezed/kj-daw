@@ -550,6 +550,7 @@ Workspace::~Workspace() {
         preferences->setValue("tool", tool.getSelectedId());
         preferences->setValue("laneHeight", lane_height.getSelectedId());
         render_settings.save(*preferences);
+        preferences->removeValue("openingAtStart"); // KJ was closed, it did not fail.
         if (transport.attempted_open()) remember_audio_device();
         preferences->saveIfNeeded();
     }
@@ -1204,10 +1205,10 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(system_notifications, "System Notifications", true, notifications.is_enabled());
         m.addItem(-1, juce::String(notifications.summary()), false);
         const auto connections = live.connections();
-        if (!connections.isEmpty()) {
+        if (!connections.empty()) {
             m.addSeparator();
             m.addSectionHeader("Authorized Clients");
-            for (const auto& connection : connections) m.addItem(connection, false, false, [] {});
+            for (const auto& [client, permissions] : connections) m.addItem(client + " (" + permissions + ")", false, false, [] {});
         }
     }
 #endif
@@ -1352,8 +1353,7 @@ void Workspace::dispatch(int action) {
     try {
 #ifdef _WIN32
         if (action == system_notifications) {
-            notifications.enable(!notifications.is_enabled());
-            if (preferences) preferences->setValue("systemNotifications", notifications.is_enabled());
+            set_notifications(!notifications.is_enabled());
             return;
         }
         if (action == live_enable) { live.start(); return; }
@@ -1692,6 +1692,12 @@ void Workspace::show_channel_rack() {
     rack.grabKeyboardFocus();
 }
 
+void Workspace::start_live() {
+#ifdef _WIN32
+    if (preferences && stored_flag(*preferences, "localAccessAtStart", false)) dispatch(live_enable);
+#endif
+}
+
 void Workspace::stop_live() {
 #ifdef _WIN32
     live.stop();
@@ -1721,6 +1727,11 @@ constexpr auto allow_all_note = "\n\nAllow All in This Session also stops KJ fro
                                 "imports, saves and exports, until the project closes or the client disconnects. KJ still asks once where the "
                                 "first file of a project that was never saved goes.";
 } // namespace
+
+void Workspace::set_notifications(bool value) {
+    notifications.enable(value);
+    if (preferences) preferences->setValue("systemNotifications", value);
+}
 
 // A footer button while a request waits for the musician. It only opens the review dialog.
 void Workspace::update_notifications() {
@@ -3525,6 +3536,12 @@ void Workspace::set_projects_folder(const juce::File& folder) {
     else preferences->setValue("projectsFolder", folder.getFullPathName());
 }
 
+bool Workspace::opens_last() const { return preferences && stored_flag(*preferences, "openLastProject", false); }
+
+void Workspace::set_opens_last(bool value) {
+    if (preferences) preferences->setValue("openLastProject", value);
+}
+
 void Workspace::tick_autosave() {
     if (!autosaver) return;
     autosaver->tick(state);
@@ -3678,7 +3695,8 @@ void Workspace::show_settings(const juce::String& section) {
             roll.set_typing_keyboard(false);
             set_preview_automation(false);
         }}));
-    pages.push_back(std::make_unique<SavingSettings>(theme, SavingSettings::Link{
+    pages.push_back(std::make_unique<ProjectSettings>(theme, ProjectSettings::Link{
+        [this] { return opens_last(); }, [this](bool value) { set_opens_last(value); },
         [this] { return autosave_minutes; }, [this](int minutes) { set_autosave_minutes(minutes); },
         [this] { return projects_folder().getFullPathName(); },
         [this] {
@@ -3690,9 +3708,30 @@ void Workspace::show_settings(const juce::String& section) {
                         [this](const juce::File& folder) { set_projects_folder(folder); });
         },
         [this] {
+            set_opens_last(false);
             set_autosave_minutes(default_autosave_minutes);
             set_projects_folder({});
         }}));
+#ifdef _WIN32
+    const auto set_live_start = [this](bool value) { if (preferences) preferences->setValue("localAccessAtStart", value); };
+    pages.push_back(std::make_unique<AgentSettings>(theme, AgentSettings::Link{
+        [this] { return live.enabled(); },
+        [this] { return preferences && stored_flag(*preferences, "localAccessAtStart", false); },
+        [this] { return notifications.is_enabled(); },
+        [this] { return juce::String(notifications.summary()); },
+        [this] {
+            std::vector<AgentSettings::Client> clients;
+            for (auto& [client, permissions] : live.connections()) clients.push_back({client, permissions});
+            return clients;
+        },
+        [this](bool value) { dispatch(value ? live_enable : live_disable); }, set_live_start,
+        [this](bool value) { set_notifications(value); }, [this] { dispatch(live_revoke); },
+        // The access of now is not a preference. Ending it here could stop an agent at work.
+        [this, set_live_start] {
+            set_live_start(false);
+            set_notifications(true);
+        }}));
+#endif
     auto* panel = new SettingsPanel(theme, std::move(pages));
     panel->opened = [this](const juce::String& name) { settings_section = name; };
     panel->close = [frame = window.get()] { frame->closeButtonPressed(); };
