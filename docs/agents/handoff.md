@@ -17,11 +17,11 @@ Preserve projects, listening archives and builds.
 - **API-004-EXPORT, TIME-003** (#78, #82, #255): check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), [FLAC/OGG/MP3](../decisions/0111-audio-export-formats.md) in independent players.
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): agent use.
 - **CHOP-002, AGENT-003** (#222, #223, #228, #243-#245): owner check with commercial editors.
-- **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): class, presets.
+- **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): presets.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 - **ENGINE-002** [CPU load](../decisions/0103-cpu-load-of-devices.md) (#156): owner check.
 
-- **AUDIO-005** [recording](../verification/recording.md) (#197): real interfaces, then AUDIO-007.
+- **AUDIO-005** [recording](../verification/recording.md) and **AUDIO-007** [punch, loop](../decisions/0117-punch-and-loop-recording.md) (#197): real interfaces.
 - **AUDIO-006** [large sessions](../decisions/0090-one-copy-of-each-recording.md) (#230): real session.
 - **ROUTE-004** [parent tracks](../decisions/0091-a-parent-track-carries-its-children.md) (#232), **MIX-010** [polarity](../decisions/0092-track-polarity.md), **MIX-012** [chain bypass](../decisions/0104-one-switch-for-a-whole-chain.md), **ROUTE-005** [relations](../decisions/0093-roles-and-relations.md) (#233): owner check.
 

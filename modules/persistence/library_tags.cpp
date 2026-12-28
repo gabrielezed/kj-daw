@@ -38,10 +38,15 @@ std::optional<int> whole(std::string_view text, int low, int high) {
     return static_cast<int>(*value);
 }
 
-SoundKind kind_of(std::string_view text) {
-    const auto found = std::ranges::find(kinds, text);
-    if (found == kinds.end()) refuse("The kind of a sound is one-shot, loop or phrase");
-    return static_cast<SoundKind>(found - kinds.begin());
+template <typename Value, std::size_t Count> Value named(const std::array<std::string_view, Count>& names, std::string_view text, const char* expected) {
+    const auto found = std::ranges::find(names, text);
+    if (found == names.end()) refuse(expected);
+    return static_cast<Value>(found - names.begin());
+}
+SoundKind kind_of(std::string_view text) { return named<SoundKind>(kinds, text, "The kind of a sound is one-shot, loop or phrase"); }
+SoundFamily family_from(std::string_view text) { return named<SoundFamily>(sound_family_names, text, "A sound is percussive, tonal or noise"); }
+SoundClass class_of(std::string_view text) {
+    return named<SoundClass>(sound_class_names, text, "The class of a sound is kick, snare, clap, hat, cymbal, tom, percussion, drums, bass, voice, instrument or effect");
 }
 
 MusicalKey key_of(std::string_view text) {
@@ -91,6 +96,8 @@ Search read_search(std::string_view text) {
         const auto field = lower(std::string_view(word).substr(0, colon));
         const auto value = std::string_view(word).substr(colon + 1);
         if (field == "kind") search.kind = kind_of(lower(value));
+        else if (field == "sound") search.family = family_from(lower(value));
+        else if (field == "class") search.source = class_of(lower(value));
         else if (field == "root") search.root = note_of(value);
         else if (field == "key") search.key = key_of(value);
         else if (field == "transpose") {
@@ -105,7 +112,7 @@ Search read_search(std::string_view text) {
             const auto least = whole(value, 0, 100);
             if (!least) refuse("confidence is a percentage from 0 to 100");
             search.confidence = static_cast<unsigned>(*least);
-        } else refuse("Unknown filter \"" + field + "\". The filters are kind, root, key, transpose, tempo, length and confidence");
+        } else refuse("Unknown filter \"" + field + "\". The filters are kind, sound, class, root, key, transpose, tempo, length and confidence");
     }
     return search;
 }
@@ -127,6 +134,8 @@ Match match(LibrarySound& sound, const Search& search) {
         }
     }
     if (!check(search.kind, tags.kind, [&](SoundKind kind) { return kind == *search.kind; })) return Match::no;
+    if (!check(search.family, tags.family, [&](SoundFamily family) { return family == *search.family; })) return Match::no;
+    if (!check(search.source, tags.source, [&](SoundClass source) { return source == *search.source; })) return Match::no;
     if (!check(search.root, tags.root, [&](const SoundRoot& root) { return root.note == *search.root; })) return Match::no;
     if (!check(search.tempo, tags.tempo, [&](const SoundTempo& tempo) {
             const auto bpm = static_cast<double>(tempo.milli_bpm) / 1000;
@@ -145,19 +154,26 @@ Match match(LibrarySound& sound, const Search& search) {
 void correct(SoundTags& tags, std::string_view field, std::string_view value) {
     const bool none = value == "none"; // The sound has no such thing, whatever the analysis says.
     if (field == "kind") tags.kind = none ? std::nullopt : std::optional(Tag{kind_of(value)});
+    else if (field == "sound") tags.family = none ? std::nullopt : std::optional(Tag{family_from(value)});
+    else if (field == "class") tags.source = none ? std::nullopt : std::optional(Tag{class_of(value)});
     else if (field == "root") tags.root = none ? std::nullopt : std::optional(Tag{SoundRoot{note_of(value)}});
     else if (field == "key") tags.key = none ? std::nullopt : std::optional(Tag{SoundKey{key_of(value)}});
     else if (field == "tempo") {
         const auto bpm = none ? std::nullopt : number(value);
         if (!none && (!bpm || *bpm < slowest || *bpm > fastest)) refuse("A tempo is between 20 and 400 BPM");
         tags.tempo = none ? std::nullopt : std::optional(Tag{SoundTempo{std::llround(*bpm * 1000)}});
-    } else refuse("The tags of a sound are kind, root, key and tempo");
+    } else refuse("The tags of a sound are kind, sound, class, root, key and tempo");
 }
 
 void agree(SoundTags& tags, const std::optional<SoundFacts>& facts) {
     const auto unset = [](auto& tag) { if (tag && tag->origin == TagOrigin::detected) tag.reset(); };
     if (tags.kind && tags.kind->value == SoundKind::one_shot) unset(tags.tempo);
     else unset(tags.root);
+    // The musician corrects one of the two, and the other follows.
+    const auto by_musician = [](const auto& tag) { return tag && tag->origin == TagOrigin::musician; };
+    const auto family = tags.source ? family_of(tags.source->value) : std::nullopt;
+    if (by_musician(tags.source) && family && !by_musician(tags.family)) tags.family = Tag{*family};
+    if (by_musician(tags.family) && tags.source && !by_musician(tags.source) && family && *family != tags.family->value) tags.source.reset();
     if (!tags.tempo || tags.tempo->origin != TagOrigin::musician || !facts || !tags.kind || tags.kind->value != SoundKind::loop) return;
     const auto beats = static_cast<double>(facts->frames) / facts->rate * static_cast<double>(tags.tempo->value.milli_bpm) / 60'000;
     if (std::abs(beats - std::round(beats)) < 0.1) tags.tempo->value.beats = static_cast<unsigned>(std::lround(beats));
@@ -169,6 +185,8 @@ std::string encode(const SoundTags& tags) {
     out.imbue(std::locale::classic());
     const auto end = [&](const auto& tag) { out << ' ' << tag.confidence << ' ' << static_cast<int>(tag.origin); };
     if (const auto& tag = tags.kind) out << " k " << static_cast<int>(tag->value), end(*tag);
+    if (const auto& tag = tags.family) out << " s " << static_cast<int>(tag->value), end(*tag);
+    if (const auto& tag = tags.source) out << " c " << static_cast<int>(tag->value), end(*tag);
     if (const auto& tag = tags.root) out << " r " << tag->value.note << ' ' << tag->value.cents, end(*tag);
     if (const auto& tag = tags.key) {
         const auto write = [&](const MusicalKey& key) { out << ' ' << key.tonic + (key.scale == SampleScale::minor ? 12 : 0); };
@@ -194,6 +212,8 @@ SoundTags decode(std::istream& in) {
     };
     for (char field{}; in >> field;) {
         if (field == 'k') tags.kind = tag(static_cast<SoundKind>(read(0, 2)));
+        else if (field == 's') tags.family = tag(static_cast<SoundFamily>(read(0, 2)));
+        else if (field == 'c') tags.source = tag(static_cast<SoundClass>(read(0, static_cast<int>(sound_class_names.size()) - 1)));
         else if (field == 'r') {
             const auto note = read(0, 127);
             tags.root = tag(SoundRoot{note, read(-100, 100)});
@@ -217,9 +237,16 @@ void write_tags(std::ostream& out, const SoundTags& tags) {
         out << ",\"origin\":\"" << origins[static_cast<std::size_t>(tag.origin)] << "\"}";
     };
     const auto name = [](const MusicalKey& key) { return json_quote(sample_key_name(key.tonic, key.scale)); };
+    const auto word = [&](const char* field, const auto& names, const auto& tag) {
+        out << ",\"" << field << "\":";
+        if (tag) out << "{\"value\":\"" << names[static_cast<std::size_t>(tag->value)] << '"', end(*tag);
+        else out << "null";
+    };
     out << "{\"kind\":";
     if (const auto& tag = tags.kind) out << "{\"value\":\"" << kinds[static_cast<std::size_t>(tag->value)] << '"', end(*tag);
     else out << "null";
+    word("sound", sound_family_names, tags.family);
+    word("class", sound_class_names, tags.source);
     out << ",\"root\":";
     if (const auto& tag = tags.root) out << "{\"note\":" << tag->value.note << ",\"cents\":" << tag->value.cents, end(*tag);
     else out << "null";

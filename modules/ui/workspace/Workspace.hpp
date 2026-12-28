@@ -47,10 +47,10 @@ enum Action {
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, plugin_folders, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties, relations_view,
-    split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
+    split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, previous_take, implode_takes,
     typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications,
     clear_recent, settings_view, recover_unsaved, record_audio, metronome_click, sample_folders,
-    record_midi, replace_midi, recover_midi, count_recording,
+    record_midi, replace_midi, recover_midi, count_recording, punch_recording, loop_recording,
     recent_project = 2000 // And the ones after it, one per entry of the list.
 };
 
@@ -412,6 +412,8 @@ private:
         record_button{"Step"},
         piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"}, library_button{"Library"},
         conductor_button{"Conductor"}, audio_button{"Audio"};
+    LampButton punch_button{theme, "PUNCH", "Punch: record only inside the time selection, with up to one bar before it"},
+        loop_button{theme, "LOOP", "Loop recording: repeat the time selection and keep every pass as a take"};
     KeysLamp keys_button{theme};
     KeyWatch key_watch{*this};
     TrackId keys_track{};
@@ -547,6 +549,7 @@ private:
     void choose_input(TrackId, juce::Component& at);
     void set_input(TrackId, const TrackInput&);
     void set_metronome(bool);
+    void set_recording_mode(RecordingMode); // The mode that is on already turns off.
     // Ends a running take and puts every take into the project before it closes.
     void settle_takes();
     void start_take_job();

@@ -65,8 +65,8 @@ struct LibraryFolder {
 };
 
 struct LibraryFilter {
-    // Every word must appear in the name or the folder, in any order. A word such as `kind:loop`, `root:48`, `key:Am`,
-    // `transpose:2`, `tempo:85-95`, `length:0-2` or `confidence:80` asks for a tag instead.
+    // Every word must appear in the name or the folder, in any order. A word such as `kind:loop`, `class:kick`,
+    // `sound:tonal`, `root:48`, `key:Am`, `transpose:2`, `tempo:85-95`, `length:0-2` or `confidence:80` asks for a tag instead.
     std::string text{};
     std::string source{}; // The name of one folder.
 };

@@ -319,6 +319,10 @@ async def run(args):
             tagged = await call(writer, "library_set_tag", session=session, sound_id=digest, tag="root", value="45")
             assert tagged["tags"]["root"] == {"note": 45, "cents": 0, "confidence": None, "origin": "musician"}, tagged
             assert (await library(text="root:45"))["total"] == 1 and (await library(text="root:46"))["total"] == 0
+            tagged = await call(writer, "library_set_tag", session=session, sound_id=digest, tag="class", value="bass")
+            assert tagged["tags"]["class"]["value"] == "bass" and tagged["tags"]["sound"]["value"] == "tonal", tagged
+            assert (await library(text="class:bass sound:tonal"))["total"] == 1 and (await library(text="class:kick"))["total"] == 0
+            await call(writer, "library_set_tag", session=session, sound_id=digest, tag="class")
             await call(writer, "library_set_tag", session=session, sound_id=digest, tag="root")
             await call(writer, "library_analyze", session=session, sound_id=digest)
             with anyio.fail_after(30):

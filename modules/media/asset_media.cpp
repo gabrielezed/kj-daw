@@ -149,7 +149,7 @@ AudioAssetFile without_samples(std::vector<std::uint8_t> bytes, const Wave& wave
     return file;
 }
 
-std::mutex import_mutex; // One import at a time. Loading a project does not take it.
+std::mutex import_mutex; // One import at a time. Loading audio that is already known does not take it: a project, a library sound.
 std::mutex media_mutex;  // Guards the two below.
 std::map<std::string, std::weak_ptr<const AudioAssetContent>> retained;
 std::uint64_t reserved{}; // Memory promised to recordings that other threads are decoding.
@@ -411,7 +411,8 @@ std::vector<std::uint8_t> StagedAudioImport::read() const {
 ImportedAudio StagedAudioImport::admit(AssetMedia::Converter convert, std::string_view digest) try {
     if (!impl_ || !impl_->file) throw Error(ErrorCode::io, "No staged audio import is open");
     std::unique_lock lock(import_mutex, std::defer_lock);
-    if (!lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
+    // The library reads its sounds while a worker analyzes others. Waiting or refusing here would stop the musician.
+    if (digest.empty() && !lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
     auto bytes = impl_->file.read_all();
     const auto format = impl_->probe.format;
     impl_->file.close();

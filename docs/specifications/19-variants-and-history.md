@@ -1,6 +1,6 @@
 # Variants and history in the workspace
 
-**Proposed contract for REQ-05.** The owner tried the [playable prototype](https://claude.ai/artifact/4RDi9rj9oHgGMWixg6C6WZ) and approved its direction on December 28, 2026. No code exists yet. Research and comparisons are in the [owner report](https://claude.ai/artifact/AQbiFCPKkDavWPacDRHQFP) (Italian). [ADR-118](../decisions/0118-variants-of-parts.md) records how variants are stored in the project, [ADR-119](../decisions/0119-compact-history.md) how the history is stored on disk. [Version history](08-version-control.md) stays the contract of what works today.
+**Proposed contract for REQ-05.** The owner tried the [playable prototype](https://claude.ai/artifact/4RDi9rj9oHgGMWixg6C6WZ) and approved its direction on December 28, 2026. The switch works for the takes of audio items (VARIANT-002). The rest has no code yet. Research and comparisons are in the [owner report](https://claude.ai/artifact/AQbiFCPKkDavWPacDRHQFP) (Italian). [ADR-118](../decisions/0118-variants-of-parts.md) records how variants are stored in the project, [ADR-119](../decisions/0119-compact-history.md) how the history is stored on disk. [Version history](08-version-control.md) stays the contract of what works today.
 
 **Its one job:** a musician tries, hears, compares and keeps alternatives without learning a system. Success means that nobody needs the words branch, commit or merge.
 
@@ -8,7 +8,7 @@
 
 | Exists | Missing |
 | --- | --- |
-| Up to 16 takes of an audio item, chosen by file name in a submenu ([ADR-034](../decisions/0034-item-takes.md)) | Alternatives of MIDI, of a track, of a section |
+| Up to 16 takes of an audio item, chosen with arrows on the item ([ADR-034](../decisions/0034-item-takes.md)) | Alternatives of MIDI, of a track, of a section |
 | Whole-project variants and checkpoints in a separate window ([ADR-032](../decisions/0032-checkpoints-and-variants.md)) | A switch where the music is. Today a name must be typed first |
 | Opening a variant as a new session ([ADR-037](../decisions/0037-live-musical-history.md)) | A switch that keeps playback, undo and agent access |
 | Comparison by entity and three-way combination ([ADR-041](../decisions/0041-semantic-project-diff.md), [ADR-042](../decisions/0042-three-way-combination.md)) | A way to choose parts by ear |
@@ -62,7 +62,7 @@ Put Away hides a variant and keeps it. Remove is only in the list of put away va
 | Key | Action |
 | --- | --- |
 | V | Try a variant of the selection. The time selection comes first, then selected items, then the track |
-| T, Shift+T | Next and previous version of the selected place. For an audio item with takes, next and previous take as today |
+| T, Shift+T | Next and previous version of the selected place. For an audio item with takes, next and previous take |
 | O, held | Hear Original. Releasing returns. Nothing is saved |
 
 V and O have no action in the arrangement today. Keys do nothing here while they play notes.

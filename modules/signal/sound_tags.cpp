@@ -1,5 +1,7 @@
 #include <kj/sound_tags.hpp>
 
+#include "sound_class.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -52,6 +54,45 @@ std::vector<std::string_view> words_of(std::string_view name) {
     return words;
 }
 
+struct ClassWords {
+    SoundClass source;
+    std::string_view words; // Between spaces
+};
+constexpr std::array class_words{
+    ClassWords{SoundClass::kick, " kick bd bassdrum "}, ClassWords{SoundClass::snare, " snare snr rimshot "}, ClassWords{SoundClass::clap, " clap handclap "},
+    ClassWords{SoundClass::hat, " hat hihat hh chh ohh openhat closedhat "}, ClassWords{SoundClass::cymbal, " cymbal crash ride splash china "}, ClassWords{SoundClass::tom, " tom "},
+    ClassWords{SoundClass::percussion, " perc percussion shaker conga bongo cowbell clave tambourine woodblock triangle maraca djembe rim snap "},
+    ClassWords{SoundClass::drums, " drumloop breakbeat break "}, ClassWords{SoundClass::bass, " bass "}, ClassWords{SoundClass::voice, " voice vocal vox acapella "},
+    ClassWords{SoundClass::instrument, " instrument synth piano pad lead organ guitar pluck chord flute sax trumpet brass violin cello string "},
+    ClassWords{SoundClass::effect, " effect fx sfx riser impact sweep uplifter downlifter atmosphere ambience "}};
+
+// `SnareRim_02` holds the words snare, rim and 02.
+std::optional<SoundClass> class_from(std::string_view name) {
+    std::vector<std::string> words;
+    char before = 0;
+    for (const auto ch : name) {
+        const bool upper = ch >= 'A' && ch <= 'Z', letter = upper || (ch >= 'a' && ch <= 'z');
+        const bool follows = (before >= 'a' && before <= 'z') || (before >= 'A' && before <= 'Z' && upper);
+        const bool capital = words.size() && words.back().size() == 1 && before >= 'A' && before <= 'Z';
+        if (letter && (follows ? !(upper && before >= 'a') : capital)) words.back() += ch;
+        else if (letter) words.emplace_back(1, ch);
+        before = ch;
+    }
+    std::optional<SoundClass> result;
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        auto word = lower(words[i]);
+        if (word.size() > 3 && word.back() == 's' && word != "brass" && word != "bass") word.pop_back();
+        const auto next = i + 1 < words.size() ? lower(words[i + 1]) : std::string{};
+        if (word == "drum") {
+            if (i && lower(words[i - 1]) == "bass") result = SoundClass::kick;
+            else if (next == "loop" || next == "loops") result = SoundClass::drums;
+            continue;
+        }
+        for (const auto& entry : class_words) if (entry.words.find(' ' + word + ' ') != std::string_view::npos) result = entry.source;
+    }
+    return result;
+}
+
 // The last ones count, because a file says more than its folder.
 struct Named {
     std::optional<SoundKind> kind{};
@@ -88,6 +129,15 @@ std::optional<Tag<SoundKind>> kind_of(const SampleAnalysis& analysis, std::size_
     return Tag{SoundKind::one_shot, strong == 2 ? 90u : notes > 2 ? 80u : 95u, TagOrigin::detected};
 }
 
+// A name says more than the audio about the class, but the confidence shows when the two do not agree.
+void name_class(SoundTags& tags, SoundClass named) {
+    const auto family = family_of(named);
+    const bool same = tags.source && tags.source->value == named;
+    const bool against = !same && ((tags.source && tags.source->confidence >= 90) || (family && tags.family && tags.family->value != *family));
+    tags.source = Tag{named, same ? from_name : against ? 50u : 80u, TagOrigin::name};
+    if (!tags.family && family) tags.family = Tag{*family, 80u, TagOrigin::name};
+}
+
 std::optional<Tag<SoundKey>> key_of(const SampleKeys& keys) {
     if (keys.candidates.empty()) return std::nullopt;
     const auto& best = keys.candidates.front();
@@ -113,6 +163,11 @@ std::optional<Tag<SoundTempo>> tempo_of(const SampleAnalysis& analysis) {
 }
 
 } // namespace
+
+std::optional<SoundFamily> family_of(SoundClass source) noexcept {
+    if (source == SoundClass::effect) return std::nullopt;
+    return source <= SoundClass::drums ? SoundFamily::percussive : SoundFamily::tonal;
+}
 
 std::optional<MusicalKey> parse_musical_key(std::string_view text) {
     const auto tonic = take_tonic(text);
@@ -142,6 +197,10 @@ SoundTags tag_sound(const SampleView& view, std::string_view name, std::span<con
     if (named.key) tags.key = Tag{SoundKey{*named.key}, from_name, TagOrigin::name};
     else if (!one_shot) tags.key = key_of(analysis.keys);
     if (!one_shot) tags.tempo = tempo_of(analysis);
+    const auto heard = sample::classify(view, analysis.notes, attacks, stop);
+    tags.family = heard.family;
+    tags.source = heard.source;
+    if (const auto from = class_from(name)) name_class(tags, *from);
     return tags;
 }
 

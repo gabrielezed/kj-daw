@@ -1497,6 +1497,30 @@ bool Workspace::verify_production(const juce::File& folder) {
                 state.selection.regions = {state.view.project->tracks[0].regions[0].id};
                 require(keyPressed(juce::KeyPress('t', 0, 0)) && state.view.project->tracks[0].regions[0].take == 1,
                         "T did not switch to the next take");
+                // VARIANT-002: the switch on the item does the same for that item, whatever else is selected.
+                {
+                    const auto current = [&]() -> const AudioRegion& { return state.view.project->tracks[0].regions[0]; };
+                    require(keyPressed(juce::KeyPress('t', juce::ModifierKeys::shiftModifier, 0)) && current().take == 0,
+                            "Shift+T did not switch to the previous take");
+                    const auto place = arrangement.take_switch(current(), 0);
+                    require(place.has_value(), "An item with takes shows no switch");
+                    state.selection.choose(drums, {}, false);
+                    state.publish();
+                    const auto revision = state.view.revision;
+                    const auto press = [&](int x) {
+                        arrangement.mouseDown(mouse(arrangement, {x, place->getCentreY()}));
+                        arrangement.mouseUp(mouse(arrangement, {x, place->getCentreY()}));
+                    };
+                    press(place->getRight() - 4);
+                    require(current().take == 1 && state.view.revision == revision + 1 && state.selection.regions.contains(current().id),
+                            "The arrow did not choose the next take in one step");
+                    press(place->getX() + 4);
+                    require(current().take == 0, "The arrow did not choose the previous take");
+                    arrangement.choose_take(current().id, 1);
+                    require(current().take == 1, "The take was not chosen by its place");
+                    for (int i = 0; i < 4; ++i) dispatch(undo);
+                    require(current().take == 1 && current().takes.size() == 1, "Take switches did not undo one by one");
+                }
                 dispatch(undo);
                 dispatch(undo);
                 dispatch(undo);
@@ -3505,6 +3529,12 @@ bool Workspace::verify(const juce::File& folder) {
             sounds->refresh_now();
             require(sounds->shown().size() == 1 && sounds->shown()[0].id == high, "The Loop lamp does not filter");
             control<juce::Button>(*sounds, "Loop")->onClick();
+            library.set_tag(low, "class", "kick");
+            const auto classes = control<juce::ComboBox>(*sounds, "Class");
+            for (int i = 0; i < classes->getNumItems(); ++i) if (classes->getItemText(i) == "Kick") classes->setSelectedItemIndex(i, juce::sendNotificationSync);
+            sounds->refresh_now();
+            require(sounds->shown().size() == 1 && sounds->shown()[0].id == low && sounds->shown()[0].tags.family->value == SoundFamily::percussive, "The class menu does not filter");
+            classes->setSelectedId(1, juce::sendNotificationSync);
             const auto assets_before = state.view.project->assets.size(), tracks_before = state.view.project->tracks.size();
             const auto sound = library.find(low);
             const auto before = state.view.revision;

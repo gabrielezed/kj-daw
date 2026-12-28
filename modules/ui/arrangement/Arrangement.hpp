@@ -7,6 +7,7 @@
 #include "../core/Text.hpp"
 #include "ItemProperties.hpp"
 #include "RepeatPanel.hpp"
+#include "VariantSwitch.hpp"
 
 #include <kj/item_instrument.hpp>
 #include <kj/playback.hpp>
@@ -83,6 +84,8 @@ public:
             if (tracks[static_cast<std::size_t>(i)].input.first) repaint(35, row(i) + 42, header_width - 70, 5);
     }
     std::optional<Tick> take_start; // Of the recording that runs, drawn up to the playhead.
+    std::optional<Tick> take_end;   // Where a punch or a loop ends.
+    bool record_range{};            // The time selection is where the next take goes.
     Timeline timeline;
     std::int64_t snap{ticks_per_quarter / 4};
     Tick playhead{};
@@ -98,7 +101,7 @@ public:
     // Workspace-local track layout. A track may override the default height; a folder track can show its
     // descendants at full height, as thin compact rows or not at all.
     enum class Folder { open, compact, collapsed };
-    static constexpr int min_track_height = 24, max_track_height = 360, compact_height = 8;
+    static constexpr int min_track_height = 24, max_track_height = 360, compact_height = 8, header_lane = 34; // Items show a header from this height.
     std::map<std::uint64_t, int> track_heights;
     std::map<std::uint64_t, Folder> folders;
     int track_height(int index) const {
@@ -372,9 +375,10 @@ public:
                 const auto a = timeline.x(time_selection->first.value), b = timeline.x(time_selection->second.value);
                 g.setColour(p.accent.withAlpha(0.12f));
                 g.fillRect(a, static_cast<float>(lane_top()), b - a, static_cast<float>(getHeight() - lane_top()));
-                g.setColour(p.accent.withAlpha(0.45f));
+                const auto colour = record_range ? p.danger : p.accent;
+                g.setColour(colour.withAlpha(record_range ? 0.8f : 0.45f));
                 g.fillRect(a, static_cast<float>(ruler_height - 6), b - a, 6.0f);
-                g.setColour(p.accent);
+                g.setColour(colour);
                 g.drawVerticalLine(static_cast<int>(a), 0.0f, static_cast<float>(getHeight()));
                 g.drawVerticalLine(static_cast<int>(b), 0.0f, static_cast<float>(getHeight()));
             }
@@ -452,9 +456,9 @@ public:
         {
             juce::Graphics::ScopedSaveState guard(g);
             g.reduceClipRegion(header_width, 0, getWidth() - header_width, getHeight());
-            if (take_start) {
+            if (take_start && playhead > *take_start) {
                 // The take that runs. Its items appear when the files are complete.
-                const auto from = header_width + timeline.x(take_start->value), to = header_width + timeline.x(playhead.value);
+                const auto from = header_width + timeline.x(take_start->value), to = header_width + timeline.x(take_end ? std::min(playhead, *take_end).value : playhead.value);
                 juce::Graphics::ScopedSaveState lanes(g);
                 g.reduceClipRegion(header_width, lane_top(), getWidth() - header_width, getHeight() - lane_top());
                 for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
@@ -493,19 +497,26 @@ public:
         const auto old = hover;
         const auto hit = hit_clip(e.x, e.y);
         hover = hit.clip ? hit.clip->id : ClipId{};
+        const auto old_switch = switch_hover;
+        switch_hover = {};
         bool edge = false;
         if (hit.clip && state.uses(hit.clip->source) < 2)
             edge = std::abs(e.x - header_width - timeline.x(hit.clip->start.value + hit.clip->length.value)) < 7;
         if (!hit.clip) {
-            if (const auto region = hit_region(e.x, e.y); region.region)
-                edge = region_mode(*region.region, e.x, e.y) != RegionMode::move;
+            if (const auto region = hit_region(e.x, e.y); region.region) {
+                switch_hover = {region.region->id, take_part(*region.region, e.getPosition())};
+                edge = switch_hover.second == VariantSwitch::Part::none && region_mode(*region.region, e.x, e.y) != RegionMode::move;
+            }
         }
+        const bool pointing = switch_hover.second != VariantSwitch::Part::none;
+        if (!pointing) switch_hover = {};
         setMouseCursor(on_resize_band(e.x, e.y) ? juce::MouseCursor::UpDownResizeCursor
-                       : edge ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
-        if (old != hover) repaint();
+                       : edge ? juce::MouseCursor::LeftRightResizeCursor
+                       : pointing ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        if (old != hover || old_switch != switch_hover) repaint();
     }
 
-    void mouseExit(const juce::MouseEvent&) override { hover = {}; repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { hover = {}; switch_hover = {}; repaint(); }
 
     void mouseDown(const juce::MouseEvent& e) override {
         cancel();
@@ -657,6 +668,11 @@ public:
             state.publish();
             if (e.mods.isPopupMenu()) { region_menu(id, e.getPosition()); return; }
             if (toggle) return;
+            if (const auto part = take_part(*hit_audio.region, e.getPosition()); part != VariantSwitch::Part::none) {
+                if (part == VariantSwitch::Part::name) take_menu(id);
+                else perform([&] { cycle_takes(with_group(id), part == VariantSwitch::Part::previous); });
+                return;
+            }
             place_cursor();
             const auto mode = state.selection.regions.size() == 1 ? region_mode(*hit_audio.region, e.x, e.y) : RegionMode::move;
             RegionDrag next{state.view.revision, state.generation, e.x, lane, mode, {}, false, 0, 0};
@@ -953,6 +969,7 @@ private:
     std::vector<std::unique_ptr<Switches>> switches;
     int scroll_y{};
     ClipId hover;
+    std::pair<AudioRegionId, VariantSwitch::Part> switch_hover{}; // The take switch under the mouse.
     std::uint64_t layout_version{};
     struct BusBand { std::uint64_t channel; AutomationTarget target; };
     struct Layout {
@@ -1319,6 +1336,10 @@ private:
         }
         return {};
     }
+    VariantSwitch::Part take_part(const AudioRegion& region, juce::Point<int> at) const {
+        const auto area = take_switch(region, lane_at(at.y));
+        return area ? VariantSwitch::part_at(*area, at) : VariantSwitch::Part::none;
+    }
     // Pixel position of a frame offset inside a region, measured in the region's asset frames.
     float region_x(const AudioRegion& region, std::uint64_t frames, unsigned rate) const {
         const auto& c = clock(rate);
@@ -1332,7 +1353,7 @@ private:
             timeline.x(region_end_tick(region.start, played_frames(region), asset->metadata.rate).value);
         if (right - left < 24) return RegionMode::move;
         // AUDIO-002 fade handles sit in the region header at the end of each fade.
-        if (track_height(lane_at(y)) >= 34 && y - row(lane_at(y)) <= 18) {
+        if (track_height(lane_at(y)) >= header_lane && y - row(lane_at(y)) <= 18) {
             const auto rate = asset->metadata.rate;
             const auto in = region_x(region, region.fade_in, rate);
             const auto out = region_x(region, played_frames(region) - region.fade_out, rate);
@@ -1579,10 +1600,12 @@ private:
         g.reduceClipRegion(box.getSmallestIntegerContainer());
         g.setColour(p.well.interpolatedWith(tint, active ? 0.34f : 0.22f).withAlpha(opacity));
         g.fillRect(box);
-        const bool header = lane_height >= 34;
+        const bool header = lane_height >= header_lane;
+        const auto takes = start == region.start && frames == region.frames ? take_switch(region, lane) : std::nullopt; // Not while it is dragged.
         if (header) {
             g.setColour(tint.withAlpha(0.38f * opacity));
             g.fillRect(box.withHeight(16.0f));
+            const auto name_left = static_cast<int>(std::max(left, 0.0f)) + 5;
             if (right - left > 36)
                 text(g, (asset->content ? juce::String(asset->name) : juce::String("Missing audio")) +
                         (region.muted ? "  [muted]" : "") + (region.reversed ? "  [reversed]" : "") +
@@ -1591,15 +1614,17 @@ private:
                         (region.take_gain != 0 ? "  [norm " + juce::String(region.take_gain / 100.0, 1) + " dB]" : juce::String()) +
                         (region.pitch ? "  " + juce::String(region.pitch > 0 ? "+" : "") + juce::String(region.pitch / 100.0, region.pitch % 100 ? 2 : 1) + " st" : juce::String()) +
                         (region.stretch != unit_stretch ? "  " + juce::String(region.stretch / 10'000.0, 1) + "%" : juce::String()) +
-                        (region.takes.empty() ? juce::String() : "  [take " + juce::String(static_cast<int>(region.take) + 1) + "/" +
-                                                                 juce::String(static_cast<int>(region.takes.size()) + 1) + "]"),
-                     {static_cast<int>(std::max(left, 0.0f)) + 5, static_cast<int>(y), 300, 15},
+                        (region.takes.empty() || takes ? juce::String() : "  " + take_label(region)),
+                     {name_left, static_cast<int>(y), takes ? std::min(300, takes->getX() - header_width - name_left - 4) : 300, 15},
                      (asset->content ? p.ink : p.danger).withAlpha(opacity), 12, true);
         }
         g.setColour((active ? p.accent : tint).withAlpha(active ? opacity : opacity * 0.75f));
         g.drawRect(box, active ? 2.0f : 0.8f);
         paint_fades(g, p, region, start, played, meta.rate, box, opacity);
         paint_snap_point(g, p, region, start, offset, frames, meta.rate, box, opacity);
+        if (takes)
+            VariantSwitch::paint(g, p, takes->translated(-header_width, 0), take_label(region),
+                                 switch_hover.first == region.id ? switch_hover.second : VariantSwitch::Part::none, opacity);
         if (!asset->content) return;
         const auto top = y + (header ? 17.0f : 2.0f);
         const auto height = h - (header ? 19.0f : 4.0f);
@@ -1900,10 +1925,36 @@ public:
         return commands.size();
     }
 
-    // Makes the next take active on every selected item that has alternates (ADR-034).
-    std::size_t cycle_takes(bool backwards = false) {
+    // The switch between the takes of an item, in its header at the right end that is in view. None without other takes or room.
+    std::optional<juce::Rectangle<int>> take_switch(const AudioRegion& region, int lane) const {
+        const auto* asset = find_asset(*state.view.project, region.asset);
+        if (region.takes.empty() || !asset || track_height(lane) < header_lane) return {};
+        const auto end = region_end_tick(region.start, played_frames(region), asset->metadata.rate).value;
+        const auto left = std::max(0.0f, timeline.x(region.start.value)) + static_cast<float>(header_width);
+        const auto right = std::min(static_cast<float>(getWidth()), static_cast<float>(header_width) + timeline.x(end));
+        if (right - left < static_cast<float>(VariantSwitch::width + 24)) return {};
+        return juce::Rectangle<int>(static_cast<int>(right) - VariantSwitch::width - 10, row(lane) + 3, VariantSwitch::width, VariantSwitch::height);
+    }
+
+    static juce::String take_label(const AudioRegion& region) {
+        return juce::String(static_cast<int>(region.take) + 1) + "/" + juce::String(static_cast<int>(region.takes.size()) + 1);
+    }
+
+    // The item and the items grouped with it, such as the other microphones of the same drum kit.
+    std::set<AudioRegionId> with_group(AudioRegionId id) const {
+        std::set<AudioRegionId> items{id};
+        const auto* item = find_region(*state.view.project, id);
+        if (item && item->group)
+            for (const auto& track : state.view.project->tracks)
+                for (const auto& region : track.regions)
+                    if (region.group == item->group) items.insert(region.id);
+        return items;
+    }
+
+    // Makes the next take active on every given item that has alternates (ADR-034).
+    std::size_t cycle_takes(const std::set<AudioRegionId>& items, bool backwards = false) {
         std::vector<Command> commands;
-        for (const auto id : state.selection.regions)
+        for (const auto id : items)
             if (const auto* region = find_region(*state.view.project, id); region && !region->takes.empty()) {
                 const auto count = static_cast<std::uint32_t>(region->takes.size() + 1);
                 commands.emplace_back(SelectTake{id, (region->take + (backwards ? count - 1 : 1)) % count});
@@ -1914,6 +1965,14 @@ public:
         }
         state.commit(commands, state.view.revision);
         return commands.size();
+    }
+
+    void choose_take(AudioRegionId item, std::uint32_t index) {
+        std::vector<Command> commands;
+        for (const auto id : with_group(item))
+            if (const auto* region = find_region(*state.view.project, id); region && region->take != index && index <= region->takes.size())
+                commands.emplace_back(SelectTake{id, index});
+        if (!commands.empty()) state.commit(commands, state.view.revision);
     }
 
     // Turns the selected items of each track into takes of one item: the earliest, longest item keeps its place
@@ -1986,6 +2045,26 @@ private:
         try { action(); } catch (const std::exception& e) { if (report) report(error_text(e)); }
     }
 
+    // The takes of an item by name, below its switch. The grouped items follow where they have the same take.
+    void take_menu(AudioRegionId region) {
+        const auto* item = find_region(*state.view.project, region);
+        if (!item) return;
+        juce::PopupMenu m;
+        for (std::uint32_t i = 0; i <= item->takes.size(); ++i) {
+            const auto asset = i == item->take ? item->asset : item->takes[i - (i > item->take ? 1 : 0)].asset;
+            const auto* media = find_asset(*state.view.project, asset);
+            m.addItem(static_cast<int>(i) + 1, juce::String(static_cast<int>(i) + 1) + ": " + (media ? juce::String(media->name) : "Missing audio"),
+                      true, i == item->take);
+        }
+        const auto guard = juce::Component::SafePointer<Arrangement>(this);
+        const auto revision = state.view.revision;
+        const auto generation = state.generation;
+        m.showMenuAsync({}, [guard, region, revision, generation](int result) {
+            if (!result || !guard || guard->state.generation != generation || guard->state.view.revision != revision) return;
+            guard->perform([&] { guard->choose_take(region, static_cast<std::uint32_t>(result - 1)); });
+        });
+    }
+
     void region_menu(AudioRegionId region, juce::Point<int> anchor) {
         const auto* item = find_region(*state.view.project, region);
         if (!item) return;
@@ -2015,14 +2094,6 @@ private:
         m.addItem(7, "Mute Item", true, item->muted);
         m.addItem(8, "Reverse Item", true, item->reversed);
         juce::PopupMenu takes;
-        for (std::uint32_t i = 0; i <= item->takes.size(); ++i) {
-            const auto asset = i == item->take ? item->asset : item->takes[i - (i > item->take ? 1 : 0)].asset;
-            const auto* media = find_asset(*state.view.project, asset);
-            takes.addItem(200 + static_cast<int>(i), juce::String(static_cast<int>(i) + 1) + ": " + (media ? juce::String(media->name) : "Missing audio"),
-                          true, i == item->take);
-        }
-        takes.addSeparator();
-        takes.addItem(14, "Next Take    T", !item->takes.empty());
         takes.addItem(15, "Delete Active Take", !item->takes.empty());
         takes.addItem(16, "Crop to Active Take", !item->takes.empty());
         takes.addItem(17, "Implode Items into Takes", state.selection.regions.size() > 1);
@@ -2071,13 +2142,10 @@ private:
                 else if (result == 9) guard->heal_splits(*owner);
                 else if (result == 10 || result == 11) guard->group_selection(result == 10);
                 else if (result == 12 || result == 13) guard->normalize_selection(result == 13);
-                else if (result == 14) guard->cycle_takes();
                 else if (result == 15) w.commit({RemoveTake{region, found->take, false}});
                 else if (result == 16) w.commit({RemoveTake{region, 0, true}});
                 else if (result == 17) guard->implode_takes();
                 else if (result >= 300) guard->instrument_from_item(*found, static_cast<std::size_t>(result - 300) / 2, result % 2 != 0);
-                else if (result >= 200 && result < 200 + static_cast<int>(max_audio_takes))
-                    w.commit({SelectTake{region, static_cast<std::uint32_t>(result - 200)}});
                 else if (result >= 100 && result < 100 + static_cast<int>(ItemProperties::colours.size()))
                     w.commit({SetRegionProperties{region, found->gain, found->muted, found->reversed,
                                                   ItemProperties::colours[static_cast<std::size_t>(result - 100)]}});

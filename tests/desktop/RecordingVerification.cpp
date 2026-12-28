@@ -318,6 +318,132 @@ int Workspace::verify_recording(const juce::File& directory) {
         host->add_recovered_takes();
         until("the recovered take", [&] { return host->pending_takes.empty() && !host->take_job.joinable(); });
         require(host->state.view.project->assets.size() == 1 && host->state.view.project->tracks.empty(), "The lost take was not added");
+
+        // ADR-117. A second in the middle is replaced. KJ plays one bar before it where there is one, and stops by itself.
+        host.reset();
+        juce::PropertiesFile ranges(run.getChildFile("ranges.settings"), juce::PropertiesFile::Options{});
+        cable = {};
+        host = std::make_unique<Workspace>(state.devices, &ranges, false);
+        host->setSize(1280, 800);
+        host->set_recordings(file_path(run.getChildFile("Ranges")));
+        host->transport.manager.addAudioDeviceType(std::make_unique<LoopSystem>(cable));
+        host->state.commit({Command{AdmitAudioAsset{"Marks", click}}, Command{AddTrack{"Marks"}}, Command{AddTrack{"Guitar"}}, Command{AddTrack{"Voice"}}});
+        host->state.commit({Command{SetTrackAudio{ids[0], host->state.view.project->assets[0].id, {}}}});
+        host->set_input(ids[1], {1, 1, true, false});
+        record(90'000);
+        finish();
+        require(guitar().regions.size() == 1, "The take to replace is missing");
+        // The recorded output holds the marks alone when the item that is being replaced is silent.
+        const auto level = [&](const AudioRegion& region) {
+            const auto samples = find_asset(*host->state.view.project, region.asset)->content->samples();
+            float most{};
+            for (auto at = region.offset; at < region.offset + region.frames; ++at) most = std::max(most, std::abs(samples[at]));
+            return most;
+        };
+        const auto alone = level(guitar().regions[0]);
+        const auto settled = [&] { return !host->transport.recording() && host->pending_takes.empty() && !host->take_job.joinable(); };
+        const auto frame = [&](Tick at) { return static_cast<std::int64_t>(TempoIndex(host->state.view.project->tempos, 48'000).frame(at).value); };
+        host->dispatch(punch_recording);
+        host->arrangement.time_selection.reset();
+        host->dispatch(record_audio);
+        require(!host->transport.recording() && host->warning, "A punch started without a range");
+        const Tick in{ticks_per_quarter}, out{ticks_per_quarter * 2};
+        host->arrangement.time_selection = std::pair{in, out};
+        host->transport.count_in = true;
+        host->arrangement.seek({ticks_per_quarter * 3});
+        const auto before_punch = host->state.view.revision;
+        host->dispatch(record_audio);
+        until("the count-in of the punch", [&] { return host->transport.counting(); });
+        until("the punch", [&] { return host->transport.recorded_frames() > 60'000; });
+        host->arrangement.repaint();
+        require(image(*host, run.getChildFile("punch.png")), "Cannot capture the punch");
+        until("the punch ends by itself", settled);
+        host->transport.count_in = false;
+        require(!host->transport.running() && host->transport.position() == Tick{}, "The playhead did not return to the start of the punch");
+        require(host->state.view.revision == before_punch + 1, "The punch is not one undo step: " + host->message.toStdString());
+        {
+            const auto& items = guitar().regions;
+            const auto punched = std::ranges::find_if(items, [&](const auto& item) { return !item.muted && item.start == in; });
+            require(items.size() == 4 && punched != items.end(), "The punch is wrong: " + std::to_string(items.size()));
+            require(punched->frames == static_cast<std::uint64_t>(frame(out) - frame(in)), "The punch does not fill its range");
+            require(sounds(*punched) == std::vector<std::int64_t>{40'000}, "The punch is not aligned: " + text(sounds(*punched)));
+            require(std::abs(level(*punched) - alone) < 0.001f, "The replaced item was heard during the punch");
+            require(punched->offset >= 24'000 && find_asset(*host->state.view.project, punched->asset)->metadata.frames > punched->offset + punched->frames,
+                    "The recording keeps nothing around the punch");
+            const auto head = std::ranges::find_if(items, [](const auto& item) { return !item.muted && item.start == Tick{}; });
+            require(head != items.end() && region_end(*host->state.view.project, *head) == in && head->fade_out == 48, "The item before the punch is wrong");
+        }
+        // Stopped before the punch begins, nothing changes.
+        host->arrangement.time_selection = std::pair{Tick{ticks_per_quarter * 8}, Tick{ticks_per_quarter * 9}};
+        host->arrangement.seek({});
+        const auto unpunched = host->state.view.revision;
+        host->dispatch(record_audio);
+        until("the bar before the punch", [&] { return host->transport.running(); });
+        step(4);
+        host->dispatch(record_audio);
+        until("the cancelled punch", settled);
+        require(host->state.view.revision == unpunched, "A punch that never began changed the project");
+
+        // Three passes and a part of the fourth in one item. The marks repeat in each of them. The old items are silent meanwhile.
+        host->dispatch(loop_recording);
+        host->arrangement.time_selection = std::pair{in, out};
+        host->dispatch(record_audio);
+        until("the fourth pass", [&] { return host->transport.recording_pass() == 4; });
+        until("a part of it", [&] { return host->transport.recorded_frames() >= 3 * 24'000 + 700 + 18'000; });
+        require(host->transport.position() >= in && host->transport.position() < out, "The loop left its range");
+        host->arrangement.repaint();
+        require(image(*host, run.getChildFile("loop.png")), "Cannot capture the loop");
+        host->dispatch(record_audio);
+        until("the loop ends", settled);
+        require(host->state.view.revision == unpunched + 1, "The loop is not one undo step: " + host->message.toStdString());
+        {
+            const auto& items = guitar().regions;
+            const auto looped = std::ranges::find_if(items, [&](const auto& item) { return !item.muted && item.start == in; });
+            require(looped != items.end() && looped->takes.size() == 3 && looped->take == 2, "The loop made other takes: " + host->message.toStdString());
+            const auto region = *looped;
+            require(region.frames == 24'000 && region.offset == 700 + 2 * 24'000, "The chosen take is not the last whole one");
+            for (std::uint32_t take = 0; take < 4; ++take) {
+                host->state.commit({Command{SelectTake{region.id, take}}});
+                const auto now = *std::ranges::find(guitar().regions, region.id, &AudioRegion::id);
+                require(sounds(now) == std::vector<std::int64_t>{40'000}, "Take " + std::to_string(take + 1) + " is not aligned: " + text(sounds(now)));
+                require(std::abs(level(now) - alone) < 0.001f, "The replaced item was heard in the loop");
+            }
+            for (int take = 0; take < 4; ++take) host->dispatch(undo);
+        }
+        require(image(*host, run.getChildFile("loop-takes.png")), "Cannot capture the takes of the loop");
+        host->dispatch(undo);
+        require(host->state.view.revision != unpunched && std::ranges::none_of(guitar().regions, [](const auto& item) { return !item.takes.empty(); }),
+                "Undo kept the loop");
+        // An effect that delays the music shifts neither the passes nor their marks.
+        host->state.commit({Command{AddInsert{ids[0].value, "kj.limiter", 0}}});
+        host->dispatch(record_audio);
+        until("the third pass with a delay", [&] { return host->transport.recording_pass() == 3; });
+        require(host->transport.latency_status().latency > 0, "The limiter has no delay");
+        host->dispatch(record_audio);
+        until("the delayed loop ends", settled);
+        {
+            const auto looped = std::ranges::find_if(guitar().regions, [&](const auto& item) { return !item.muted && item.start == in; });
+            require(looped != guitar().regions.end() && looped->takes.size() == 1 && looped->take == 1, "The delayed loop made other takes");
+            const auto first = AudioRegion{looped->id, looped->asset, in, looped->takes[0].offset, looped->frames};
+            require(sounds(*looped) == std::vector<std::int64_t>{40'000} && sounds(first) == sounds(*looped),
+                    "A delayed take is not aligned: " + text(sounds(first)) + "/ " + text(sounds(*looped)));
+        }
+        host->dispatch(undo);
+        host->dispatch(undo);
+        host->dispatch(loop_recording);
+        require(host->transport.recording_mode == RecordingMode::free, "The loop mode did not turn off");
+        host->arrangement.time_selection.reset();
+
+        // Recording goes on where the arrangement ends.
+        host->set_input(ids[2], {1, 1, true, false});
+        host->set_input(ids[1], {1, 1, false, false});
+        host->arrangement.seek(playback_extent(*host->state.view.project));
+        const auto ending = host->transport.position();
+        record(5000);
+        finish();
+        require(host->state.view.project->tracks[2].regions.at(0).start == ending, "A take from the end landed elsewhere");
+        host->dispatch(undo);
+        host.reset(); // Before the settings that it writes.
         run.getChildFile("recording.txt").replaceWithText("PASS\n");
         return 0;
     } catch (const std::exception& error) {
