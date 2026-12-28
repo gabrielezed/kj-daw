@@ -738,6 +738,14 @@ struct LiveSession::Request {
             item.slices = word == "slices";
             if (!word.empty() && !item.slices) throw Error(ErrorCode::format, "Expected slices");
         }
+        if (method == notes_outside_key) {
+            base = header.integer<Revision>();
+            parent = header.integer<std::uint64_t>();
+            name_arg = header.name();
+            action = header.word();
+            offset = header.integer<std::size_t>();
+            count = header.integer<std::size_t>();
+        }
         if (method == presets_list) {
             base = header.integer<Revision>();
             offset = header.integer<std::size_t>();
@@ -2261,6 +2269,18 @@ juce::var LiveSession::dispatch(Request& r) {
         if (!(grant.scopes & scope_for("audio.analyze")))
             throw missing_scope("audio.analyze", grant.scopes, "This query reads audio and requires audio.analyze");
         auto result = client_value(item_instrument_value(project, state.devices, r.item));
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
+    }
+    if (r.method == notes_outside_key) {
+        std::ostringstream data;
+        write_notes_outside_key(data, project, state.devices, TrackId{r.parent}, r.name_arg, r.action, r.offset, r.count,
+                                [&](bool reads_audio) {
+                                    if (reads_audio && !(grant.scopes & scope_for("audio.analyze")))
+                                        throw missing_scope("audio.analyze", grant.scopes,
+                                                            "This query reads bound audio and requires audio.analyze");
+                                });
+        auto result = juce::JSON::parse(juce::String::fromUTF8(data.str().c_str()));
         result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
         return reply(result);
     }
