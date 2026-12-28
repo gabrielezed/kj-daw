@@ -242,6 +242,24 @@ TEST_CASE("A file that changed after the scan is refused until the next one", "[
     CHECK(failure([&] { static_cast<void>(library.find(first)); }) == ErrorCode::missing);
 }
 
+TEST_CASE("A sound loads while another import or the analysis is reading", "[unit][persistence]") {
+    const Place place;
+    static const SampleLibrary* reading{};
+    static std::string wanted;
+    wanted = place.write("Kit/Hit.wav", 0.5f);
+    place.write("Other.wav", 0.4f);
+    SampleLibrary library(place.own, place.data);
+    library.add_folder(place.path / "Kit");
+    library.scan();
+    reading = &library;
+    // The converter runs in the middle of the import.
+    const auto imported = AssetMedia::import_converted(place.path / "Other.wav", [](std::span<const std::uint8_t> bytes) {
+        CHECK(reading->load(wanted).content->metadata().frames == 800);
+        return ConvertedAudio{{bytes.begin(), bytes.end()}};
+    });
+    CHECK(imported.content->metadata().frames == 800);
+}
+
 namespace {
 // Fades a sine of the length of a short note.
 std::vector<float> tone(double hz, double seconds = 1) {
@@ -378,6 +396,14 @@ TEST_CASE("A search asks for tags and counts what it cannot tell", "[unit][persi
     };
     CHECK(found("kind:loop") == "Fall, Rise, 1");
     CHECK(found("kind:one-shot") == "1");
+    library.set_tag(loop, "class", "voice");
+    CHECK(library.find(loop).tags.family == Tag{SoundFamily::tonal}); // Follows from the class
+    CHECK(found("class:voice").starts_with("Rise"));
+    CHECK_FALSE(found("sound:percussive").starts_with("Rise"));
+    library.set_tag(loop, "sound", "noise");
+    CHECK(library.find(loop).tags.family == Tag{SoundFamily::noise});
+    library.set_tag(loop, "sound", "");
+    library.set_tag(loop, "class", "");
     CHECK(found("kind:one-shot length:1-") == "0"); // The length says no, whatever the kind.
     CHECK(found("length:1.5-2.5") == "Rise, 0");
     CHECK(found("key:Am") == "Rise 0, 1");
@@ -388,7 +414,7 @@ TEST_CASE("A search asks for tags and counts what it cannot tell", "[unit][persi
     CHECK(found("tempo:179-182") == "Rise, 1");
     CHECK(found("tempo:70-") == "Fall, Rise, 1");
     CHECK(found("RISE confidence:100 tempo:45") == "Rise, 0");
-    for (const auto* wrong : {"colour:red", "kind:drum", "key:H", "transpose:7", "tempo:", "tempo:9-1", "length:2", "root:x", "confidence:101", "tempo:-"})
+    for (const auto* wrong : {"colour:red", "kind:drum", "sound:loud", "class:guitar", "key:H", "transpose:7", "tempo:", "tempo:9-1", "length:2", "root:x", "confidence:101", "tempo:-"})
         CHECK(failure([&] { static_cast<void>(library.list({wrong, {}})); }) == ErrorCode::invalid);
 }
 

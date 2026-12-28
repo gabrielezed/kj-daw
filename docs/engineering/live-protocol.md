@@ -135,6 +135,8 @@ A word with a colon in the `text` of `library.list` asks for a [tag](../decision
 | Word | Finds |
 | --- | --- |
 | `kind:loop` | `one-shot`, `loop` or `phrase` |
+| `class:kick` | `kick`, `snare`, `clap`, `hat`, `cymbal`, `tom`, `percussion`, `drums` (a whole beat), `bass`, `voice`, `instrument` or `effect` |
+| `sound:tonal` | `percussive`, `tonal` or `noise`. Often known where the class is not |
 | `root:36` | One-shots on this MIDI note |
 | `key:Am` | This key and its relative one. `F#m`, `Bb` and `Cmaj` work too |
 | `transpose:2` | With `key`, also sounds that reach it within 0 to 6 semitones. `transpose` in the item is the shift |

@@ -92,7 +92,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless library-list [TEXT [FOLDER_NAME]]`
 - `kj-headless library-add PROJECT ASSET_ID [NAME]`
 - `kj-headless library-remove SOUND_ID`
-- `kj-headless library-analyze [SOUND_ID] | library-set-tag SOUND_ID kind|root|key|tempo [VALUE|none]`
+- `kj-headless library-analyze [SOUND_ID] | library-set-tag SOUND_ID kind|sound|class|root|key|tempo [VALUE|none]`
 - `kj-headless import-audio PROJECT WAV NAME [--report]`
 - `kj-headless restore-audio PROJECT ASSET_ID WAV`
 - `kj-headless import-midi PROJECT MIDI OUTPUT [--report]`

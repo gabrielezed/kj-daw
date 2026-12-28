@@ -32,7 +32,7 @@ public:
         list.setTitle("Library sounds");
         list.setRowHeight(38);
         search.setTitle("Search the sample library");
-        search.setTooltip("Words of the name or folder. Also root:36, key:Am, tempo:85-95, length:0-2 and confidence:80");
+        search.setTooltip("Words of the name or folder. Also class:kick, root:36, key:Am, tempo:85-95, length:0-2 and confidence:80");
         search.onTextChange = [this] { ask(); };
         search.onEscapeKey = [this] { search.clear(); ask(); };
         for (std::size_t i = 0; i < kinds.size(); ++i)
@@ -43,6 +43,14 @@ public:
                 ask();
             };
         song_tempo.onClick = [this] { song_tempo.setToggleState(!song_tempo.getToggleState(), juce::dontSendNotification); ask(); };
+        classes.setTitle("Class");
+        classes.setTooltip("What makes the sound");
+        classes.addItem("Any class", 1);
+        for (std::size_t i = 0; i < sound_family_names.size(); ++i) classes.addItem("All " + titled(sound_family_names[i]).toLowerCase(), static_cast<int>(i) + first_family);
+        classes.addSeparator();
+        for (std::size_t i = 0; i < sound_class_names.size(); ++i) classes.addItem(titled(sound_class_names[i]), static_cast<int>(i) + first_class);
+        classes.setSelectedId(1, juce::dontSendNotification);
+        classes.onChange = [this] { ask(); };
         key.setTitle("Key");
         key.setTooltip("Sounds in this key or its relative one");
         key.addItem("Any key", 1);
@@ -55,8 +63,8 @@ public:
         place.onClick = [this] { if (const auto* sound = selected()) host.add(*sound, true); };
         folders.onClick = [this] { host.open_folders(); };
         play.setTooltip("Play the sound, or stop it");
-        correct.setTooltip("Set the kind, root, key or tempo that KJ got wrong");
-        for (auto* component : std::initializer_list<juce::Component*>{&list, &search, kinds[0].get(), kinds[1].get(), kinds[2].get(), &song_tempo, &key, &play,
+        correct.setTooltip("Set the kind, class, root, key or tempo that KJ got wrong");
+        for (auto* component : std::initializer_list<juce::Component*>{&list, &search, kinds[0].get(), kinds[1].get(), kinds[2].get(), &song_tempo, &classes, &key, &play,
                                                                        &correct, &add, &place, &folders})
             addAndMakeVisible(component);
         update_selection();
@@ -90,8 +98,9 @@ public:
         const auto third = row.getWidth() / 3;
         for (auto& lamp : kinds) lamp->setBounds(row.removeFromLeft(third).reduced(1, 2));
         row = bounds.removeFromTop(26);
-        song_tempo.setBounds(row.removeFromLeft(row.getWidth() / 2).reduced(1, 2));
+        classes.setBounds(row.removeFromLeft(row.getWidth() / 2).reduced(1, 2));
         key.setBounds(row.reduced(1, 2));
+        song_tempo.setBounds(bounds.removeFromTop(26).reduced(1, 2));
         row = bounds.removeFromBottom(27);
         add.setBounds(row.removeFromLeft(row.getWidth() / 2).reduced(1));
         place.setBounds(row.reduced(1));
@@ -134,7 +143,7 @@ private:
                                                      std::make_unique<LampButton>(theme, "Loop", "Whole bars that repeat"),
                                                      std::make_unique<LampButton>(theme, "Phrase", "Several events of any other length")};
     LampButton song_tempo{theme, "Song tempo", "Within 4 BPM of the project at the playhead, also at half or double"};
-    juce::ComboBox key;
+    juce::ComboBox classes, key;
     juce::TextButton play{"Play"}, correct{"Correct Tags..."}, add{"Add to Project"}, place{"New Track"}, folders{"Folders..."};
     std::vector<LibrarySound> items;
     std::string selection, playing;
@@ -144,6 +153,11 @@ private:
     std::uint64_t asked{}, shown_request{}, seen{}, plays{};
     juce::ThreadPool workers{juce::ThreadPoolOptions{}.withThreadName("KJ library").withNumberOfThreads(2)};
 
+    static constexpr int first_family = 2, first_class = 10; // In the menu of classes
+    static juce::String titled(std::string_view word) {
+        const juce::String name(word.data(), word.size());
+        return name.substring(0, 1).toUpperCase() + name.substring(1);
+    }
     static juce::String key_name(const MusicalKey& value) { return juce::String(sample_key_name(value.tonic, value.scale)); }
     // As a filter and a correction take it.
     static std::string key_text(int index) {
@@ -151,7 +165,7 @@ private:
         return name.substr(0, name.find(' ')) + (index < 12 ? "" : "m");
     }
     bool filtered() const {
-        return !search.isEmpty() || song_tempo.getToggleState() || key.getSelectedId() > 1 || std::ranges::any_of(kinds, [](const auto& lamp) { return lamp->getToggleState(); });
+        return !search.isEmpty() || song_tempo.getToggleState() || classes.getSelectedId() > 1 || key.getSelectedId() > 1 || std::ranges::any_of(kinds, [](const auto& lamp) { return lamp->getToggleState(); });
     }
     const LibrarySound* at(int row) const {
         return row >= 0 && static_cast<std::size_t>(row) < items.size() ? &items[static_cast<std::size_t>(row)] : nullptr;
@@ -165,6 +179,9 @@ private:
         constexpr std::array words{" kind:one-shot", " kind:loop", " kind:phrase"};
         auto text = search.getText().toStdString();
         for (std::size_t i = 0; i < kinds.size(); ++i) if (kinds[i]->getToggleState()) text += words[i];
+        const auto chosen = classes.getSelectedId();
+        if (chosen >= first_class) text += " class:" + std::string(sound_class_names[static_cast<std::size_t>(chosen - first_class)]);
+        else if (chosen >= first_family) text += " sound:" + std::string(sound_family_names[static_cast<std::size_t>(chosen - first_family)]);
         if (key.getSelectedId() > 1) text += " key:" + key_text(key.getSelectedId() - 2);
         if (song_tempo.getToggleState()) {
             const auto bpm = host.tempo();
@@ -240,6 +257,8 @@ private:
         const auto& tags = sound->tags;
         if (sound->analysis.state == SoundAnalysis::State::waiting && tags == SoundTags{}) return text(g, "Not analyzed yet", line, palette.muted, 11);
         if (tags.kind) put(kind_name(tags.kind->value), sure(*tags.kind));
+        if (tags.source) put(titled(sound_class_names[static_cast<std::size_t>(tags.source->value)]), sure(*tags.source));
+        else if (tags.family) put(titled(sound_family_names[static_cast<std::size_t>(tags.family->value)]), sure(*tags.family));
         if (tags.root) put(note_name(tags.root->value.note), sure(*tags.root));
         if (tags.key) put(key_name(tags.key->value.key), sure(*tags.key));
         if (tags.tempo) put(tempo_name(tags.tempo->value), sure(*tags.tempo));
@@ -260,6 +279,8 @@ private:
         };
         const auto& tags = sound->tags;
         if (tags.kind) line("Kind", kind_name(tags.kind->value), *tags.kind);
+        if (tags.family) line("Sound", titled(sound_family_names[static_cast<std::size_t>(tags.family->value)]), *tags.family);
+        if (tags.source) line("Class", titled(sound_class_names[static_cast<std::size_t>(tags.source->value)]), *tags.source);
         if (tags.root) line("Root", note_name(tags.root->value.note), *tags.root);
         if (tags.key) line("Key", key_name(tags.key->value.key) + (tags.key->value.second ? " or " + key_name(*tags.key->value.second) : juce::String{}), *tags.key);
         if (tags.tempo) line("Tempo", tempo_name(tags.tempo->value), *tags.tempo);
@@ -347,11 +368,17 @@ private:
             item(menu, "None", tag, "none", absent);
             item(menu, "Use Detected", tag, "");
         };
-        juce::PopupMenu menu, kind, root, scale, tempo;
+        juce::PopupMenu menu, kind, family, class_menu, root, scale, tempo;
         item(kind, "One-shot", "kind", "one-shot", tags.kind && tags.kind->value == SoundKind::one_shot);
         item(kind, "Loop", "kind", "loop", tags.kind && tags.kind->value == SoundKind::loop);
         item(kind, "Phrase", "kind", "phrase", tags.kind && tags.kind->value == SoundKind::phrase);
         finish(kind, "kind", !tags.kind);
+        for (std::size_t i = 0; i < sound_family_names.size(); ++i)
+            item(family, titled(sound_family_names[i]), "sound", std::string(sound_family_names[i]), tags.family && static_cast<std::size_t>(tags.family->value) == i);
+        finish(family, "sound", !tags.family);
+        for (std::size_t i = 0; i < sound_class_names.size(); ++i)
+            item(class_menu, titled(sound_class_names[i]), "class", std::string(sound_class_names[i]), tags.source && static_cast<std::size_t>(tags.source->value) == i);
+        finish(class_menu, "class", !tags.source);
         for (int octave = 0; octave < 10; ++octave) {
             juce::PopupMenu notes;
             for (int note = 12 * octave + 12; note < std::min(128, 12 * octave + 24); ++note)
@@ -373,6 +400,8 @@ private:
         item(tempo, "As the project: " + juce::String(song, 2), "tempo", juce::String(song, 3).toStdString());
         finish(tempo, "tempo", !tags.tempo);
         menu.addSubMenu("Kind", kind);
+        menu.addSubMenu("Class", class_menu);
+        menu.addSubMenu("Sound", family);
         menu.addSubMenu("Root", root);
         menu.addSubMenu("Key", scale);
         menu.addSubMenu("Tempo", tempo);
