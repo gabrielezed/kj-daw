@@ -85,6 +85,7 @@
 {"name": "transport.status", "permission": "transport.read", "parameters": "", "fields": []},
 {"name": "device.status", "permission": "device.read", "parameters": "", "fields": []},
 {"name": "midi.inputs", "permission": "device.read", "parameters": "", "fields": []},
+{"name": "midi.outputs", "permission": "device.read", "parameters": "", "fields": []},
 {"name": "transport.play", "permission": "transport.control", "parameters": "", "fields": [], "sequence": "runtime"},
 {"name": "transport.pause", "permission": "transport.control", "parameters": "", "fields": [], "sequence": "runtime"},
 {"name": "transport.stop", "permission": "transport.control", "parameters": "", "fields": [], "sequence": "runtime"},

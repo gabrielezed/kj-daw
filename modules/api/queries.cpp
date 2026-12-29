@@ -169,6 +169,12 @@ QueryRows track_devices(const Project& project, const DeviceCatalog& devices, bo
                      field("recording", table(field("input", track.input.first), field("channels", track.input.channels),
                                               field("armed", track.input.armed), field("monitor", track.input.monitor))),
                      field("instrument", std::move(instrument)),
+                     field("midiOutput", track.midi_output.device),
+                     field("midiOutputName", track.midi_output.name),
+                     field("midiOutputChannel", track.midi_output.channel),
+                     field("bankMsb", track.midi_output.msb),
+                     field("bankLsb", track.midi_output.lsb),
+                     field("program", track.midi_output.program),
                      field("midiInput", track.midi.input), field("midiName", track.midi.name), field("midiChannel", track.midi.channel),
                      field("mixer", table(field("gain", track.mix.gain), field("pan", track.mix.pan), field("mute", track.mix.mute),
                                           field("solo", track.mix.solo), field("inverted", track.mix.inverted))));

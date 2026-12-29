@@ -12,6 +12,8 @@ struct LiveInputs {
     static constexpr unsigned slots = 9;
     std::array<MidiInputQueue<>, slots> queues{};
     std::atomic<bool> overload{}, missing{};
+    void* context{};
+    void (*forward)(void*, TrackId, ProcessorEvent) noexcept {};
     MidiCapture* capture{}; // Audio thread only, scoped to one playback block.
     void reset() noexcept { for (auto& queue : queues) queue.reset(); }
 };
@@ -69,10 +71,14 @@ class LivePerformance {
 public:
     bool held() const noexcept { return sounding != 0; }
     std::span<const ProcessorEvent> collect(LiveInputs& inputs, std::uint64_t us, unsigned rate,
-                                            unsigned frames, bool closing = false) noexcept {
+                                            unsigned frames, bool closing = false, TrackId destination = {}) noexcept {
         count = 0;
         bool panic = closing;
+        const auto forward = [&](ProcessorEvent event) {
+            if (inputs.forward && destination.value) inputs.forward(inputs.context, destination, event);
+        };
         const auto append = [&](ProcessorEvent event) {
+            forward(event);
             if (inputs.capture && !closing) inputs.capture->append(event);
             emit(event);
         };
@@ -84,12 +90,17 @@ public:
                 if (!panic) {
                     if (inputs.capture) inputs.capture->arrival(us);
                     keys[i].release(0, [&](ProcessorEvent event) {
+                        forward(event);
                         if (inputs.capture && event.kind == ProcessorEventKind::note) inputs.capture->append(event);
                         emit(event);
                     });
                 }
             }, [&](MidiInputEvent event) {
                 if (panic) return false;
+                // LiveKeys turns the pedal into longer notes for internal voices.
+                // Hardware also needs the pedal itself, in input order.
+                if (event.message.kind == ProcessorEventKind::controller && event.message.pitch == 64)
+                    forward(event.message);
                 if (inputs.capture) {
                     inputs.capture->arrival(event.arrival_us);
                     if (event.message.kind == ProcessorEventKind::controller && event.message.pitch == 64)
@@ -129,6 +140,7 @@ class LiveMonitor {
     std::shared_ptr<ProcessorLane> processor;
     void play(std::span<const ProcessorEvent>, std::span<float>, std::span<float>) noexcept;
 public:
+    bool external_only() const noexcept { return !tail; }
     TrackId target() const noexcept { return plan.tracks[channel]; }
     bool held() const noexcept { return performance.held(); }
     PlaybackPlan plan;

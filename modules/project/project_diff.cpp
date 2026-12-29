@@ -202,6 +202,12 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "name", json_text(track.name));
         Builder::set(e, "parent", number(track.parent.value));
         Builder::set(e, "output", number(track.output.value));
+        Builder::set(e, "midiOutput", json_text(track.midi_output.device));
+        Builder::set(e, "midiOutputName", json_text(track.midi_output.name));
+        Builder::set(e, "midiOutputChannel", number(track.midi_output.channel));
+        Builder::set(e, "bankMsb", number(track.midi_output.msb));
+        Builder::set(e, "bankLsb", number(track.midi_output.lsb));
+        Builder::set(e, "program", number(track.midi_output.program));
         Builder::set(e, "midiInput", json_text(track.midi.input));
         Builder::set(e, "midiName", json_text(track.midi.name));
         Builder::set(e, "midiChannel", number(track.midi.channel));

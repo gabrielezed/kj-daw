@@ -2322,7 +2322,12 @@ void Workspace::verify_settings(const juce::File& run) {
             search->onTextChange();
             return rows->getListBoxModel()->getNumRows();
         };
-        require(type("latency") == 2 && rows->getListBoxModel()->getNameForRow(0) == "Buffer size, Audio", "Search missed the buffer size");
+        require(type("latency") == 3 && rows->getListBoxModel()->getNameForRow(0) == "Buffer size, Audio" &&
+                rows->getListBoxModel()->getNameForRow(1) == "Recording offset, Audio" &&
+                rows->getListBoxModel()->getNameForRow(2) == "MIDI outputs, MIDI", "Search missed a latency setting");
+        require(type("midi outputs") == 1, "Search missed MIDI outputs");
+        search->onReturnKey();
+        require(panel.current().getName() == "MIDI" && !host->transport.attempted_open(), "Browsing MIDI outputs opened audio");
         require(type("midi inputs") == 1, "Search missed MIDI inputs");
         search->onReturnKey();
         require(panel.current().getName() == "MIDI" && !host->transport.attempted_open(), "Browsing MIDI opened audio");
