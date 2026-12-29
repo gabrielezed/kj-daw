@@ -98,6 +98,15 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     addAndMakeVisible(playback_target);
     label(project_title, "", 15, true);
     project_title.setTitle("Project");
+    addAndMakeVisible(song_switch);
+    song_switch.choose = [this](const std::string& name) { select_variant(name); };
+    song_switch.create = [this] { try_variant(); };
+    song_switch.show_all = [this] { dispatch(versions_view); };
+    song_switch.rename = [this](const std::string& name) {
+        ask_text(*this, theme, "Rename Variant", {}, "Name", juce::String::fromUTF8(name.c_str()), [this, name](const std::string& to) {
+            if (!to.empty() && to != name) version_action([&](ProjectStorage&) { state.rename_variant(name, to); });
+        });
+    };
     notes_button.setTitle("Toggle contextual Piano Roll");
     playback_target.setDescription("Active playback target");
     label(playback_target, "SONG", 12, true);
@@ -621,8 +630,10 @@ void Workspace::resized() {
     auto top = bounds.removeFromTop(menu_size);
     mixing.setBounds(top.removeFromRight(88).reduced(1));
     production_button.setBounds(top.removeFromRight(110).reduced(1));
-    layout_choice.setBounds(top.removeFromRight(getWidth() >= 1000 ? 150 : 0).reduced(4, 3));
-    project_title.setBounds(top.removeFromRight(std::clamp(top.getWidth() - 470, 120, 330)));
+    layout_choice.setBounds(top.removeFromRight(getWidth() >= 1100 ? 150 : 0).reduced(4, 3));
+    // Eight menus come first. View offers the layouts too, so their list gives way in a narrow window.
+    title_area = top.removeFromRight(std::clamp(top.getWidth() - 570, 120, 330));
+    place_title();
     menu.setBounds(top);
     production_button.setToggleState(!show_mixer, juce::dontSendNotification);
     mixing.setToggleState(show_mixer, juce::dontSendNotification);
@@ -933,15 +944,28 @@ void Workspace::refresh() {
     update_title();
 }
 
+void Workspace::place_title() {
+    auto area = title_area;
+    const auto wanted = juce::GlyphArrangement::getStringWidthInt(project_title.getFont(), project_title.getText().upToLastOccurrenceOf("  *", false, false) + "  *") + 12;
+    // The unsaved mark keeps its place, so that the switch does not move with an edit. The name gives way down to 60 pixels.
+    const auto width = song_switch.fitting(area.getWidth() - std::min(wanted, std::max(60, area.getWidth() / 2)) - 4);
+    project_title.setBounds(area.removeFromLeft(std::min(wanted, area.getWidth() - width - 4)));
+    song_switch.setBounds(area.withTrimmedLeft(4).withWidth(width).withSizeKeepingCentre(width, 19));
+}
+
 void Workspace::update_title() {
     const auto name = juce::String(state.display_name());
-    project_title.setText(name + (state.dirty() ? "  *" : ""), juce::dontSendNotification);
+    if (const auto shown = name + (state.dirty() ? "  *" : ""); shown != project_title.getText()) {
+        project_title.setText(shown, juce::dontSendNotification);
+        place_title();
+    }
     if (title_changed) title_changed(name + (state.dirty() ? " *" : "") + " | KJ");
     // Every way to open or save a project ends here, the ones of agents included.
     if (titled != state.path || project_title.getTooltip().isEmpty()) {
         titled = state.path;
         project_title.setTooltip(titled.empty() ? juce::String("Not saved yet") : juce_path(titled).getFullPathName());
         if (!titled.empty()) recent.add(juce_path(titled));
+        refresh_versions(); // The first save starts the history.
     }
     auto text = message.isNotEmpty() ? message
         : name +
@@ -3368,14 +3392,53 @@ void Workspace::change_music(ProjectStorage& owner, const std::string& id, Music
 }
 
 void Workspace::refresh_versions() {
-    if (!versions_panel) return;
+    VersionHistory history;
     try {
-        const auto owner = state.writer();
-        versions_panel->show(owner ? owner->versions() : VersionHistory{});
-    } catch (const std::exception& e) {
-        versions_panel->show({});
-        report(error_text(e));
-    }
+        if (const auto owner = state.writer()) history = owner->versions();
+    } catch (const std::exception& e) { report(error_text(e)); }
+    song_switch.show(history, !state.version_base.empty());
+    place_title();
+    if (versions_panel) versions_panel->show(std::move(history));
+}
+
+void Workspace::select_variant(const std::string& name) {
+    version_action([&](ProjectStorage& owner) {
+        const auto history = owner.versions();
+        if (state.version_base.empty() && history.current == name) return; // It is open already.
+        const auto chosen = std::ranges::find(history.variants, name, &Variant::name);
+        if (chosen != history.variants.end() && !chosen->head.empty())
+            change_music(owner, chosen->head, {name, chosen->head, {}}, "Before switching variant", variant_step(name));
+        else {
+            owner.checkpoint(*state.view.project, "Before switching variant", "desktop");
+            owner.select_variant(name);
+        }
+        report("Variant  /  " + juce::String::fromUTF8(name.c_str()), false);
+    });
+}
+
+bool Workspace::try_variant(std::string name) {
+    return version_action([&](ProjectStorage& owner) {
+        const auto& project = *state.view.project;
+        const auto history = owner.versions();
+        const auto taken = [&](const std::string& each) {
+            return std::ranges::find(history.variants, each, &Variant::name) != history.variants.end();
+        };
+        if (name.empty()) {
+            auto number = std::max<std::size_t>(history.variants.size(), 1) + 1;
+            while (taken("Variant " + std::to_string(number))) ++number;
+            name = "Variant " + std::to_string(number);
+        }
+        // Changes to an older version belong to the new variant alone, because the current one went on from there.
+        if (state.version_base.empty()) {
+            const auto current = std::ranges::find(history.variants, history.current, &Variant::name);
+            if (current == history.variants.end() || current->head.empty() || !owner.holds(current->head, project))
+                owner.checkpoint(project, "Before trying a variant", "desktop");
+        }
+        owner.create_variant(name, state.version_base);
+        if (!state.version_base.empty() && !owner.holds(state.version_base, project)) owner.checkpoint(project, name, "desktop");
+        state.version_base.clear();
+        report("New variant  /  " + juce::String::fromUTF8(name.c_str()) + "  /  The version before stays as it was", false);
+    });
 }
 
 void Workspace::show_versions() {
@@ -3396,11 +3459,6 @@ void Workspace::show_versions() {
         });
     };
     auto* panel = new VersionsPanel(theme);
-    const auto head = [](ProjectStorage& owner, const std::string& name) {
-        const auto history = owner.versions();
-        const auto current = std::ranges::find(history.variants, name, &Variant::name);
-        return current == history.variants.end() ? std::string{} : current->head;
-    };
     panel->save_checkpoint = [this](const std::string& name) {
         if (version_action([&](ProjectStorage& owner) { owner.checkpoint(*state.view.project, name, "desktop"); })) {
             state.version_base.clear();
@@ -3414,28 +3472,9 @@ void Workspace::show_versions() {
         }))
             report("Version opened  /  Save to keep it as the project file", false);
     };
-    panel->select_variant = [this, head](const std::string& name) {
-        version_action([&](ProjectStorage& owner) {
-            if (state.version_base.empty() && owner.versions().current == name) return; // It is open already.
-            if (const auto id = head(owner, name); !id.empty())
-                change_music(owner, id, {name, id, {}}, "Before switching variant", variant_step(name));
-            else {
-                owner.checkpoint(*state.view.project, "Before switching variant", "desktop");
-                owner.select_variant(name);
-            }
-            report("Variant  /  " + juce::String(name), false);
-        });
-    };
-    // A new variant continues from the open version, or from the current head, and keeps the working state.
+    panel->select_variant = [this](const std::string& name) { select_variant(name); };
     panel->new_variant = [this](const std::string& name, const std::string&) {
-        if (version_action([&](ProjectStorage& owner) {
-            owner.create_variant(name, state.version_base);
-            owner.checkpoint(*state.view.project, name, "desktop");
-            state.version_base.clear();
-        })) {
-            if (versions_panel) versions_panel->clear_name();
-            report("New variant  /  " + juce::String(name), false);
-        }
+        if (try_variant(name) && versions_panel) versions_panel->clear_name();
     };
     panel->rename_variant = [this](const std::string& name, const std::string& to) {
         if (version_action([&](ProjectStorage&) { state.rename_variant(name, to); }) && versions_panel)

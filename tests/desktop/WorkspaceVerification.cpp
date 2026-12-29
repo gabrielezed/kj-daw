@@ -3301,6 +3301,68 @@ bool Workspace::verify(const juce::File& folder) {
                     "Redo did not switch the variant again");
             versions_window.reset();
             versions_panel = nullptr;
+            // The switch beside the project name does the same without the window.
+            const auto extent = getBounds();
+            const auto current = [&] { return state.writer()->versions().current; };
+            const auto pressed = [&](int x) {
+                const auto at = juce::Point<float>(static_cast<float>(x), 9.0f);
+                const auto now = juce::Time::getCurrentTime();
+                song_switch.mouseUp({juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 1.0f,
+                                     0.0f, 0.0f, 0.0f, 0.0f, &song_switch, &song_switch, now, at, now, 1, false});
+            };
+            // The second half of a double click on the plus lands on an arrow.
+            {
+                SongSwitch alone(theme);
+                int made = 0, chosen = 0;
+                alone.setSize(100, 19);
+                alone.create = [&] {
+                    ++made;
+                    VersionHistory two;
+                    two.variants = {{"Main", {}}, {"Variant 2", {}}};
+                    two.current = "Variant 2";
+                    alone.show(two, false);
+                };
+                alone.choose = [&](const std::string&) { ++chosen; };
+                const auto click = [&](int clicks) {
+                    const juce::Point<float> at(4.0f, 9.0f);
+                    const auto now = juce::Time::getCurrentTime();
+                    alone.mouseUp({juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 1.0f,
+                                   0.0f, 0.0f, 0.0f, 0.0f, &alone, &alone, now, at, now, clicks, false});
+                };
+                click(1);
+                click(2);
+                require(made == 1 && chosen == 0, "A double click on the plus left the new variant");
+                click(1);
+                require(chosen == 1, "The arrow stopped working after the plus");
+            }
+            pressed(song_switch.getWidth() - 4);
+            require(current() == "Sparse" && state.step_name(false) == "Variant: Sparse", "The next arrow did not change the variant");
+            pressed(4);
+            require(current() == "Main" && state.view.project->tracks.back().name == "Version extra", "The previous arrow did not return");
+            const auto place = song_switch.getBounds();
+            state.commit({AddTrack{"Only in Main"}});
+            require(song_switch.getBounds() == place, "The song switch moved with an edit");
+            const auto main_head = [&] {
+                const auto history = state.writer()->versions();
+                return std::ranges::find(history.variants, "Main", &Variant::name)->head;
+            };
+            const auto sound = state.view.project;
+            song_switch.create();
+            require(current() == "Variant 3" && state.view.project == sound, "A new variant changed the music");
+            require(state.writer()->holds(main_head(), *sound), "The variant left behind lost its latest changes");
+            state.commit({AddTrack{"Only in Variant 3"}});
+            require(!state.writer()->holds(main_head(), *state.view.project), "An edit of the new variant reached the one before");
+            require(song_switch.menu().getNumItems() == 6, "The list does not offer every variant and action");
+            for (const auto width : {1000, 1280, 1920}) {
+                setSize(width, 800);
+                require(song_switch.getWidth() >= SongSwitch::compact_width && project_title.getWidth() >= 40 &&
+                            project_title.getRight() <= song_switch.getX() && song_switch.getRight() <= layout_choice.getX() + 4,
+                        "The song switch does not fit beside the project name");
+                require(image(*this, run.getChildFile("song-switch-" + juce::String(width) + ".png"), 1.0f), "Cannot capture the song switch");
+            }
+            setBounds(extent);
+            song_switch.step(true); // Around the end.
+            require(current() == "Main" && state.view.project->tracks.back().name == "Only in Main", "The switch did not go around the end");
             {
                 // The entries of the computer and not of a track.
                 const auto index = getMenuBarNames().indexOf("Options");
