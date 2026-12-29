@@ -6,11 +6,11 @@
 
 | Source | Check | Result |
 | --- | --- | --- |
-| a8c324cf | [GitHub Actions](https://github.com/gabrielezed/kj-daw/actions/runs/52488923281) Linux release and worker | PASS |
-| a8c324cf | Local Linux release, Catch2 MIDI input and output cases linked against the production libraries | PASS, 3,558 assertions across 24 cases including the 200 ms gap, song change, overload, stalled driver, unplug, reconnect, patch recall, mute, solo, offset and route change |
-| a8c324cf | PowerShell documentation check and generated state verification | PASS |
-| a8c324cf | Windows hardware send median, p99, maximum, ten-minute device drift, callback cost before and after, recorded placement and listening | NOT RUN |
-| a8c324cf | Other desktop platforms and MIDI clock | NOT RUN |
+| 43b8620c | [GitHub Actions](https://github.com/gabrielezed/kj-daw/actions/runs/52489891499) Linux release, ASan/UBSan, worker, Windows core, package and VST3 | PASS |
+| 43b8620c | Local Linux release, Catch2 MIDI input and output cases linked against the production libraries | PASS, 3,563 assertions across 24 cases including the 200 ms gap, song change, overload, stalled driver, unplug, reconnect, patch recall, mute, solo, offset and route change |
+| 43b8620c | PowerShell documentation check and generated state verification | PASS |
+| 43b8620c | Windows hardware send median, p99, maximum, ten-minute device drift, callback cost before and after, recorded placement and listening | NOT RUN |
+| 43b8620c | Other desktop platforms and MIDI clock | NOT RUN |
 
 The simulation in `tests/unit/midi_output.cpp` uses ten minutes per rate and block size, 44.1/48 kHz, 128/512 frames, alternating ±200 µs jitter and a 100 ppm clock mismatch. Maximum calculated deadline error was under 201 µs including startup. This measures the mapping only. The driver, cable and synth are outside the simulation. The production allocation counter brackets live collection, recording and schedule submission in `tests/unit/live_midi.cpp`. Sender threads, preparation and inventory changes are outside those scopes.
 
