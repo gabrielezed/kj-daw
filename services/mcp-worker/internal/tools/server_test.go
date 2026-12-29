@@ -395,7 +395,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"revision": "7", "device": obj{"id": "kj.keys", "role": "instrument", "asked": strings.Join(words[6:], " "),
 			"parameters": []any{obj{"id": "tune", "description": "Pitch"}}}, "total": 300, "offset": 128, "nextOffset": 256}
 	case "render.submit":
-		if strings.Contains(string(body), " section ") {
+		if strings.Contains(string(body), " section ") || strings.Contains(string(body), " tracks ") {
 			out = obj{"record": strings.Join(words[6:], " ")}
 			break
 		}
@@ -1290,3 +1290,21 @@ func TestAnalyzeFitCandidates(t *testing.T) {
 	p.call("analyze_fit_candidates", obj{"session": session, "base": "7", "position_ticks": 0, "assets": []any{}}, "arguments")
 }
 
+func TestRenderAudioTracks(t *testing.T) {
+	p := start(t, "compat")
+	p.authorize()
+	got := p.call("render_audio", obj{
+		"session": session, "base": "7", "profile": "production-stereo",
+		"tracks": []any{2, 5},
+	}, "")
+	if get(got, "record") != "revision-stereo 7 48000 full tracks 2,5" {
+		t.Fatalf("unexpected tracks render record: %#v", got)
+	}
+	got = p.call("render_audio", obj{
+		"session": session, "base": "7", "profile": "production-stereo",
+		"section": "Drop A", "checkpoint": session, "tracks": []any{1, 4},
+	}, "")
+	if get(got, "record") != `checkpoint-revision-stereo 7 48000 section "Drop A" `+session+" tracks 1,4" {
+		t.Fatalf("unexpected checkpoint+tracks render record: %#v", got)
+	}
+}

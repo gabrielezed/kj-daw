@@ -106,7 +106,8 @@ WaveEstimate estimate_wave(const Project& project, const RenderConfig& config, c
     const TempoIndex timing{project.tempos, config.sample_rate};
     const auto extent = playback_extent(project);
     const auto ticks = config.range.value_or(TickRange{{}, extent});
-    require_render_extent(ticks, extent);
+    if (config.range) require_render_extent(ticks, project, config.extent);
+    else require_render_extent(ticks, extent);
     const auto frames = timing.frame(ticks.end).value - timing.frame(ticks.start).value;
     return {frames, wave_data_bytes(options.samples, 2, frames) + header_bytes(options.samples),
             options.tail == WaveTail::full || options.tail == WaveTail::trim ||
@@ -143,6 +144,8 @@ WaveExportResult export_wave(const Project& source, const RenderConfig& config, 
                              const std::function<void(ExportProgress)>& progress, ExportBuffering buffering,
                              const WaveExportOptions& options) {
     validate_wave_options(options, config.production_stereo);
+    if (options.solo && !config.tracks.empty())
+        throw Error(ErrorCode::invalid, "Choose Solo or chosen tracks, not both");
     std::optional<Project> whole;
     if (!options.solo && any_solo(source)) whole = without_solo(source);
     const auto& project = whole ? *whole : source;

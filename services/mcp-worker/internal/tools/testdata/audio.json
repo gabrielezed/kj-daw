@@ -13,6 +13,8 @@
           "type": "enum",
           "enum": [
             "revision",
+            "revision-stereo",
+            "checkpoint-revision-stereo",
             "checkpoint-candidate-stereo"
           ]
         },
@@ -48,6 +50,13 @@
           "name": "checkpointId",
           "type": "digest",
           "optional": true
+        },
+        {
+          "name": "tracks",
+          "type": "ids",
+          "optional": true,
+          "minItems": 1,
+          "maxItems": 64
         },
         {
           "name": "operations",

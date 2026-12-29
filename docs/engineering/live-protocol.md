@@ -165,11 +165,11 @@ The additive [audio extension](render-analysis.md#live-methods) is advertised by
 history.discover
 history.invoke ACTION BASE [TOKEN] [FIELDS...]
 history.snapshot PAGE_METHOD CHECKPOINT BASE [PARENT] OFFSET LIMIT
-render.submit checkpoint-revision-stereo BASE HZ full CHECKPOINT
-render.submit checkpoint-candidate-stereo BASE HZ ticks START END CHECKPOINT
+render.submit checkpoint-revision-stereo BASE HZ full CHECKPOINT [tracks trackId,...]
+render.submit checkpoint-candidate-stereo BASE HZ ticks START END CHECKPOINT [tracks trackId,...]
 ```
 
-Use the ordinary method position for the first word. Only context omits TOKEN on invoke. Supply quoted names in discovery order. Mutations use the ordinary write replay window. Snapshot accepts project page methods, excluding the local plug-in inventory. Omit `-stereo` for reference mono. The source `run` or `run-stereo` takes a script `runId` in place of CHECKPOINT and has no body: it renders that finished preview, needs `project.write` and must have run on BASE. Candidate headers require a following KJ-EDIT batch. A lost replacement receipt can mean the session already ended. Re-pair and inspect before attempting any further write.
+Use the ordinary method position for the first word. Only context omits TOKEN on invoke. Supply quoted names in discovery order. Mutations use the ordinary write replay window. Snapshot accepts project page methods, excluding the local plug-in inventory. Omit `-stereo` for reference mono. The source `run` or `run-stereo` takes a script `runId` in place of CHECKPOINT and has no body: it renders that finished preview, needs `project.write` and must have run on BASE. An optional trailing `tracks trackId,...` hears only those tracks using Solo audibility rules without mutating the project, and `render.describe` names them in `tracks`. Candidate headers require a following KJ-EDIT batch. A lost replacement receipt can mean the session already ended. Re-pair and inspect before attempting any further write.
 
 ## Plug-in windows with changes
 

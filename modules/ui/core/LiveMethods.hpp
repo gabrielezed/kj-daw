@@ -216,7 +216,7 @@ inline constexpr struct MethodInfo {
     {"transport.meters", "transport.read", "revision offset limit", "meters_live"},
     {"transport.latency", "transport.read", ""},
     {"audio.discover", "authorized", ""},
-    {"render.submit", "audio.render", "[checkpoint-](revision|candidate)[-stereo]|run[-stereo] baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] [checkpointId|runId] [+ KJ-EDIT batch for candidate]"},
+    {"render.submit", "audio.render", "[checkpoint-](revision|candidate)[-stereo]|run[-stereo] baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] [checkpointId|runId] [tracks trackId,...] [+ KJ-EDIT batch for candidate]"},
     {"render.list", "audio.render", ""},
     {"render.status", "audio.render", "jobId"},
     {"render.describe", "audio.render", "jobId"},
@@ -455,7 +455,7 @@ inline juce::Array<var> method_fields(Method method) {
             "checkpoint-revision", "checkpoint-candidate", "checkpoint-revision-stereo", "checkpoint-candidate-stereo", "run", "run-stereo"}),
         base, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
         field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true), field("checkpointId", "digest", true),
-        field("runId", "digest", true),
+        field("runId", "digest", true), field("tracks", "ids", true),
         named_batch(true)};
     case analysis_submit: return {field("renderId", "digest"), field("waveformBins", "integer"),
         choices("range", {"full", "frames", "section"}), field("startFrame", "integer", true), field("endFrame", "integer", true),
