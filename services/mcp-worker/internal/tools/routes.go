@@ -114,6 +114,8 @@ func (c *catalog) definitions() map[string]*definition {
 			}
 			about := get(m, "parameters")
 			switch name {
+			case "midi.outputs":
+				about = "Read MIDI output IDs, names, connection, activation, activity and offsetMs (version 1). Only the musician can enable a port."
 			case "midi.inputs":
 				about = "Read MIDI input IDs, names, connection, activation and activity (version 1). Only the musician can enable a port."
 			case "library.list":

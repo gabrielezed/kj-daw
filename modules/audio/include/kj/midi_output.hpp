@@ -61,7 +61,7 @@ inline MidiPacket output_message(unsigned channel, ProcessorEvent event) noexcep
 
 // One audio producer and one dedicated consumer per endpoint. Scheduled
 // packets must arrive in deadline order. Only the consumer touches voices.
-template<std::size_t Capacity = 4096>
+template<std::size_t Capacity = 512>
 class MidiOutbox {
     static_assert(Capacity > 0 && std::atomic<std::uint64_t>::is_always_lock_free);
     struct Entry {
@@ -85,7 +85,8 @@ class MidiOutbox {
             return index == tail.load(std::memory_order_acquire) ? nullptr : &entries[index % Capacity];
         }
         void pop() noexcept { head.fetch_add(1, std::memory_order_release); }
-    } live, scheduled;
+    } live;
+    std::unique_ptr<Queue[]> scheduled{new Queue[64]{}};
     std::atomic<std::uint64_t> generation{};
     std::uint64_t active{};
     struct Channel {
@@ -135,7 +136,7 @@ public:
     }
     bool enqueue(MidiPacket packet, std::optional<std::int64_t> due = {}, unsigned slot = 0) noexcept {
         if (slot >= tracks.size()) return false;
-        if ((due ? scheduled : live).push({generation.load(), tracks[slot].epoch.load(), slot, due.value_or(0), packet})) return true;
+        if ((due ? scheduled[slot] : live).push({generation.load(), tracks[slot].epoch.load(), slot, due.value_or(0), packet})) return true;
         cancel(slot);
         return false;
     }
@@ -153,7 +154,19 @@ public:
             active = current;
             return true;
         }
-        auto& queue = live.peek() ? live : scheduled;
+        auto* candidate = &live;
+        if (!live.peek()) {
+            for (std::size_t i = 0; i < tracks.size(); ++i) {
+                const auto* pending = scheduled[i].peek();
+                if (!pending) continue;
+                if (pending->generation != active || pending->epoch != tracks[i].observed) {
+                    candidate = &scheduled[i];
+                    break;
+                }
+                if (!candidate->peek() || pending->due < candidate->peek()->due) candidate = &scheduled[i];
+            }
+        }
+        auto& queue = *candidate;
         const auto* entry = queue.peek();
         if (!entry) return false;
         if (entry->generation != active) {
@@ -169,6 +182,7 @@ public:
         if (entry->due > now) return false;
         const auto packet = entry->packet;
         queue.pop();
+        if (!packet.status) { release(track, send); return true; } // Timed loop boundary.
         auto& channel = track.channels[packet.status & 15u];
         const auto kind = packet.status >> 4;
         if (kind < 8 || kind > 14 || packet.first > 127 || packet.second > 127) return true;

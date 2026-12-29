@@ -285,6 +285,7 @@ inline const std::map<std::string, std::string> samples{
     {"markers.move", "{marker} 960"},
     {"markers.resize", "{marker} 480"},
     {"markers.remove", "{marker}"},
+    {"tracks.set-midi-output", "{track} \"x\" \"y\" 4 128 128 2"},
     {"tracks.set-midi-input", "{track} \"\" \"\" 4"},
     {"tracks.set-role", "{track} \"microphone\""},
     {"relations.add", "\"bleed\" {track} {other} \"proposed\" \"agent\" \"Hi-hat\""},

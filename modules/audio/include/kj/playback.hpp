@@ -196,6 +196,8 @@ struct PlaybackPlan {
     std::vector<TrackId> unavailable{};
     std::string historical_type{}, default_type{};
     float historical_scale{1};
+    struct ExternalPart { TrackId id; ProcessorTrack sequence; std::uint64_t fingerprint{}; };
+    std::vector<ExternalPart> external{};
     std::vector<ProcessorTrack> processors{};
     std::vector<MusicalBoundary> boundaries{};
     bool looping{};

@@ -294,6 +294,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.show_relations = [this] { show_relations(); };
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
+    instrument_editor.midi_outputs = [this] {
+        std::vector<MidiOutputRoute> result;
+        for (const auto& port : transport.midi.outputs.rows)
+            if (port.connected) result.push_back({port.id, port.name});
+        return result;
+    };
     instrument_editor.midi_inputs = [this] {
         std::vector<MidiRoute> result;
         for (const auto& port : transport.midi.rows)

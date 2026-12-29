@@ -38,6 +38,33 @@ public:
             if (found == tracks.end()) return;
             ask_label(*this, theme, state, found->instrument_tags, SetDeviceLabel{track, {}}, [this](Command command, Revision) { apply(std::move(command)); }, report);
         };
+        addAndMakeVisible(output_port);
+        output_port.setTitle("MIDI output");
+        addChildComponent(output_channel);
+        output_channel.setTitle("Output channel");
+        for (int i = 1; i <= 16; ++i) output_channel.addItem("Out " + juce::String(i), i);
+        const auto commit_route = [this] {
+            const auto index = static_cast<std::size_t>(output_port.getSelectedId());
+            if (!index || index > destinations.size()) return;
+            auto next = destinations[index-1];
+            if (!next.device.empty()) {
+                next.channel = static_cast<unsigned>(std::max(1, output_channel.getSelectedId()));
+                next.msb = static_cast<unsigned>(patch[0].getSelectedId()-1);
+                next.lsb = static_cast<unsigned>(patch[1].getSelectedId()-1);
+                next.program = static_cast<unsigned>(patch[2].getSelectedId()-1);
+            }
+            apply(SetMidiOutput{track, std::move(next)});
+        };
+        output_port.onChange = output_channel.onChange = commit_route;
+        for (std::size_t i = 0; i < patch.size(); ++i) {
+            auto& box = patch[i];
+            addChildComponent(box);
+            const juce::String label = i == 0 ? "MSB " : i == 1 ? "LSB " : "Prog ";
+            box.setTitle(label + "(0-127)");
+            box.addItem(label + "Off", 129);
+            for (int n = 0; n < 128; ++n) box.addItem(label + juce::String(n), n+1);
+            box.onChange = commit_route;
+        }
         addAndMakeVisible(midi_port);
         addAndMakeVisible(midi_channel);
         midi_port.setTitle("MIDI input");
@@ -88,6 +115,31 @@ public:
         const auto& tracks = state.view.project->tracks;
         const auto found = std::ranges::find(tracks, track, &Track::id);
         if (found != tracks.end()) {
+            auto ports = midi_outputs ? midi_outputs() : std::vector<MidiOutputRoute>{};
+            const auto& out = found->midi_output;
+            if (shown_output != out || output_list != ports) {
+                shown_output = out;
+                output_list = ports;
+                destinations = std::move(ports);
+                destinations.insert(destinations.begin(), MidiOutputRoute{});
+                output_port.clear(juce::dontSendNotification);
+                output_port.addItem("No MIDI output", 1);
+                for (std::size_t i = 1; i < destinations.size(); ++i)
+                    output_port.addItem(juce::String(destinations[i].name), static_cast<int>(i+1));
+                const auto choice = std::ranges::find(destinations, out.device, &MidiOutputRoute::device);
+                const auto index = static_cast<int>(choice - destinations.begin()) + 1;
+                if (choice == destinations.end()) {
+                    destinations.push_back(out);
+                    output_port.addItem(juce::String(out.name) + " (missing)", index);
+                }
+                output_port.setSelectedId(index, juce::dontSendNotification);
+                output_channel.setSelectedId(static_cast<int>(out.channel), juce::dontSendNotification);
+                output_channel.setVisible(index > 1);
+                for (auto& box : patch) box.setVisible(index > 1);
+                patch[0].setSelectedId(static_cast<int>(out.msb+1), juce::dontSendNotification);
+                patch[1].setSelectedId(static_cast<int>(out.lsb+1), juce::dontSendNotification);
+                patch[2].setSelectedId(static_cast<int>(out.program+1), juce::dontSendNotification);
+            }
             auto available_inputs = midi_inputs ? midi_inputs() : std::vector<MidiRoute>{};
             if (shown_route == found->midi && port_list == available_inputs) return;
             shown_route = found->midi;
@@ -279,6 +331,12 @@ public:
         auto routing = bounds.removeFromTop(32).withTrimmedTop(4);
         midi_channel.setBounds(routing.removeFromRight(135));
         midi_port.setBounds(routing.withTrimmedRight(5));
+        auto destination = bounds.removeFromTop(32).withTrimmedTop(4);
+        output_channel.setBounds(destination.removeFromRight(100));
+        output_port.setBounds(destination.withTrimmedRight(5));
+        auto bank = bounds.removeFromTop(32).withTrimmedTop(4);
+        const int third = bank.getWidth()/3;
+        for (auto& box : patch) box.setBounds(bank.removeFromLeft(third).withTrimmedRight(3));
         type.setBounds(heading);
         bounds.removeFromTop(6);
         auto footer = bounds.removeFromBottom(28);
@@ -311,6 +369,7 @@ public:
     std::function<bool(const InstrumentProvider*)> has_original;
     std::function<void()> dismissed; // The X. Escape and a click outside belong to the box around the panel.
     std::function<void(TrackId)> open_original;
+    std::function<std::vector<MidiOutputRoute>()> midi_outputs;
     std::function<std::vector<MidiRoute>()> midi_inputs;
     std::function<void(TrackId)> audition;
     std::function<void(TrackId, unsigned velocity)> play;
@@ -397,7 +456,7 @@ private:
         std::function<void(std::vector<DeviceParameter>)> run;
     };
     static constexpr int offer_width = 190;
-    static constexpr int row_height = 30, marker_height = 176, cell_width = 76, cell_height = 98, gap = 8, chrome_height = 124;
+    static constexpr int row_height = 30, marker_height = 176, cell_width = 76, cell_height = 98, gap = 8, chrome_height = 188;
     // Instruments and offers use IDs 1..N in list order; the audio-only choice sits outside that range.
     static constexpr int audio_only_item = 1 << 20;
     int item_count{};
@@ -405,6 +464,10 @@ private:
     Theme& theme;
     TrackId track{};
     juce::String title;
+    juce::ComboBox output_port, output_channel;
+    std::array<juce::ComboBox, 3> patch;
+    std::vector<MidiOutputRoute> destinations, output_list;
+    std::optional<MidiOutputRoute> shown_output;
     juce::ComboBox midi_port, midi_channel;
     std::optional<MidiRoute> shown_route;
     std::vector<MidiRoute> routes, port_list;

@@ -154,7 +154,7 @@ TEST_CASE("MIDI routing is a project edit even without a connected device", "[co
     write_project(file, *routed.project);
     CHECK(read_project(file) == *routed.project);
     auto older = file.str();
-    older.replace(older.find("KJ-PROJECT 34"), 13, "KJ-PROJECT 32");
+    older.replace(older.find("KJ-PROJECT 35"), 13, "KJ-PROJECT 32");
     std::istringstream refused(older);
     CHECK_THROWS_AS(read_project(refused), Error); // Format 33 introduced the record.
     const auto plan = plan_project(*base.project, R"({"tracks":[{"name":"Keys","midiInput":"x","midiName":"y","midiChannel":16}]})", catalog);
@@ -286,4 +286,24 @@ TEST_CASE("Live voices enter the scheduled channel before polarity, mute and rou
         scratch->live_left = {};
         scratch->live_right = {};
     }
+}
+
+TEST_CASE("External MIDI routes survive edits, merge and reload", "[contract][midi-output]") {
+    const auto catalog = make_application_devices();
+    Session session{Project{"Monitor", 120000, 1, {}}, catalog};
+    const auto base = session.commit(0, std::array<Command, 1>{AddTrack{"Keys"}}).state;
+    const auto id = base.project->tracks.front().id;
+    const auto op = "tracks.set-midi-output " + std::to_string(id.value) + " \"x\" \"y\" 16 127 128 0";
+    std::istringstream input("KJ-EDIT 1\n" + op + "\n");
+    const auto routed = session.commit(base.revision, read_batch(input)).state;
+    CHECK(routed.project->tracks.front().midi_output == MidiOutputRoute{"x", "y", 16, 127, 128, 0});
+    std::stringstream file;
+    write_project(file, *routed.project);
+    CHECK(read_project(file) == *routed.project);
+    const auto plan = plan_project(*base.project, R"({"tracks":[{"name":"Keys","midiOutput":"x","midiOutputName":"y","midiOutputChannel":16,"bankMsb":127,"program":0}]})", catalog);
+    REQUIRE(plan.steps.size() == 1);
+    const auto combined = combine_projects(*base.project, *base.project, *routed.project, {}, catalog);
+    REQUIRE(combined.steps.size() == 1);
+    CHECK(combined.steps.front().record == op);
+    CHECK(*session.undo(routed.revision).project == *base.project);
 }

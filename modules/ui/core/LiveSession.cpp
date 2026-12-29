@@ -2127,6 +2127,14 @@ juce::var LiveSession::dispatch(Request& r) {
     if (r.method == runtime_discover)
         return reply(object({{"runtimeVersion", 1}, {"methods", methods_for(grant.scopes, runtime_discover, audio_discover)}}));
     if (r.method == transport_status) return reply(runtime_status(transport, state, session_id));
+    if (r.method == midi_outputs) {
+        juce::Array<var> ports;
+        for (const auto& port : transport.midi.outputs.rows)
+            ports.add(object({{"id", juce::String(port.id)}, {"name", juce::String(port.name)},
+                {"connected", port.connected}, {"enabled", port.enabled}, {"opened", port.opened},
+                {"active", port.active}, {"offsetMs", port.offset}}));
+        return reply(object({{"session", juce::String(session_id)}, {"version", 1}, {"outputs", ports}}));
+    }
     if (r.method == midi_inputs) {
         juce::Array<var> inputs;
         for (const auto& port : transport.midi.rows)

@@ -12,6 +12,8 @@ struct LiveInputs {
     static constexpr unsigned slots = 9;
     std::array<MidiInputQueue<>, slots> queues{};
     std::atomic<bool> overload{}, missing{};
+    void* context{};
+    void (*forward)(void*, TrackId, ProcessorEvent) noexcept {};
     MidiCapture* capture{}; // Audio thread only, scoped to one playback block.
     void reset() noexcept { for (auto& queue : queues) queue.reset(); }
 };
