@@ -751,6 +751,8 @@ public:
     // ADR-122: the next project is another version of the song. When it is played, it takes over with the notes that
     // already sound. Off again when the version did not change after all.
     void expect_version(bool value = true) { version_expected = value; }
+    // Time to start devices again that the plain handoff would keep. Beyond it, waiting costs more than a cut note.
+    std::chrono::microseconds warm_startup{std::chrono::seconds(2)};
 
     void update(std::shared_ptr<const Project> project) {
         if (closing) return;
@@ -1789,9 +1791,6 @@ private:
     };
     std::unique_ptr<Preparation> pending, monitor_job;
     bool version_expected{};
-
-    // Time to start devices again that the plain handoff would keep. Beyond it, waiting costs more than a cut note.
-    static constexpr std::chrono::seconds warm_startup{2};
 
     // ADR-123: a plug-in in a process of its own is started again only when it cannot keep its notes, at another tempo.
     bool can_warm(const Project& project, bool same_clock) const {
