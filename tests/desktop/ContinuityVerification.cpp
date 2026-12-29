@@ -129,6 +129,37 @@ void verify_note_edits(const DeviceCatalog& catalog) {
     require(std::ranges::all_of(std::span(sought).subspan(at * block + block), [](float v) { return v == 0.0f; }), "A seek kept a held note");
 }
 
+// HISTORY-006: other music takes the place of the open music while it plays.
+void verify_song_switch(const DeviceCatalog& catalog) {
+    constexpr int blocks = 240, at = 100;
+    const auto held = note(0, 1'600, 48), added = note(1'000, 300, 67);
+    const auto other = [&](std::initializer_list<NoteData> notes, unsigned milli_bpm) {
+        Project base{"Continuity", milli_bpm, 4, {{{1}, "Synth", {{{2}, "Part", {}, {9'600}, {1}}}}}, {{{1}, "Part", {9'600}, {}}}, 2};
+        Session session(std::move(base), catalog);
+        auto setup = with(lively(), notes);
+        setup.insert(setup.begin(), AssignInstrument{track, std::string(instrument)});
+        return *session.commit(0, setup).state.project;
+    };
+    const auto change = [&](Live& live, Project music) {
+        const auto position = live.transport.position();
+        live.state = live.session.replace(live.state.revision, std::move(music), {"Main", {}, {}}, "Variant: Heavy").state;
+        live.settle();
+        require(live.transport.running() && live.transport.position() == position, "The switch moved or stopped playback");
+    };
+    same(play(catalog, with(lively(), {held, added}), blocks),
+         play(catalog, with(lively(), {held}), blocks, at, [&](Live& live) { change(live, other({held, added}, 120'000)); }),
+         "A switch changed a note that both versions hold");
+    same(play(catalog, with(lively(), {held}), blocks),
+         play(catalog, with(lively(), {held}), blocks, at, [&](Live& live) {
+             change(live, other({held, added}, 120'000));
+             live.undo();
+         }), "Undoing the switch did not return to the first version");
+    // A held note still falls silent when the tempo differs, but the next one plays.
+    const auto faster = play(catalog, with(lively(), {held}), blocks, at, [&](Live& live) { change(live, other({held, added}, 140'000)); });
+    require(std::ranges::any_of(std::span(faster).subspan(125 * block, 25 * block), // Tick 1,000 falls in block 122.
+                                [](float v) { return std::abs(v) > 0.01f; }), "The other version does not play at its tempo");
+}
+
 void verify_parameter_edits(const DeviceCatalog& catalog) {
     const Setup setup = with({SetDeviceParameter{track, "filter-type", std::int32_t{1}}, SetDeviceParameter{track, "filter-cutoff", 800.0}},
                              {note(0, 4'000, 48)});
@@ -466,6 +497,7 @@ int verify_continuity() {
         }
     };
     check("note edits", verify_note_edits);
+    check("song switch", verify_song_switch);
     check("parameter edits", verify_parameter_edits);
     check("effect edits", verify_effect_edits);
     check("chain switch", verify_chain_switch);

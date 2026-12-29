@@ -1,6 +1,6 @@
 # ADR-037 | Scoped access to musical history
 
-Status: implemented for API-008, pending integration review. Extends [ADR-032](0032-checkpoints-and-variants.md). [ADR-036](0036-provider-semantic-operations.md) remains proposed.
+Status: implemented for API-008, pending integration review. [ADR-120](0120-song-switch-in-the-open-session.md) replaces the session boundary for desktop switches; live replacements keep it. Extends [ADR-032](0032-checkpoints-and-variants.md). [ADR-036](0036-provider-semantic-operations.md) remains proposed.
 
 ## Decision
 
