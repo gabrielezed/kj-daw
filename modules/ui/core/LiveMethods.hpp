@@ -73,7 +73,7 @@ enum Method {
     runtime_discover, transport_status, device_status, midi_inputs,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
-    analysis_submit, analysis_tracks, analysis_asset, analysis_fit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release,
+    analysis_submit, analysis_tracks, analysis_asset, analysis_fit, analysis_fit_candidates, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release,
     bounce_submit, bounce_list, bounce_status, bounce_cancel
 };
 
@@ -226,6 +226,7 @@ inline constexpr struct MethodInfo {
     {"analysis.tracks", "audio.analyze", "baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] barsPerSection all|ID,... [mixOnly | trackId,...] [+ KJ-EDIT batch for candidate]"},
     {"analysis.asset", "audio.analyze", "baseRevision assetId full|frames [startFrame endFrame] [summary [phraseOffset]] [cuts [cutOffset]]"},
     {"analysis.fit", "audio.analyze", "baseRevision regionId milliBpm|0 [trackId,...]"},
+    {"analysis.fit-candidates", "audio.analyze", "baseRevision positionTicks milliBpm|0 assetId,... [trackId,...]"},
     {"analysis.list", "audio.analyze", ""},
     {"analysis.status", "audio.analyze", "jobId"},
     {"analysis.result", "audio.analyze", "jobId"},
@@ -486,6 +487,15 @@ inline juce::Array<var> method_fields(Method method) {
         tempo.getDynamicObject()->setProperty("maximum", int(max_tempo));
         return {base, field("regionId", "id"), tempo, field("tracks", "ids", true)};
     }
+    case analysis_fit_candidates: {
+        auto tempo = field("milliBpm", "integer");
+        tempo.getDynamicObject()->setProperty("default", 0);
+        tempo.getDynamicObject()->setProperty("minimum", 0);
+        tempo.getDynamicObject()->setProperty("maximum", int(max_tempo));
+        auto assets = field("assets", "ids");
+        assets.getDynamicObject()->setProperty("maxItems", int(fit_max_candidates));
+        return {base, field("positionTicks", "tick"), tempo, assets, field("tracks", "ids", true)};
+    }
     case bounce_submit: {
         // An empty name follows the name of the channel.
         auto name = field("name", "string");
@@ -514,7 +524,7 @@ inline var methods_for(unsigned scopes, std::size_t first, std::size_t end = std
         if (method.query_kind) entry.getDynamicObject()->setProperty("queryKind", method.query_kind);
         if ((index >= commit && index <= redo) || index == script_run || index == script_commit) entry.getDynamicObject()->setProperty("sequence", "write");
         if (index >= transport_play && index <= transport_restart_instrument) entry.getDynamicObject()->setProperty("sequence", "runtime");
-        if (index == render_submit || index == analysis_submit || index == analysis_tracks || index == analysis_asset || index == analysis_fit || index == bounce_submit) entry.getDynamicObject()->setProperty("sequence", "audio");
+        if (index == render_submit || index == analysis_submit || index == analysis_tracks || index == analysis_asset || index == analysis_fit || index == analysis_fit_candidates || index == bounce_submit) entry.getDynamicObject()->setProperty("sequence", "audio");
         if (std::string_view(method.name) == "transport.seek")
             entry.getDynamicObject()->setProperty("position", object({{"type", "integer"}, {"unit", "project-tick"},
                 {"minimum", 0}, {"maximum", tick_value({max_tick})}}));

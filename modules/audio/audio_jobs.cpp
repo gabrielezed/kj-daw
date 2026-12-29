@@ -438,6 +438,38 @@ AudioJobInfo AudioJobs::submit_fit(std::string owner, std::string id, std::share
     return impl_->enqueue(std::move(job));
 }
 
+AudioJobInfo AudioJobs::submit_fit_candidates(std::string owner, std::string id, std::shared_ptr<const Project> project, SampleSource source,
+                                              FitCandidatesRequest request, ProcessorDomain* domain) {
+    if (!project) throw Error(ErrorCode::invalid, "Invalid comparison source");
+    if (request.assets.empty()) throw Error(ErrorCode::invalid, "Choose at least one recording to compare");
+    if (request.assets.size() > fit_max_candidates)
+        throw Error(ErrorCode::limit, "Compare at most " + std::to_string(fit_max_candidates) + " recordings at once");
+    if (request.start.value < 0 || request.start.value >= max_tick)
+        throw Error(ErrorCode::invalid, "Invalid start tick");
+    if (request.milli_bpm && (request.milli_bpm < min_tempo || request.milli_bpm > max_tempo))
+        throw Error(ErrorCode::invalid, "Tempo must lie between 10 and 999 BPM, or be 0 for the confirmed one");
+    for (const auto track_id : request.base)
+        if (std::ranges::find(project->tracks, track_id, &Track::id) == project->tracks.end())
+            throw Error(ErrorCode::missing, "Unknown track");
+    source.asset = {};
+    source.region = {};
+    const DeviceCatalog catalog(devices_);
+    std::scoped_lock lock(impl_->mutex);
+    impl_->check();
+    auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
+    job.info.listening_key = "fitCandidates";
+    job.info.sample = std::move(source);
+    job.expires = job.admitted + table_lifetime;
+    job.work.process = [project = std::move(project), request = std::move(request), catalog, domain](JobWork& work, std::stop_token stop) {
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        out << std::setprecision(10);
+        write_fit_candidates(out, *project, fit_candidates(*project, request, catalog, domain, stop));
+        work.listening = std::make_shared<const std::string>(out.str());
+    };
+    return impl_->enqueue(std::move(job));
+}
+
 std::shared_ptr<const Project> AudioJobs::render_project(const std::string& owner, const std::string& render_id) const {
     std::scoped_lock lock(impl_->mutex);
     const auto& input = **impl_->find(owner, render_id, AudioJobKind::render);

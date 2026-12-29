@@ -80,6 +80,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless item-levels PROJECT`
 - `kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]] [--cuts [OFFSET LIMIT]]`
 - `kj-headless fit PROJECT REGION_ID [--base TRACK[,TRACK...]] [--bpm BPM]`
+- `kj-headless fit-candidates PROJECT START_TICK ASSET[,ASSET...] [--base TRACK[,TRACK...]] [--bpm BPM]`
 - `kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS`
 - `kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS`
 - `kj-headless device-values PROJECT CHANNEL SLOT [FILTER]`

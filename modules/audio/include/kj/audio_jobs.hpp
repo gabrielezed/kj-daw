@@ -119,6 +119,9 @@ public:
     // Compares an audio item with what plays under it (ADR-063).
     AudioJobInfo submit_fit(std::string owner, std::string id, std::shared_ptr<const Project>, SampleSource source,
                             FitRequest request, ProcessorDomain* domain);
+    // Compares several recordings at one place, rendering the base once (ADR-110).
+    AudioJobInfo submit_fit_candidates(std::string owner, std::string id, std::shared_ptr<const Project>, SampleSource source,
+                                       FitCandidatesRequest request, ProcessorDomain* domain);
     // The immutable project a completed render of this owner was made from, to derive stem candidates.
     std::shared_ptr<const Project> render_project(const std::string& owner, const std::string& render_id) const;
     AudioJobInfo status(const std::string& owner, const std::string& id, AudioJobKind kind) const;

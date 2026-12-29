@@ -393,4 +393,247 @@ SampleFit compare_fit(const FitSound& sample, const FitSound& base, const std::f
     return result;
 }
 
+// --- Rhythm comparison (ADR-110) ---------------------------------------------------------------------------------
+
+namespace {
+
+struct RhythmHit {
+    double seconds{};
+    double beat{};
+    double weight{};
+};
+
+struct SwingEstimate {
+    RhythmSubdivision subdivision{RhythmSubdivision::none};
+    std::optional<double> percent;
+};
+
+double weighted_median(std::vector<std::pair<double, double>>& entries) {
+    if (entries.empty()) return 50.0;
+    std::ranges::sort(entries, {}, &std::pair<double, double>::first);
+    double total_w = 0.0;
+    for (const auto& [val, w] : entries) total_w += w;
+    if (!(total_w > 0.0)) return entries[entries.size() / 2].first;
+    double acc = 0.0;
+    for (const auto& [val, w] : entries) {
+        acc += w;
+        if (acc >= 0.5 * total_w) return val;
+    }
+    return entries.back().first;
+}
+
+SwingEstimate measure_swing(const std::vector<RhythmHit>& hits) {
+    std::vector<std::pair<double, double>> sixteenth_ratios;
+    std::vector<std::pair<double, double>> eighth_ratios;
+    std::size_t first_half_16th = 0;
+    for (const auto& hit : hits) {
+        double phase = hit.beat - std::floor(hit.beat);
+        if (phase > 0.94) phase = 0.0;
+        if (phase >= 0.16 && phase <= 0.42) {
+            ++first_half_16th;
+            sixteenth_ratios.emplace_back(std::clamp(100.0 * (phase / 0.5), 40.0, 80.0), hit.weight);
+        } else if (phase >= 0.66 && phase <= 0.92) {
+            sixteenth_ratios.emplace_back(std::clamp(100.0 * ((phase - 0.5) / 0.5), 40.0, 80.0), hit.weight);
+        }
+        if (phase >= 0.42 && phase <= 0.78) {
+            eighth_ratios.emplace_back(std::clamp(100.0 * phase, 40.0, 80.0), hit.weight);
+        }
+    }
+    if (first_half_16th >= 2 && sixteenth_ratios.size() >= 2)
+        return {RhythmSubdivision::sixteenth, weighted_median(sixteenth_ratios)};
+    if (eighth_ratios.size() >= 2)
+        return {RhythmSubdivision::eighth, weighted_median(eighth_ratios)};
+    return {};
+}
+
+double distance_to_grid(double beat, const SwingEstimate& grid) {
+    double phase = beat - std::floor(beat);
+    if (phase < 0.0) phase += 1.0;
+    const double swing_ratio = grid.percent ? (*grid.percent / 100.0) : 0.5;
+    std::array<double, 5> positions{0.0, 1.0, 0.5, 0.25, 0.75};
+    std::size_t count = 5;
+    if (grid.subdivision == RhythmSubdivision::eighth) {
+        positions = {0.0, swing_ratio, 1.0, 0.0, 0.0};
+        count = 3;
+    } else if (grid.subdivision == RhythmSubdivision::sixteenth) {
+        positions = {0.0, 0.5 * swing_ratio, 0.5, 0.5 + 0.5 * swing_ratio, 1.0};
+        count = 5;
+    }
+    double nearest_dist = 1.0;
+    for (std::size_t idx = 0; idx < count; ++idx)
+        nearest_dist = std::min(nearest_dist, std::abs(phase - positions[idx]));
+    return nearest_dist;
+}
+
+double measure_alignment(const std::vector<RhythmHit>& sample_hits, const std::vector<RhythmHit>& base_hits,
+                         const SwingEstimate& base_grid) {
+    double weighted_sum = 0.0, total_w = 0.0;
+    for (const auto& s_hit : sample_hits) {
+        double min_sec = 1e9;
+        for (const auto& b_hit : base_hits)
+            min_sec = std::min(min_sec, std::abs(s_hit.seconds - b_hit.seconds));
+        double hit_score = 0.0;
+        if (min_sec <= 0.020) {
+            hit_score = 1.0;
+        } else if (min_sec <= 0.065) {
+            hit_score = std::max(0.0, 1.0 - (min_sec - 0.020) / 0.045);
+        } else if (min_sec < 0.095) {
+            hit_score = ((min_sec - 0.065) / 0.030) * 0.75;
+        } else {
+            // Interlocking hit sitting in its own space: judge against the base's pulse/swing grid.
+            const double grid_err = distance_to_grid(s_hit.beat, base_grid);
+            hit_score = grid_err <= 0.045 ? 0.90 : std::max(0.25, 0.90 - (grid_err - 0.045) * 4.0);
+        }
+        weighted_sum += hit_score * s_hit.weight;
+        total_w += s_hit.weight;
+    }
+    return total_w > 0.0 ? 100.0 * (weighted_sum / total_w) : 0.0;
+}
+
+struct BandFrames {
+    std::vector<std::array<double, 3>> power; // low, mid, high
+    double rms{};
+};
+
+BandFrames measure_bands(const Signal& sig, std::stop_token stop) {
+    constexpr std::size_t fft_size = 2048;
+    const auto win = hann(fft_size);
+    const double step_samples = sig.rate * 0.020; // 20 ms hop
+    const auto num_frames = static_cast<std::size_t>(std::ceil(static_cast<double>(sig.size()) / std::max(1.0, step_samples)));
+    const double bin_width = sig.rate / static_cast<double>(fft_size);
+    const auto b_low0 = std::max<std::size_t>(1, static_cast<std::size_t>(std::floor(20.0 / bin_width)));
+    const auto b_mid0 = std::max(b_low0 + 1, static_cast<std::size_t>(std::lround(200.0 / bin_width)));
+    const auto b_high0 = std::max(b_mid0 + 1, static_cast<std::size_t>(std::lround(2500.0 / bin_width)));
+    const auto b_end = std::min(fft_size / 2, static_cast<std::size_t>(std::lround(16000.0 / bin_width)));
+
+    BandFrames out;
+    out.power.resize(num_frames);
+    std::vector<std::complex<double>> buf(fft_size);
+    double sum_total = 0.0;
+    std::size_t active_count = 0;
+    for (std::size_t f = 0; f < num_frames; ++f) {
+        if (f % 64 == 0) check_audio_stop(stop);
+        const auto center_idx = static_cast<std::ptrdiff_t>((static_cast<double>(f) + 0.5) * step_samples);
+        const auto origin = center_idx - static_cast<std::ptrdiff_t>(fft_size / 2);
+        double energy = 0.0;
+        for (std::size_t i = 0; i < fft_size; ++i) {
+            const double val = win[i] * sig.at(origin + static_cast<std::ptrdiff_t>(i));
+            buf[i] = val;
+            energy += val * val;
+        }
+        if (energy < 1e-6) continue;
+        signal_fft(buf);
+        std::array<double, 3> p{};
+        for (std::size_t bin = b_low0; bin < b_end; ++bin) {
+            const double mag2 = std::norm(buf[bin]);
+            if (bin < b_mid0) p[0] += mag2;
+            else if (bin < b_high0) p[1] += mag2;
+            else p[2] += mag2;
+        }
+        const double tot = p[0] + p[1] + p[2];
+        if (tot > 0.0) {
+            out.power[f] = p;
+            sum_total += tot;
+            ++active_count;
+        }
+    }
+    out.rms = active_count > 0 ? std::sqrt(sum_total / static_cast<double>(active_count)) : 0.0;
+    return out;
+}
+
+} // namespace
+
+RhythmFit compare_rhythm_fit(const SampleView& sample, const SampleView& base,
+                             const std::function<double(double)>& beat_at, std::stop_token stop) {
+    RhythmFit out;
+    if (sample.interleaved.empty() || base.interleaved.empty() || sample.range.end <= sample.range.start ||
+        base.range.end <= base.range.start)
+        return out;
+
+    const auto to_hits = [&](const SampleView& view) {
+        const auto cuts = detect_sample_attacks(view, stop);
+        std::vector<RhythmHit> hits;
+        hits.reserve(cuts.size());
+        for (const auto& cut : cuts) {
+            if (cut.strength < 12.0) continue;
+            const double sec = static_cast<double>(cut.frame - view.range.start) / static_cast<double>(view.rate);
+            const double beat = beat_at ? beat_at(sec) : sec * 2.0;
+            hits.push_back({sec, beat, 0.25 + 0.75 * (cut.strength / 100.0)});
+        }
+        return hits;
+    };
+
+    const auto sample_hits = to_hits(sample);
+    const auto base_hits = to_hits(base);
+    out.sample_hits = sample_hits.size();
+    out.base_hits = base_hits.size();
+    if (sample_hits.size() < 2 || base_hits.size() < 2) return out;
+
+    const auto s_swing = measure_swing(sample_hits);
+    const auto b_swing = measure_swing(base_hits);
+    out.sample_swing = s_swing.percent;
+    out.base_swing = b_swing.percent;
+    if (s_swing.subdivision == b_swing.subdivision) {
+        out.subdivision = s_swing.subdivision;
+        if (s_swing.percent && b_swing.percent)
+            out.swing_difference = std::abs(*s_swing.percent - *b_swing.percent);
+    } else if (s_swing.subdivision != RhythmSubdivision::none && b_swing.subdivision != RhythmSubdivision::none) {
+        out.subdivision = s_swing.subdivision;
+        // A 16th-note groove keeps straight 8ths (50%), so it only conflicts with an 8th-note groove that is itself swung.
+        const double eighth_val = s_swing.subdivision == RhythmSubdivision::eighth ? *s_swing.percent : *b_swing.percent;
+        out.swing_difference = std::abs(eighth_val - 50.0) > 4.0 ? std::abs(eighth_val - 50.0) : 0.0;
+    } else {
+        out.subdivision = s_swing.subdivision != RhythmSubdivision::none ? s_swing.subdivision : b_swing.subdivision;
+    }
+
+    out.alignment = measure_alignment(sample_hits, base_hits, b_swing);
+
+    const auto s_sig = prepare(sample, stop);
+    const auto b_sig = prepare(base, stop);
+    const auto s_bands = measure_bands(s_sig, stop);
+    const auto b_bands = measure_bands(b_sig, stop);
+    const auto common_frames = std::min(s_bands.power.size(), b_bands.power.size());
+    std::array<double, 3> overlap{};
+    double sample_activity = 0.0;
+    if (s_bands.rms > 0.0 && b_bands.rms > 0.0) {
+        for (std::size_t f = 0; f < common_frames; ++f) {
+            const auto& sp = s_bands.power[f];
+            const auto& bp = b_bands.power[f];
+            const double st = sp[0] + sp[1] + sp[2];
+            const double bt = bp[0] + bp[1] + bp[2];
+            if (!(st > 0.0)) continue;
+            const double sa = std::min(1.0, std::sqrt(st) / s_bands.rms);
+            sample_activity += sa;
+            if (!(bt > 0.0)) continue;
+            const double ba = std::min(1.0, std::sqrt(bt) / b_bands.rms);
+            for (std::size_t b = 0; b < 3; ++b)
+                overlap[b] += std::min(sa * (sp[b] / st), ba * (bp[b] / bt));
+        }
+    }
+    if (sample_activity > 0.0) {
+        out.bands.low = 100.0 * overlap[0] / sample_activity;
+        out.bands.mid = 100.0 * overlap[1] / sample_activity;
+        out.bands.high = 100.0 * overlap[2] / sample_activity;
+        out.crowding = std::clamp(out.bands.low + out.bands.mid + out.bands.high, 0.0, 100.0);
+        if (out.crowding >= 30.0) {
+            const double strongest_band = std::max({out.bands.low, out.bands.mid, out.bands.high});
+            if (strongest_band == out.bands.low) out.crowded_band = RhythmBand::low;
+            else if (strongest_band == out.bands.mid) out.crowded_band = RhythmBand::mid;
+            else out.crowded_band = RhythmBand::high;
+        }
+    }
+
+    const double swing_component = out.swing_difference ? std::max(0.0, 1.0 - *out.swing_difference / 18.0) : 1.0;
+    out.score = std::clamp(45.0 * (out.alignment / 100.0) + 30.0 * swing_component + 25.0 * (1.0 - out.crowding / 100.0),
+                           0.0, 100.0);
+
+    if ((out.swing_difference && *out.swing_difference >= 6.0) || out.alignment < 65.0)
+        out.answer = RhythmFitAnswer::off_groove;
+    else if (out.crowding >= 55.0)
+        out.answer = RhythmFitAnswer::crowded;
+    else
+        out.answer = RhythmFitAnswer::sits_well;
+    return out;
+}
+
 } // namespace kj

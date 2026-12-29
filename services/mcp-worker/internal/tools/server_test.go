@@ -195,6 +195,12 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "milliBpm", "type": "integer", "optional": false, "default": 0},
 					obj{"name": "tracks", "type": "ids", "optional": true},
 				}},
+				obj{"name": "analysis.fit-candidates", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
+					obj{"name": "positionTicks", "type": "tick", "optional": false},
+					obj{"name": "milliBpm", "type": "integer", "optional": false, "default": 0},
+					obj{"name": "assets", "type": "ids", "optional": false, "minItems": 1, "maxItems": 16},
+					obj{"name": "tracks", "type": "ids", "optional": true},
+				}},
 				obj{"name": "bounce.submit", "permission": "audio.render", "sequence": "audio", "fields": []any{base,
 					obj{"name": "channelId", "type": "id", "optional": false},
 					obj{"name": "name", "type": "string", "optional": false, "default": "", "maxUtf8Bytes": 128},
@@ -344,7 +350,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"runId": words[6], "state": "committed", "revision": "8", "changed": true}
 	case "script.release":
 		out = obj{"released": true}
-	case "analysis.tracks", "analysis.asset", "analysis.fit", "bounce.submit", "bounce.status":
+	case "analysis.tracks", "analysis.asset", "analysis.fit", "analysis.fit-candidates", "bounce.submit", "bounce.status":
 		out = obj{"id": session, "state": "queued", "record": strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])}
 	case "project.save-as", "export.wav", "export.tracks":
 		d.last, d.importPolls = strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1]), 0
@@ -1257,3 +1263,30 @@ func TestNotesOutsideKey(t *testing.T) {
 		t.Fatalf("unexpected paged notes_outside_key request: %#v", got)
 	}
 }
+
+func TestAnalyzeFitCandidates(t *testing.T) {
+	p := start(t, "files")
+	p.authorize()
+	got := p.call("analyze_fit_candidates", obj{
+		"session":        session,
+		"base":           "7",
+		"position_ticks": 3840,
+		"assets":         []any{10, 11, 12, 13, 14},
+		"tracks":         []any{2, 3},
+	}, "")
+	if got["record"] != "7 3840 0 10,11,12,13,14 2,3" {
+		t.Fatalf("unexpected fit-candidates record: %#v", got["record"])
+	}
+	gotBpm := p.call("analyze_fit_candidates", obj{
+		"session":        session,
+		"base":           "7",
+		"position_ticks": 0,
+		"milli_bpm":      128000,
+		"assets":         []any{10, 11},
+	}, "")
+	if gotBpm["record"] != "7 0 128000 10,11" {
+		t.Fatalf("unexpected fit-candidates bpm record: %#v", gotBpm["record"])
+	}
+	p.call("analyze_fit_candidates", obj{"session": session, "base": "7", "position_ticks": 0, "assets": []any{}}, "arguments")
+}
+
