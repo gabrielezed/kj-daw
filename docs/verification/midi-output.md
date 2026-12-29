@@ -12,7 +12,7 @@
 | 43b8620c | Windows hardware send median, p99, maximum, ten-minute device drift, callback cost before and after, recorded placement and listening | NOT RUN |
 | 43b8620c | Other desktop platforms and MIDI clock | NOT RUN |
 
-The simulation in `tests/unit/midi_output.cpp` uses ten minutes per rate and block size, 44.1/48 kHz, 128/512 frames, alternating ±200 µs jitter and a 100 ppm clock mismatch. Maximum calculated deadline error was under 201 µs including startup. This measures the mapping only. The driver, cable and synth are outside the simulation. The production allocation counter brackets live collection, recording and schedule submission in `tests/unit/live_midi.cpp`. Sender threads, preparation and inventory changes are outside those scopes.
+The simulation in `tests/unit/midi_output.cpp` uses ten minutes per rate and block size, 44.1/48 kHz, 128/512 frames, alternating ±200 µs jitter and a 100 ppm clock mismatch. Maximum calculated deadline error was under 201 µs including startup. This measures the mapping only. The driver, cable and synth are outside the simulation. Regression tests also cover a 3 ms callback delay with held scheduled and live notes, shifted queued deadlines, and an input release that matches a recent output release, including live recording. The production allocation counter brackets live collection, recording and schedule submission in `tests/unit/live_midi.cpp`. Sender threads, preparation and inventory changes are outside those scopes.
 
 ## Coverage assessment
 

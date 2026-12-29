@@ -18,16 +18,19 @@ namespace kj {
 // Observe consecutive device blocks, including silence. Reset when restarting
 // the device. Keep fractional microseconds across callbacks.
 class MidiPresentationTime {
-    double start{}, next{}, period{};
+    double start{}, next{}, period{}, correction{};
 public:
     bool observe(std::uint64_t arrival, unsigned frames, unsigned rate) noexcept {
         period = 1'000'000.0 / rate;
         const double now = static_cast<double>(arrival);
         const bool jump = next != 0 && std::abs(now - next) > std::max(2000.0, frames * period);
+        correction = jump ? now - next : 0;
         start = next == 0 || jump ? now : next + (now - next) / 16;
         next = start + frames * period;
         return jump;
     }
+
+    std::int64_t adjustment() const noexcept { return std::llround(correction); }
 
     std::int64_t deadline(std::int64_t relative_frame, unsigned compensation,
                           unsigned latency, int offset_ms) const noexcept {
@@ -73,6 +76,26 @@ public:
     }
 };
 
+// One guard per input. An accepted attack owns its release even if an
+// identical release was recently sent to an output.
+class MidiInputEchoGuard {
+    std::array<std::array<unsigned, 128>, 16> held{};
+public:
+    bool echoed(const MidiEchoFilter& history, MidiPacket packet, std::uint64_t now) noexcept {
+        const auto kind = packet.status >> 4;
+        if ((kind == 8 || kind == 9) && packet.first < 128) {
+            auto& key = held[packet.status & 15][packet.first];
+            const bool off = kind == 8 || packet.second == 0;
+            if (off && key) { --key; return false; }
+            if (history.echoed(packet, now)) return true;
+            if (!off && key < 65535) ++key;
+            return false;
+        }
+        return history.echoed(packet, now);
+    }
+    void reset() noexcept { held = {}; }
+};
+
 inline MidiPacket output_message(unsigned channel, ProcessorEvent event) noexcept {
     const auto value = static_cast<std::uint8_t>(event.velocity & 127);
     const auto key = static_cast<std::uint8_t>(event.pitch);
@@ -97,9 +120,11 @@ public:
     static constexpr unsigned routes = 64;
     static constexpr unsigned live_slot(unsigned slot) noexcept { return routes + slot; }
 private:
-    static_assert(Capacity > 0 && std::atomic<std::uint64_t>::is_always_lock_free);
+    static_assert(Capacity > 0 && std::atomic<std::uint64_t>::is_always_lock_free &&
+                  std::atomic<std::int64_t>::is_always_lock_free);
     struct Entry {
         std::uint64_t generation, epoch;
+        std::int64_t adjustment;
         unsigned slot;
         std::int64_t due;
         MidiPacket packet;
@@ -129,6 +154,7 @@ private:
     };
     struct TrackState {
         std::atomic<std::uint64_t> epoch{};
+        std::atomic<std::int64_t> adjustment{};
         std::uint64_t observed{};
         std::array<Channel, 16> channels{};
     };
@@ -174,9 +200,14 @@ public:
         tracks[slot].epoch.fetch_add(1, std::memory_order_release);
         changed.store(true, std::memory_order_release);
     }
+    // Each pending entry records the adjustment in effect when it was queued.
+    // Shifting a route changes its deadlines without touching its voice ledger.
+    void shift(unsigned slot, std::int64_t amount) noexcept {
+        if (slot < routes) tracks[slot].adjustment.fetch_add(amount, std::memory_order_relaxed);
+    }
     bool enqueue(MidiPacket packet, std::optional<std::int64_t> due = {}, unsigned slot = 0) noexcept {
         if (slot >= tracks.size() || (due && slot >= routes)) return false;
-        if ((due ? scheduled[slot] : live).push({generation.load(), tracks[slot].epoch.load(), slot, due.value_or(0), packet})) return true;
+        if ((due ? scheduled[slot] : live).push({generation.load(), tracks[slot].epoch.load(), tracks[slot].adjustment.load(), slot, due.value_or(0), packet})) return true;
         cancel(slot);
         return false;
     }
@@ -203,7 +234,9 @@ public:
                     candidate = &scheduled[i];
                     break;
                 }
-                if (!candidate->peek() || pending->due < candidate->peek()->due) candidate = &scheduled[i];
+                if (!candidate->peek() || pending->due + tracks[i].adjustment.load() - pending->adjustment <
+                    candidate->peek()->due + tracks[candidate->peek()->slot].adjustment.load() - candidate->peek()->adjustment)
+                    candidate = &scheduled[i];
             }
         }
         auto& queue = *candidate;
@@ -219,7 +252,7 @@ public:
             return true;
         }
         if (entry->epoch != track.observed) return true;
-        if (entry->due > now) return false;
+        if (entry->due && entry->due + track.adjustment.load() - entry->adjustment > now) return false;
         const auto packet = entry->packet;
         queue.pop();
         if (!packet.status) { release(track, send); return true; } // Timed loop boundary.

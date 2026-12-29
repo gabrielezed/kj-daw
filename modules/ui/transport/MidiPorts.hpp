@@ -60,9 +60,10 @@ private:
         LiveInputs* bus{};
         unsigned index{};
         MidiReceiver receiver;
+        MidiInputEchoGuard echo;
         std::unique_ptr<juce::MidiInput> device;
         void handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& data) override {
-            if (outgoing->echoed(data)) return;
+            if (outgoing->echoed(echo, data)) return;
             if (!receiver.receive(bus->queues[index], {data.getRawData(), static_cast<std::size_t>(data.getRawDataSize())},
                                   midi_time()))
                 bus->overload.store(true);
@@ -72,6 +73,7 @@ private:
                 device->stop();
                 device.reset();
                 receiver.disconnect(bus->queues[index]);
+                echo.reset();
             }
         }
     };

@@ -112,10 +112,11 @@ public:
     void begin(Table* table, std::uint64_t now, unsigned count, unsigned rate, bool playing, bool ended = false) noexcept {
         current = table;
         const bool jump = rate && time.observe(now, count, rate);
-        const bool clear = reset.exchange(false) || jump || (was_playing && !playing && !ended);
+        const bool clear = reset.exchange(false) || (was_playing && !playing && !ended);
         const bool ending = was_playing && ended;
         was_playing = playing;
         if (current) for (auto& route : *current) {
+            if (jump && !clear) route->dest.port->shift(route->dest.slot, time.adjustment());
             if (clear) route->cancel();
             else if (ending) {
                 // Leave the final timed release in the queue until it reaches the speakers.

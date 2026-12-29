@@ -121,11 +121,11 @@ public:
         }
         if (preferences) preferences->setValue("midiOutputs", &xml);
     }
-    bool echoed(const juce::MidiMessage& data) const noexcept {
+    bool echoed(MidiInputEchoGuard& guard, const juce::MidiMessage& data) const noexcept {
         const auto size = data.getRawDataSize();
         if (size != 2 && size != 3) return false;
         const auto* bytes = data.getRawData();
-        return echo.echoed({bytes[0], bytes[1], static_cast<std::uint8_t>(size == 3 ? bytes[2] : 0)}, micros());
+        return guard.echoed(echo, {bytes[0], bytes[1], static_cast<std::uint8_t>(size == 3 ? bytes[2] : 0)}, micros());
     }
     void reopen(std::uint64_t through = 0) noexcept {
         previous.reset();

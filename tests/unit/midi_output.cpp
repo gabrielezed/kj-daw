@@ -1,5 +1,6 @@
 #include <kj/midi_routing.hpp>
 #include <kj/midi_output.hpp>
+#include <kj/live_monitor.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <vector>
@@ -244,4 +245,94 @@ TEST_CASE("The desktop routing lifecycle releases exactly the withdrawn voices",
     update(true); // Reopen the same project or switch song with identical IDs.
     CHECK(balance(60) == 0);
     CHECK(balance(65) == 0);
+}
+
+TEST_CASE("A late callback shifts pending deadlines without releasing notes or recalling the patch", "[unit][midi-output]") {
+    using namespace kj;
+    Project song{"Late", 120000, 3, {{{1}, "A", {}, audio_only_device}}};
+    song.tracks[0].midi_output = {"x", "y", 1, 128, 128, 7};
+    auto port = std::make_shared<MidiOutbox<>>();
+    MidiRouting routing;
+    MidiRouting::Connections ports{{"x", {port, 0}}};
+    auto table = routing.prepare(song, ports, nullptr);
+    PlaybackPlan plan{48000, TempoIndex(song.tempos, 48000), {}, 1000, {}, {}, {}};
+    PlaybackPlan::ExternalPart part{};
+    part.id = song.tracks[0].id;
+    part.sequence.events = {{0, {0, 60, 100, 1, true}},
+                            {100, {0, 1, 42, 0, false, ProcessorEventKind::controller}},
+                            {300, {0, 60, 0, 1, false}}};
+    plan.external.push_back(part);
+    std::vector<MidiPacket> sent;
+    const auto drain = [&](std::int64_t now) {
+        while (port->dispatch(now, [&](auto packet) { sent.push_back(packet); })) {}
+    };
+    routing.begin(table.get(), 1000000, 128, 48000, true);
+    routing.live(part.id, {0, 65, 99, 2, true});
+    routing.render(plan, 0, 128, 0, 0, 0, 1000, false, 0, 1);
+    routing.finish();
+    drain(1000000);
+    REQUIRE(sent == std::vector<MidiPacket>{{0x90, 65, 99}, {0xc0, 7, 0}, {0x90, 60, 100}});
+    routing.begin(table.get(), 1005667, 128, 48000, true);
+    routing.render(plan, 128, 128, 0, 0, 0, 1000, false, 0, 1);
+    routing.finish();
+    drain(1005082);
+    REQUIRE(sent.size() == 3);
+    drain(1005084);
+    REQUIRE(sent.size() == 4);
+    CHECK(sent.back() == MidiPacket{0xb0, 1, 42});
+    routing.begin(table.get(), 1008334, 128, 48000, true);
+    routing.render(plan, 256, 128, 0, 0, 0, 1000, false, 0, 1);
+    routing.live(part.id, {0, 65, 0, 2, false});
+    routing.finish();
+    drain(1015000);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0xc0, 7, 0}) == 1);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x80, 60, 0}) == 1);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x80, 65, 0}) == 1);
+}
+
+TEST_CASE("An accepted input attack keeps its release despite an identical output echo", "[unit][midi-output]") {
+    kj::MidiEchoFilter history;
+    kj::MidiInputEchoGuard first, second;
+    const kj::MidiPacket attack{0x90, 60, 100}, off{0x80, 60, 0};
+    CHECK_FALSE(first.echoed(history, attack, 100000));
+    CHECK_FALSE(first.echoed(history, attack, 100001));
+    history.remember(off, 101000);
+    CHECK(first.echoed(history, {0x80, 61, 0}, 102000) == false);
+    CHECK(second.echoed(history, off, 102000));
+    CHECK_FALSE(first.echoed(history, {0x90, 60, 0}, 102000));
+    CHECK_FALSE(first.echoed(history, off, 102001));
+    CHECK(first.echoed(history, off, 102002));
+    history.remember(attack, 103000);
+    CHECK(first.echoed(history, attack, 104000));
+    CHECK(first.echoed(history, off, 104001));
+}
+
+TEST_CASE("A genuine release reaches live monitoring and recording after an output release", "[unit][midi-output]") {
+    using namespace kj;
+    MidiEchoFilter history;
+    MidiInputEchoGuard guard;
+    MidiReceiver receiver;
+    auto bus = std::make_unique<LiveInputs>();
+    LivePerformance live;
+    MidiCapture capture(64);
+    bus->capture = &capture;
+    receiver.route(bus->queues[1], {"x", "x", 0}, "x", true);
+    const auto receive = [&](MidiPacket p, std::uint64_t t) {
+        if (guard.echoed(history, p, t)) return true;
+        const std::uint8_t bytes[]{p.status, p.first, p.second};
+        return receiver.receive(bus->queues[1], bytes, t);
+    };
+    capture.advance(4800);
+    capture.begin(100000, 48000, 0);
+    REQUIRE(receive({0x90, 60, 100}, 100000));
+    live.collect(*bus, 100100, 48000, 128);
+    REQUIRE(live.held());
+    history.remember({0x80, 60, 0}, 102000);
+    REQUIRE(receive({0x80, 60, 0}, 102001));
+    const auto events = live.collect(*bus, 102667, 48000, 128);
+    CHECK_FALSE(live.held());
+    REQUIRE(events.size() == 1);
+    CHECK_FALSE(events.front().on);
+    capture.advance(128);
+    CHECK(std::ranges::count_if(capture.events(), [](auto e) { return e.kind == ProcessorEventKind::note && !e.on; }) == 1);
 }
