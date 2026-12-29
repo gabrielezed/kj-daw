@@ -287,6 +287,17 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         report("Settings applied, but your library no longer has the sound  /  " + list.joinIntoString(", "));
     };
     state.history_changed = [this] { refresh_versions(); };
+    state.music_changing = [this](bool begins) {
+        if (begins) {
+            if (transport.recording() || pending_midi) throw Error(ErrorCode::conflict, "Stop recording before changing the music");
+            rack.cancel(); roll.cancel(); arrangement.cancel();
+        }
+        transport.expect_version(begins);
+    };
+    state.music_changed = [this] {
+        load_project_plugins(false);
+        refresh_versions();
+    };
     state.history_busy = [this] {
         return asset_busy || export_busy || applying_device || applying_fx || (fx_session.phase && fx_session.phase() != EditorPhase::failed) || state.editor_pending();
     };
@@ -834,7 +845,7 @@ void Workspace::refresh() {
         refresh_versions();
         track_name.setVisible(false);
         current_generation = state.generation;
-        if (!state.live_restore) juce::MessageManager::callAsync([guard = juce::Component::SafePointer<Workspace>(this)] {
+        juce::MessageManager::callAsync([guard = juce::Component::SafePointer<Workspace>(this)] {
             // Opening a project loads them itself. This covers new documents, recovery and restored versions.
             if (guard && guard->plugins_generation != guard->state.generation) guard->load_project_plugins(true);
         });
@@ -1463,13 +1474,7 @@ void Workspace::dispatch(int action) {
                 const auto step = state.step_name(action == redo);
                 const bool switched = state.step_changes_music(action == redo);
                 if (switched && (transport.recording() || pending_midi)) return report("Stop recording before changing the music");
-                transport.expect_version(switched);
-                try { state.history(action == redo); }
-                catch (...) { transport.expect_version(false); throw; }
-                if (switched) {
-                    load_project_plugins(false);
-                    refresh_versions();
-                }
+                state.history(action == redo);
                 report(juce::String(action == undo ? "Undone" : "Redone") +
                        (step.empty() ? "" : ": " + juce::String::fromUTF8(step.c_str())), false);
             }
@@ -3264,18 +3269,6 @@ bool Workspace::version_action(const std::function<void(ProjectStorage&)>& actio
     return true;
 }
 
-namespace {
-// The undo step of a switch, with a long name cut between characters.
-std::string variant_step(const std::string& variant) {
-    auto step = "Variant: " + variant;
-    if (step.size() <= max_step_name_bytes) return step;
-    auto end = max_step_name_bytes;
-    while ((static_cast<unsigned char>(step[end]) & 0xC0) == 0x80) --end;
-    step.resize(end);
-    return step;
-}
-} // namespace
-
 // The working state becomes a checkpoint first, so changing the music never loses work. The change is one undo step
 // and playback goes on.
 void Workspace::change_music(ProjectStorage& owner, const std::string& id, MusicOrigin to, const std::string& reason,
@@ -3286,11 +3279,7 @@ void Workspace::change_music(ProjectStorage& owner, const std::string& id, Music
         state.version_base.clear(); // The head holds the working state now.
     }
     auto project = owner.open_version(id);
-    rack.cancel(); roll.cancel(); arrangement.cancel();
-    transport.expect_version();
-    try { state.switch_music(std::move(project), to, step); }
-    catch (...) { transport.expect_version(false); throw; }
-    load_project_plugins(false);
+    state.switch_music(std::move(project), to, step);
 }
 
 void Workspace::refresh_versions() {

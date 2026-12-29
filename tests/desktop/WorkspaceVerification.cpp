@@ -4310,9 +4310,8 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             checkpoint("pending", [&] { state.editor_pending = [] { return true; }; });
             checkpoint("settled", [&] { state.editor_pending = pending; });
             checkpoint("returned", [&] {
-                require(*initial == *state.view.project && !state.history_available(false) && !state.dirty(),
-                        "Switching did not restore the clean original arrangement");
-                approve(false);
+                require(!state.dirty() && state.step_name(false) == "Variant: Main",
+                        "Switching did not restore the saved arrangement as one undo step");
             });
             checkpoint("reopen", [&] {
                 state.replace(Project{"Empty", 120'000, 1, {}});
@@ -4320,9 +4319,8 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             });
             checkpoint("reopened", [&] { approve(false); });
             checkpoint("opened", [&] {
-                require(state.dirty() && *initial != *state.view.project && !state.history_available(false),
-                        "Opening a checkpoint must be unsaved with fresh undo");
-                approve(false);
+                require(state.dirty() && *initial != *state.view.project && state.step_name(false) == "Open Version",
+                        "Opening a checkpoint must be unsaved and one undo step");
             });
             checkpoint("finish", [&] {
                 require(load_project(saved.getFullPathName().toWideCharPointer()) == *initial,

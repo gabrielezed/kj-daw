@@ -1,6 +1,6 @@
 # ADR-120 | A song switch in the open session
 
-Status: implemented on the desktop for HISTORY-006. Implements a part of the [variants specification](../specifications/19-variants-and-history.md). Replaces the session boundary of [ADR-037](0037-live-musical-history.md) for desktop actions.
+Status: implemented for HISTORY-006 on the desktop and for live clients. Implements a part of the [variants specification](../specifications/19-variants-and-history.md). Replaces the session boundary of [ADR-037](0037-live-musical-history.md).
 
 **Context.** Selecting a variant or opening a version started a new session: playback returned to zero, undo was empty and agents had to ask for access again. Trying another version cost more than it gave.
 
@@ -13,6 +13,6 @@ Status: implemented on the desktop for HISTORY-006. Implements a part of the [va
 - **Agents.** The document is the one that the musician approved, so a desktop switch keeps grants. The base revision becomes stale as with any edit, and the history token changes. An agent needs `history.restore` to undo or redo a step that changes the variant, so `project.write` alone still cannot move it.
 - **Recording** has to stop first.
 
-**Consequences.** Live `select` and `open` keep the boundary of ADR-037 and return `sessionEnded` until discovery publishes a new history version. The recovery of an autosave also keeps its new session. Notes that are sounding go on in the new version ([ADR-122](0122-a-version-takes-over-while-it-plays.md), with plug-ins [ADR-123](0123-plug-ins-keep-held-notes.md)). Undo holds the documents of both versions, within the limits of the history. Recordings that both hold stay in memory once. Consecutive switches are separate steps for now.
+**Consequences.** Live `select` and `open` use the same step since history version 2. `sessionEnded` is gone, and the worker refuses a desktop with another history version. The plug-ins that the other version needs load as after a desktop switch. The recovery of an autosave also keeps its new session. Notes that are sounding go on in the new version ([ADR-122](0122-a-version-takes-over-while-it-plays.md), with plug-ins [ADR-123](0123-plug-ins-keep-held-notes.md)). Undo holds the documents of both versions, within the limits of the history. Recordings that both hold stay in memory once. Consecutive switches are separate steps for now.
 
 **Alternatives.** A new session that copies undo, transport and grants would need every owner of a session to follow the change. Saving the variant in each undo file entry would change a format that ADR-119 replaces.

@@ -157,9 +157,9 @@ Request IDs, revisions and entity IDs in JSON are decimal strings. The response 
 
 The additive [audio extension](render-analysis.md#live-methods) is advertised by `audioVersion: 1` in hello. It defines separate render/analysis permissions and asynchronous submission sequencing within the existing framing and mailbox.
 
-## History version 1
+## History version 2
 
-`session.hello` and API discovery advertise `historyVersion: 1`. The [operation contract](../specifications/08-version-control.md#live-musical-history-v1) defines grants, results and failure behavior. Header suffixes after the ticket follow these forms.
+`session.hello` and API discovery advertise `historyVersion: 2`. The [operation contract](../specifications/08-version-control.md#live-musical-history-v1) defines grants, results and failure behavior. Header suffixes after the ticket follow these forms.
 
 ```text
 history.discover
@@ -169,7 +169,7 @@ render.submit checkpoint-revision-stereo BASE HZ full CHECKPOINT [tracks trackId
 render.submit checkpoint-candidate-stereo BASE HZ ticks START END CHECKPOINT [tracks trackId,...]
 ```
 
-Use the ordinary method position for the first word. Only context omits TOKEN on invoke. Supply quoted names in discovery order. Mutations use the ordinary write replay window. Snapshot accepts project page methods, excluding the local plug-in inventory. Omit `-stereo` for reference mono. The source `run` or `run-stereo` takes a script `runId` in place of CHECKPOINT and has no body: it renders that finished preview, needs `project.write` and must have run on BASE. An optional trailing `tracks trackId,...` hears only those tracks using Solo audibility rules without mutating the project, and `render.describe` names them in `tracks`. Candidate headers require a following KJ-EDIT batch. A lost replacement receipt can mean the session already ended. Re-pair and inspect before attempting any further write.
+Use the ordinary method position for the first word. Only context omits TOKEN on invoke. Supply quoted names in discovery order. Mutations use the ordinary write replay window. Snapshot accepts project page methods, excluding the local plug-in inventory. Omit `-stereo` for reference mono. The source `run` or `run-stereo` takes a script `runId` in place of CHECKPOINT and has no body: it renders that finished preview, needs `project.write` and must have run on BASE. An optional trailing `tracks trackId,...` hears only those tracks using Solo audibility rules without mutating the project, and `render.describe` names them in `tracks`. Candidate headers require a following KJ-EDIT batch. Since version 2, `select` and `open` keep the session and return its new revision. After a lost receipt, inspect the context before any further write.
 
 ## Plug-in windows with changes
 
