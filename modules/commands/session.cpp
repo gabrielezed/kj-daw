@@ -348,6 +348,7 @@ struct Apply {
     void operator()(const MoveMarker& cmd) { get(project.markers, cmd.marker).start = cmd.start; }
     void operator()(const ResizeMarker& cmd) { get(project.markers, cmd.marker).length = cmd.length; }
     void operator()(const RemoveMarker& cmd) { erase(project.markers, cmd.marker); }
+    void operator()(const SetMidiOutput& cmd) { get(project.tracks, cmd.track).midi_output = cmd.route; }
     void operator()(const SetMidiInput& cmd) { get(project.tracks, cmd.track).midi = cmd.route; }
     void operator()(const SetTrackRole& cmd) { get(project.tracks, cmd.track).role = cmd.role; }
     void operator()(const AddRelation& cmd) {

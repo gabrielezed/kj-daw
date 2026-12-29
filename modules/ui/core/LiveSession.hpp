@@ -129,6 +129,7 @@ private:
         std::string id, owner;
         Revision base{};
         std::shared_ptr<WaveExportTask> task;
+        juce::var external{};
         juce::var left_out{}; // Plug-in windows whose changes are not in the files.
     };
     struct RunningPreset {

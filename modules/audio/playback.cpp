@@ -306,6 +306,39 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             if (plan.voices.size() != initial) plan.tracks.push_back(track.id);
         };
         prepare_notes();
+        if (!offline && !live && !track.midi_output.device.empty()) {
+            const auto placed = schedule.find(track.id);
+            if (placed != schedule.end()) {
+                prepare_note_feed(plan, track.id, placed->second, active_frames, last_frame, stop);
+                auto& part = plan.external.emplace_back();
+                part.id = track.id;
+                auto& sequence = part.sequence;
+                sequence.events = plan.note_feeds.back().events;
+                std::size_t controls{};
+                prepare_controls(sequence, plan.timing, placed->second, plan.frames + 1, controls, stop);
+                std::ranges::stable_sort(sequence.events, {}, [](const auto& event) {
+                    const auto& m = event.message;
+                    return std::pair(event.frame, m.kind != ProcessorEventKind::note ? 1 : m.on ? 2 : 0);
+                });
+                // Compare content across plan replacements without walking notes on the audio thread.
+                auto& hash = part.fingerprint;
+                const auto include = [&](std::uint64_t word) { hash = (hash ^ word) * 1099511628211ULL; };
+                for (std::size_t i = 0; i < sequence.events.size(); ++i) {
+                    const auto& event = sequence.events[i];
+                    const auto& m = event.message;
+                    include(event.frame);
+                    include(static_cast<unsigned>(m.kind));
+                    include(m.on);
+                    include(m.pitch);
+                    include(m.velocity);
+                    if (m.kind == ProcessorEventKind::note) continue;
+                    const auto key = control_of(m);
+                    auto it = std::ranges::find(sequence.controls, key, &ProcessorTrack::Control::id);
+                    if (it == sequence.controls.end()) it = sequence.controls.insert(it, {key, {}});
+                    it->events.push_back(static_cast<std::uint32_t>(i));
+                }
+            }
+        }
         if (live && track.input.first) {
             if (channel >= playback_max_tracks)
                 throw RenderLimitError("tracks", std::to_string(channel + 1), std::to_string(playback_max_tracks));
@@ -439,6 +472,10 @@ LiveMonitor::LiveMonitor(const Project& project, TrackId id, unsigned rate, cons
                          ProcessorDomain* domain, std::stop_token stop)
     : plan(monitor_schedule(project, id, rate, devices, domain, stop)) {
     const auto found = std::ranges::find(project.tracks, id, &Track::id);
+    if (found != project.tracks.end() && audio_only(found->instrument) && !found->midi_output.device.empty()) {
+        channel = static_cast<std::uint16_t>(std::ranges::find(plan.tracks, id) - plan.tracks.begin());
+        return; // Collect and record live events, with no internal voice or tail.
+    }
     if (found == project.tracks.end() || audio_only(found->instrument))
         throw Error(ErrorCode::missing, "Choose an instrument to play this track");
     const auto* provider = devices.resolve(found->instrument);
@@ -499,7 +536,7 @@ void LiveMonitor::play(std::span<const ProcessorEvent> events, std::span<float> 
 
 void LiveMonitor::render(LiveInputs& inputs, std::uint64_t us, MixScratch& work, std::span<float> left,
                          std::span<float> right, bool closing, bool dry_only) noexcept {
-    const auto events = performance.collect(inputs, us, plan.rate, static_cast<unsigned>(left.size()), closing);
+    const auto events = performance.collect(inputs, us, plan.rate, static_cast<unsigned>(left.size()), closing, target());
     if (!events.empty() || performance.held()) remaining = tail;
     if (!remaining) return;
     if (processor) processor->begin_block();

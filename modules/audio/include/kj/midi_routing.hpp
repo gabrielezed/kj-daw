@@ -1,0 +1,162 @@
+#pragma once
+
+#include <kj/midi_schedule.hpp>
+#include <map>
+
+namespace kj {
+
+// Prepare on the owner thread. Reuse unchanged routes so edits elsewhere
+// cannot invalidate their queues. The audio thread owns each cursor.
+class MidiRouting {
+    using Handle = std::shared_ptr<MidiOutbox<>>;
+    struct Route {
+        TrackId id;
+        Handle endpoint;
+        MidiOutputTarget dest;
+        MidiSchedule cursor;
+        std::uint64_t publication{};
+        bool recall{true};
+        std::atomic<bool> withdrawn{};
+        Route(TrackId track, Handle owner, MidiOutputTarget target) : id(track), endpoint(std::move(owner)), dest(target) {}
+        void withdraw() noexcept {
+            withdrawn.store(true);
+            dest.port->cancel(dest.slot);
+            dest.port->cancel(MidiOutbox<>::live_slot(dest.slot));
+        }
+        void cancel() noexcept {
+            dest.port->cancel(dest.slot);
+            dest.port->cancel(MidiOutbox<>::live_slot(dest.slot));
+            cursor.reset();
+        }
+    };
+public:
+    using Table = std::vector<std::shared_ptr<Route>>;
+
+    struct Connection { Handle port; int offset_ms; };
+    using Connections = std::map<std::string, Connection>;
+    std::atomic<bool> conflict{}, full{}, overload{};
+private:
+    Table* current{};
+    MidiPresentationTime time;
+    std::atomic<bool> reset{};
+    std::atomic<std::uint64_t> retired_through{};
+    bool was_playing{}, conflicting{};
+
+public:
+    std::unique_ptr<Table> prepare(const Project& project, const Connections& ports,
+                                   const Table* old, bool replacing = false) {
+        auto next = std::make_unique<Table>();
+        bool clash{};
+        std::map<std::pair<std::string, unsigned>, MidiOutputRoute> patches;
+        const auto audible = track_audibility(project);
+        using Slots = std::array<bool, MidiOutbox<>::routes>;
+        std::map<MidiOutbox<>*, Slots> reserved;
+        std::map<TrackId, std::shared_ptr<Route>> previous;
+        if (old) for (const auto& prior : *old) previous.emplace(prior->id, prior);
+        // Reserve surviving identities first. A full endpoint still has
+        // room to change offset or replace a route in the same publication.
+        for (std::size_t i = 0; i < project.tracks.size(); ++i) {
+            const auto& track = project.tracks[i];
+            const auto prior = previous.find(track.id);
+            const auto port = ports.find(track.midi_output.device);
+            if (prior != previous.end() && port != ports.end() && !audible[i].muted && !audible[i].soloed_out &&
+                prior->second->endpoint == port->second.port)
+                reserved[port->second.port.get()][prior->second->dest.slot] = true;
+        }
+        for (std::size_t i = 0; i < project.tracks.size(); ++i) {
+            const auto& track = project.tracks[i];
+            const auto& route = track.midi_output;
+            if (route.device.empty() || audible[i].muted || audible[i].soloed_out) continue;
+            auto [entry, added] = patches.try_emplace(std::pair{route.device, route.channel}, route);
+            if (!added) {
+                auto check = [&](unsigned& prior, unsigned value) {
+                    if (prior == 128) prior = value;
+                    else if (value != 128 && prior != value) clash = true;
+                };
+                check(entry->second.msb, route.msb);
+                check(entry->second.lsb, route.lsb);
+                check(entry->second.program, route.program);
+            }
+            if (!ports.contains(route.device)) continue;
+            const auto& [endpoint, offset] = ports.at(route.device);
+            MidiOutputTarget dest{endpoint.get(), 0, route.channel, route.msb, route.lsb, route.program, offset};
+            const auto prior = previous.find(track.id);
+            std::shared_ptr<Route> kept;
+            if (prior != previous.end() && prior->second->endpoint == endpoint) {
+                dest.slot = prior->second->dest.slot;
+                if (!replacing && prior->second->dest == dest) kept = prior->second;
+            } else {
+                auto& used = reserved[endpoint.get()];
+                const auto free = std::ranges::find(used, false);
+                if (free == used.end()) { full.store(true); continue; }
+                dest.slot = static_cast<unsigned>(free - used.begin());
+                *free = true;
+            }
+            if (!kept) kept = std::make_shared<Route>(track.id, endpoint, dest);
+            next->push_back(std::move(kept));
+        }
+        if (clash && !conflicting) conflict.store(true);
+        conflicting = clash;
+        if (old) for (const auto& prior : *old)
+            if (std::ranges::find(*next, prior) == next->end()) prior->withdraw();
+        return next;
+    }
+    void cancel() noexcept { reset.store(true); }
+
+    // ADR-122 can keep rendering an older version while the replacement
+    // catches up. Never send that version through the replacement's routes.
+    void change_song(std::uint64_t last_serial) noexcept {
+        retired_through.store(last_serial);
+        cancel();
+    }
+    void begin(Table* table, std::uint64_t now, unsigned count, unsigned rate, bool playing, bool ended = false) noexcept {
+        current = table;
+        const bool jump = rate && time.observe(now, count, rate);
+        const bool clear = reset.exchange(false) || (was_playing && !playing && !ended);
+        const bool ending = was_playing && ended;
+        was_playing = playing;
+        if (current) for (auto& route : *current) {
+            if (jump && !clear) route->dest.port->shift(route->dest.slot, time.adjustment());
+            if (clear) route->cancel();
+            else if (ending) {
+                // Leave the final timed release in the queue until it reaches the speakers.
+                route->cursor.reset();
+                route->dest.port->cancel(MidiOutbox<>::live_slot(route->dest.slot));
+            }
+            if (route->recall && !playing) route->recall = !route->dest.patch();
+        }
+    }
+    void finish() noexcept {
+        if (current) for (const auto& route : *current)
+            if (route->withdrawn.load()) route->cancel();
+        current = nullptr;
+    }
+    void live(TrackId id, ProcessorEvent event) noexcept {
+        if (current) for (auto& route : *current) if (route->id == id) {
+            const auto& dest = route->dest;
+            if (!dest.port->enqueue(output_message(dest.channel, event), {}, MidiOutbox<>::live_slot(dest.slot)))
+                overload.store(true);
+        }
+    }
+    void render(const PlaybackPlan& plan, std::uint64_t frame, std::size_t count, std::size_t offset,
+                std::uint64_t delay, unsigned latency, std::uint64_t end, bool restart, std::uint64_t loop_length,
+                std::uint64_t serial) noexcept {
+        if (serial <= retired_through.load()) return;
+        if (current) for (auto& route : *current) {
+            const auto part = std::ranges::find(plan.external, route->id, &PlaybackPlan::ExternalPart::id);
+            if (part == plan.external.end()) {
+                if (route->cursor.active()) route->cancel();
+                if (route->recall || restart) route->recall = !route->dest.patch();
+                continue;
+            }
+            route->recall = false;
+            const bool replaced = std::exchange(route->publication, serial) != serial;
+            if (!route->cursor.block(route->dest, *part, time, plan.rate, frame, count, offset, delay,
+                                     latency, end, restart, loop_length, replaced)) {
+                overload.store(true);
+                route->cursor.reset();
+            }
+        }
+    }
+};
+}

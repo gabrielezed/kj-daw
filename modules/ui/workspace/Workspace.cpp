@@ -315,6 +315,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
     arrangement.notice = [this](const juce::String& text) { report(text, false); };
+    instrument_editor.midi_outputs = [this] {
+        std::vector<MidiOutputRoute> result;
+        for (const auto& port : transport.midi.outputs.rows)
+            if (port.connected) result.push_back({port.id, port.name});
+        return result;
+    };
     instrument_editor.midi_inputs = [this] {
         std::vector<MidiRoute> result;
         for (const auto& port : transport.midi.rows)
@@ -858,6 +864,7 @@ void Workspace::refresh() {
         }
     }
     if (current_generation != state.generation) {
+        transport.midi.outputs.reopen();
         arrangement.reset_track_heights();
         state.version_base.clear();
         refresh_versions();
@@ -1045,6 +1052,12 @@ void Workspace::timerCallback() {
 #endif
     roll.release_lifted_keys(); // Also when a menu took the key up.
     transport.service_midi(state.view.project, state.selection.track);
+    if (transport.midi.outputs.conflict.exchange(false))
+        report("Different MIDI patches share one output channel. Choose separate channels.", false);
+    if (transport.midi.outputs.overload.exchange(false))
+        report("MIDI output overloaded. Affected notes released.", false);
+    if (transport.midi.outputs.full.exchange(false))
+        report("Too many MIDI routes on one port. Use another output.", false);
     if (transport.midi.inputs.missing.exchange(false)) report("Choose a playable instrument for this track.", false);
     if (transport.midi.inputs.overload.exchange(false)) report("MIDI overload. Live notes released.", false);
     if (heard_original && (heard_original->base != state.view.project || !juce::KeyPress::isKeyCurrentlyDown(heard_original->key))) stop_original();
@@ -1436,7 +1449,8 @@ void Workspace::stop_original() {
 const Track* Workspace::played_track() const {
     const auto& tracks = state.view.project->tracks;
     const auto found = std::ranges::find(tracks, state.selection.track, &Track::id);
-    return found != tracks.end() && !audio_only(found->instrument) && state.devices.resolve(found->instrument) ? &*found : nullptr;
+    return found != tracks.end() && (!found->midi_output.device.empty() ||
+           (!audio_only(found->instrument) && state.devices.resolve(found->instrument))) ? &*found : nullptr;
 }
 
 void Workspace::show_keys() {
@@ -3654,6 +3668,8 @@ void Workspace::show_audio_render(std::uint64_t channel, bool items) {
     }
     refresh_audio_render();
     audio_render_panel->choose_source(channel, items);
+    if (!external_midi_warnings(*state.view.project).empty())
+        report("External MIDI is not rendered. Record the synth to audio and mute its MIDI track.", false);
     audio_render_view->setVisible(true);
     audio_render_view->toFront(true);
 }

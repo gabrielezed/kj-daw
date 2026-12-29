@@ -103,7 +103,6 @@ parameter release f:105
 parameter style i:0
 parameter target i:0
 parameter threshold f:-30
-insert-label "Slow squeeze" 0 0
 clip 55 "Lantern motif" 0 7680 1
 clip 56 "Lantern motif" 7680 7680 1
 clip 57 "Six-eighth lantern" 15360 2880 6

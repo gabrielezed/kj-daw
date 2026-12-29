@@ -329,6 +329,13 @@ struct Send {
     bool operator==(const Send&) const = default;
 };
 
+struct MidiOutputRoute {
+    std::string device{}, name{};
+    unsigned channel{1};
+    unsigned msb{128}, lsb{128}, program{128}; // 0..127 on the wire, 128 means omit.
+    bool operator==(const MidiOutputRoute&) const = default;
+};
+
 struct MidiRoute {
     std::string input{}, name{};
     unsigned channel{}; // Empty pair and channel zero select all.
@@ -359,6 +366,7 @@ struct Track {
     std::vector<AudioRegion> regions{};
     std::vector<Automation> automation{};
     MidiRoute midi{};
+    MidiOutputRoute midi_output{};
     TrackRole role{};
     TrackInput input{};
     bool effects_bypass{}; // The whole chain (ADR-104). Every insert keeps its own switch.

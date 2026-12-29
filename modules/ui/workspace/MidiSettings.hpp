@@ -7,27 +7,38 @@ namespace kj::ui {
 class MidiSettings final : public SettingsSection {
     MidiPorts& ports;
     std::vector<MidiPorts::Row> shown_rows;
+    std::vector<MidiOutputs::Row> shown_outputs;
+    std::vector<std::unique_ptr<juce::Slider>> offsets;
     std::vector<std::unique_ptr<SettingsSwitch>> switches;
 public:
     MidiSettings(Theme& appearance, MidiPorts& source) : SettingsSection(appearance, "MIDI"), ports(source) {
-        entries = {{"MIDI inputs", "port keyboard controller enable activity", {}}};
+        entries = {{"MIDI inputs", "port keyboard controller enable activity", {}}, {"MIDI outputs", "synth offset latency enable", {}}};
         sync();
     }
     void restore() override {
+        for (const auto& item : ports.outputs.rows) ports.outputs.configure(item, false, 0);
         for (const auto& item : ports.rows) if (item.enabled) ports.enable(item, false);
     }
     void sync() override {
-        if (shown_rows == ports.rows) return;
+        const auto& outputs = ports.outputs.rows;
+        if (shown_rows == ports.rows && shown_outputs == outputs) return;
         // Activity must not replace the switch under a mouse press or keyboard focus.
-        if (std::ranges::equal(shown_rows, ports.rows, [](auto a, const auto& b) {
+        if (std::ranges::equal(shown_outputs, outputs, [](auto a, const auto& b) {
+                a.active = b.active;
+                a.offset = b.offset;
+                return a == b;
+            }) && std::ranges::equal(shown_rows, ports.rows, [](auto a, const auto& b) {
                 a.active = b.active;
                 return a == b;
             })) {
+            shown_outputs = outputs;
             shown_rows = ports.rows;
             repaint();
             return;
         }
         shown_rows = ports.rows;
+        shown_outputs = outputs;
+        offsets.clear();
         switches.clear();
         for (const auto& item : shown_rows) {
             const auto hint = !item.connected ? "Disconnected. Waiting for reconnection." :
@@ -39,20 +50,46 @@ public:
             control.lamp.onClick = [this, item] { ports.enable(item, !item.enabled); };
             back.addAndMakeVisible(control);
         }
-        preferred_height = std::max(120, 60 + static_cast<int>(switches.size()) * 50);
+        for (const auto& item : outputs) {
+            const auto hint = !item.connected ? "Disconnected. Waiting for reconnection." :
+                !item.enabled ? "Enable to send to this device." :
+                !item.opened ? "Cannot open output. Close other MIDI apps." :
+                "Negative sends earlier. Monitoring through KJ adds a round trip.";
+            auto& control = *switches.emplace_back(std::make_unique<SettingsSwitch>(theme, "Out: " + juce::String(item.name), hint));
+            auto& knob = *offsets.emplace_back(std::make_unique<juce::Slider>());
+            knob.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+            knob.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 74, 18);
+            knob.setTitle("MIDI output offset");
+            knob.setRange(-250, 250, 1);
+            knob.setTextValueSuffix(" ms");
+            knob.setValue(item.offset, juce::dontSendNotification);
+            knob.onValueChange = [this, item, &knob, &control] {
+                ports.outputs.configure(item, control.lamp.getToggleState(), static_cast<int>(knob.getValue()));
+            };
+            control.lamp.setToggleState(item.enabled, juce::dontSendNotification);
+            control.lamp.onClick = knob.onValueChange;
+            back.addAndMakeVisible(control);
+            back.addAndMakeVisible(knob);
+        }
+        preferred_height = std::max(120, 60 + static_cast<int>(shown_rows.size()) * 50 + static_cast<int>(outputs.size()) * 72);
         resized();
         repaint();
     }
     void resized() override {
         back.setBounds(getLocalBounds());
         back.panels.clear();
-        auto area = panel(getLocalBounds(), "MIDI Inputs");
-        for (auto& control : switches) control->setBounds(area.removeFromTop(50).withTrimmedRight(20));
+        auto area = panel(getLocalBounds(), "MIDI Inputs and Outputs");
+        for (std::size_t i = 0; i < switches.size(); ++i) {
+            auto row = area.removeFromTop(i < shown_rows.size() ? 50 : 72).withTrimmedRight(20);
+            if (i >= shown_rows.size()) offsets[i-shown_rows.size()]->setBounds(row.removeFromRight(80));
+            switches[i]->setBounds(row);
+        }
     }
     void paintOverChildren(juce::Graphics& g) override {
-        if (switches.empty()) text(g, "No MIDI inputs detected", getLocalBounds().reduced(18), theme.colors.muted, 14);
+        if (switches.empty()) text(g, "No MIDI devices detected", getLocalBounds().reduced(18), theme.colors.muted, 14);
         for (std::size_t i = 0; i < switches.size(); ++i) {
-            g.setColour(shown_rows[i].active ? juce::Colours::limegreen : theme.colors.muted.withAlpha(0.35f));
+            const bool lit = i < shown_rows.size() ? shown_rows[i].active : shown_outputs[i-shown_rows.size()].active;
+            g.setColour(lit ? juce::Colours::limegreen : theme.colors.muted.withAlpha(0.35f));
             g.fillEllipse(static_cast<float>(getWidth()-30), static_cast<float>(switches[i]->getBounds().getCentreY()-5), 10.f, 10.f);
         }
     }
