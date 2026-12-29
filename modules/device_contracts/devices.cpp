@@ -435,6 +435,9 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
             if (!valid_device_id(binding.id) || !valid_name(binding.label) || binding.max_channels == 0 ||
                 std::ranges::count(instrument->audio_bindings, binding.id, &AudioBindingDescriptor::id) != 1)
                 throw Error(ErrorCode::invalid, "Invalid instrument audio binding descriptor");
+            const auto level = std::ranges::find(instrument->parameters, binding.level, &ParameterDescriptor::id);
+            if (!binding.level.empty() && (level == instrument->parameters.end() || level->kind != ParameterKind::continuous))
+                throw Error(ErrorCode::invalid, "An audio binding names a level that is not a real parameter");
         }
         validate_device_state(defaults(instrument->id));
     }

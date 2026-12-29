@@ -138,7 +138,9 @@ private:
         g.setColour(theme.colors.line);
         g.drawHorizontalLine(height - 1, 0, static_cast<float>(width));
     }
-    void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override {
+    void returnKeyPressed(int row) override { open_row(row); }
+    void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override { open_row(row); }
+    void open_row(int row) {
         if (row >= 0 && static_cast<std::size_t>(row) < line.size() && open_version) open_version(line[static_cast<std::size_t>(row)].id);
     }
 };

@@ -69,6 +69,8 @@ A retained native device can opt in to host services. `in_place_changes` sends e
 
 A retained instrument with `audio_bindings` receives its bound audio in `ProcessorSetup::audio`. It must also work without it, because the host starts it when a file is missing ([ADR-088](../decisions/0088-audio-in-running-instruments.md)).
 
+A binding whose audio is silent by default names the parameter of its loudness in `level` ([ADR-124](../decisions/0124-a-dropped-sound-is-heard.md)).
+
 An effect with `audio_bindings` gets its audio in the same way, and all of them are optional ([ADR-096](../decisions/0096-audio-in-effects.md)). With `in_place_audio` the running effect receives another file through `deliver_audio()`, on a thread that may prepare it. The change must not click, and memory of the old file must not be freed in `process()`. Without the flag, the host starts a new instance.
 
 An instrument that can play part of a recording from keys sets `from_audio` ([ADR-098](../decisions/0098-instruments-from-audio-items.md)). It receives the frames and how the item plays them, and returns its state, the key that sounds as the item and what it left out. `tracks.add-from-item`, its plan and the item menu then offer it without naming it.

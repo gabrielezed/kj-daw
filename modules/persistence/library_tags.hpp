@@ -22,6 +22,7 @@ struct Search {
     struct Range { double low, high; };
     std::optional<Range> tempo{}, length{}; // BPM and seconds
     unsigned confidence{};
+    bool unsure{}; // Lists the sounds that match as `unknown` too.
 };
 Search read_search(std::string_view text);
 

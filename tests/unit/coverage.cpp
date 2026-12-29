@@ -138,6 +138,10 @@ TEST_CASE("Every registered device parameter publishes a complete programmable c
         for (const auto& binding : provider->audio_bindings) {
             CHECK(valid_device_id(binding.id));
             CHECK_FALSE(binding.label.empty());
+            const auto row = published.find("{\"id\":" + quote_text(binding.id) + ",\"label\":" + quote_text(binding.label), published.find("\"id\":" + quote_text(provider->id)));
+            REQUIRE(row != std::string::npos);
+            const auto text = published.substr(row, published.find('}', row) - row);
+            CHECK(text.ends_with(binding.level.empty() ? "\"maxItems\":1" : "\"level\":" + quote_text(binding.level)));
         }
 
         // Every parameter is writable through the public text API and readable through the public state query.

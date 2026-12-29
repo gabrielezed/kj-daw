@@ -64,6 +64,30 @@ public:
         if (found == buses.end()) return {};
         return bus_box(static_cast<std::size_t>(found - buses.begin())).top;
     }
+    // The track whose header or lane is at a height, if any.
+    std::optional<TrackId> track_at(int y) const {
+        const auto& tracks = state.view.project->tracks;
+        const auto lane = y < lane_top() ? -1 : lane_at(y);
+        if (lane < 0 || lane >= static_cast<int>(tracks.size()) || bus_at(y)) return {};
+        return tracks[static_cast<std::size_t>(lane)].id;
+    }
+    // The visible part of a track, with its header.
+    juce::Rectangle<int> track_area(TrackId id) const {
+        const auto top = row_of(id);
+        if (!top) return {};
+        const auto& tracks = state.view.project->tracks;
+        const auto index = static_cast<int>(std::ranges::find(tracks, id, &Track::id) - tracks.begin());
+        return juce::Rectangle<int>(0, *top, getWidth(), track_height(index)).getIntersection(getLocalBounds().withTop(lane_top()));
+    }
+    // Where an item on a new track would lie. New tracks go below the others, perhaps out of view.
+    juce::Rectangle<int> new_item_area(Tick start, std::uint64_t frames, unsigned rate) const {
+        const auto x = header_width + timeline.x(start.value);
+        const auto width = frames && rate ? timeline.x(region_end_tick(start, frames, rate).value) - timeline.x(start.value) : 120.0;
+        const auto y = std::clamp(lane_top() + offsets().back() - scroll_y, lane_top(), std::max(lane_top(), getHeight() - lane_height));
+        const auto left = std::clamp(static_cast<double>(x), static_cast<double>(header_width), static_cast<double>(getWidth()));
+        return juce::Rectangle<double>::leftTopRightBottom(left, y, std::clamp(x + std::max(width, 8.0), left + 8, static_cast<double>(getWidth()) + 8), y + lane_height).toNearestInt();
+    }
+    int lanes_top() const { return lane_top(); }
     std::function<void(Tick)> seek;
     std::function<void(const juce::String&)> report;
     std::function<void()> pianoOpened;

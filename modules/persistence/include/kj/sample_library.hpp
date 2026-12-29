@@ -22,6 +22,7 @@ namespace kj {
 inline constexpr std::size_t max_library_folders = 32; // Added by the musician, beside the one of KJ.
 inline constexpr std::size_t max_library_files = 100'000;
 inline constexpr std::size_t max_library_file_bytes = std::size_t{512} * 1024 * 1024;
+inline constexpr std::size_t max_unreadable_names = 32; // Listed for one folder. Its `problem` counts them all.
 inline constexpr std::string_view own_library_folder_name = "KJ Samples";
 
 // What a sound file states about itself.
@@ -62,11 +63,13 @@ struct LibraryFolder {
     State state{};
     std::string problem{};
     std::size_t sounds{};
+    std::vector<std::string> unreadable{}; // The first of the files that hold no audio KJ can read, by path inside the folder.
 };
 
 struct LibraryFilter {
     // Every word must appear in the name or the folder, in any order. A word such as `kind:loop`, `class:kick`,
     // `sound:tonal`, `root:48`, `key:Am`, `transpose:2`, `tempo:85-95`, `length:0-2` or `confidence:80` asks for a tag instead.
+    // `unsure:yes` also lists the sounds that only lack such a tag, after the others.
     std::string text{};
     std::string source{}; // The name of one folder.
 };
@@ -109,7 +112,7 @@ public:
     Progress progress() const;
     std::uint64_t changes() const noexcept { return changes_; } // Grows when `list` can answer differently.
 
-    // By name. `unknown` counts the sounds left out only because a tag that the filter needs is not known.
+    // By name. `unknown` counts the sounds that only lack a tag that the filter needs. They are left out without `unsure:yes`.
     std::vector<LibrarySound> list(const LibraryFilter& = {}, std::size_t* unknown = nullptr) const;
     LibrarySound find(std::string_view id) const;
     struct Loaded { std::string name; std::shared_ptr<const AudioAssetContent> content; };

@@ -21,7 +21,7 @@ public:
     static constexpr int height = 24;
 
     AudioPicker(Theme& appearance, const AudioBindingDescriptor& metadata, Actions commit)
-        : descriptor(metadata), actions(std::move(commit)), before(appearance, false), after(appearance, true) {
+        : theme(appearance), descriptor(metadata), actions(std::move(commit)), before(appearance, false), after(appearance, true) {
         const auto label = juce::String(std::string(descriptor.label));
         setTitle(label + " audio");
         menu.setTitle(label);
@@ -54,7 +54,19 @@ public:
     bool isInterestedInFileDrag(const juce::StringArray& files) override {
         return files.size() == 1 && juce::File(files[0]).hasFileExtension("wav;wave;flac;mp3;ogg;aif;aiff");
     }
-    void filesDropped(const juce::StringArray& files, int, int) override { actions.load(juce::File(files[0])); }
+    void fileDragEnter(const juce::StringArray&, int, int) override { aim(true); }
+    void fileDragExit(const juce::StringArray&) override { aim(false); }
+    void filesDropped(const juce::StringArray& files, int, int) override {
+        aim(false);
+        actions.load(juce::File(files[0]));
+    }
+    void paintOverChildren(juce::Graphics& g) override {
+        if (!aimed) return;
+        g.setColour(theme.colors.accent.withAlpha(0.22f));
+        g.fillRoundedRectangle(getLocalBounds().toFloat(), 4.0f);
+        g.setColour(theme.colors.accent);
+        g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.0f), 4.0f, 2.0f);
+    }
     bool missing() const {
         const auto found = std::ranges::find(items, bound, &Item::id);
         return found != items.end() && !found->available;
@@ -127,6 +139,12 @@ private:
     }
 
     static constexpr int clear_id = 1, load_id = 2, restore_id = 3, first_id = 10;
+    void aim(bool value) {
+        aimed = value;
+        repaint();
+    }
+    Theme& theme;
+    bool aimed{}; // A file is over it.
     const AudioBindingDescriptor& descriptor;
     Actions actions;
     std::vector<Item> items;

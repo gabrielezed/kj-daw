@@ -273,6 +273,9 @@ if(BUILD_TESTING)
         add_test(NAME timeline-desktop-workflow
             COMMAND kj-desktop --verify-timeline-ui "${CMAKE_BINARY_DIR}/timeline-verification")
         set_tests_properties(timeline-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
+        add_test(NAME held-keys-desktop-workflow
+            COMMAND kj-desktop --verify-held-keys "${CMAKE_BINARY_DIR}/held-keys-verification")
+        set_tests_properties(held-keys-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30 SKIP_RETURN_CODE 2 RUN_SERIAL TRUE)
         find_program(KJ_PWSH pwsh)
         if(KJ_PWSH)
             add_test(NAME live-desktop-workflow

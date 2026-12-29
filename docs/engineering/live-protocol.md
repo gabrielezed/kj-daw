@@ -106,7 +106,7 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `presets.rename`, `presets.remove` | `preset "name"`, `preset` | Requires `presets.manage`. Change the library only, so undo does not cover them. A removed file moves to the `Removed` folder of the library. |
 | `presets.export` | `preset "name"` | Requires `presets.manage`. Asks the musician to write the preset to a file of its plug-in's own format under the proposed file name ([ADR-080](../decisions/0080-preset-files.md)). Returns `pending` like `project.save-as`. Follow it with `files.status`. |
 | `presets.import` | `"type" "path" "name"` | Requires `presets.manage`. Asks the musician to add the file at an absolute path to the library, for a loaded device type. A completed request reports `preset`. The project does not change. |
-| `library.list` | `offset limit "text" ["folder"]` | Requires `library.read` (with `project.read`). The sounds of the user's [sample library](../decisions/0115-sample-library.md) by name. `text` holds words to find in the name or folder and [filters](#library-filters), and may be empty. Each item has `id`, `name`, `source`, `folder`, `format`, `bytes`, the facts of the audio, `peakDbfs`, `tags`, the state of their `analysis`, `copies`, `available` and `inOwnFolder`. The reply lists the library folders without their paths, `scan`, `analysis` with the sounds that remain, and `unknown`. Use a sound with `assets.add-from-library` in a transaction, which needs the same scope. |
+| `library.list` | `offset limit "text" ["folder"]` | Requires `library.read` (with `project.read`). The sounds of the user's [sample library](../decisions/0115-sample-library.md) by name. `text` holds words to find in the name or folder and [filters](#library-filters), and may be empty. Each item has `id`, `name`, `source`, `folder`, `format`, `bytes`, the facts of the audio, `peakDbfs`, `tags`, the state of their `analysis`, `copies`, `available` and `inOwnFolder`. The reply lists the library folders without their paths, each with the first 32 files that KJ cannot read in `unreadable`, `scan`, `analysis` with the sounds that remain, and `unknown`. Use a sound with `assets.add-from-library` in a transaction, which needs the same scope. |
 | `library.rescan` | | Requires `library.read`. Starts reading what changed and returns at once, without sounds. Poll `library.list` until `scan.running` is false. |
 | `library.add-asset` | `baseRevision assetId ["name"]` | Requires `library.add` (with `project.read`). Keeps a recording of the project in KJ's own folder. `added` is false when it is there already. The project does not change and undo does not cover it. No method removes a sound. |
 | `library.set-tag` | `soundId kind\|root\|key\|tempo ["value"]` | Requires `library.add`. Corrects a tag: a kind, a MIDI note, a key such as `Am`, or a tempo in BPM. `none` says that the sound has no such thing, and no value returns to the detected one. Returns the sound. |
@@ -143,8 +143,9 @@ A word with a colon in the `text` of `library.list` asks for a [tag](../decision
 | `tempo:85-95` | BPM in a range, or within 1 BPM of a single number. Also half and double |
 | `length:0.5-2` | Seconds. `-1` and `4-` are open ranges |
 | `confidence:80` | Uses detected tags of at least this percentage. Corrected ones always count |
+| `unsure:yes` | Also lists the sounds that only lack a tag that the search needs, after the others |
 
-A sound without a tag that the search needs is left out and counted in `unknown`. In `tags`, `confidence` is the [measured](../verification/sound-tags.md) chance in percent, and `null` with origin `musician`.
+A sound without a tag that the search needs is counted in `unknown`, and left out without `unsure:yes`. In `tags`, `confidence` is the [measured](../verification/sound-tags.md) chance in percent, and `null` with origin `musician`.
 
 ## Response envelope
 

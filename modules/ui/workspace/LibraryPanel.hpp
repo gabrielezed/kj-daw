@@ -35,13 +35,9 @@ public:
         search.setTooltip("Words of the name or folder. Also class:kick, root:36, key:Am, tempo:85-95, length:0-2 and confidence:80");
         search.onTextChange = [this] { ask(); };
         search.onEscapeKey = [this] { search.clear(); ask(); };
-        for (std::size_t i = 0; i < kinds.size(); ++i)
-            kinds[i]->onClick = [this, i] {
-                const bool lit = !kinds[i]->getToggleState();
-                for (auto& lamp : kinds) lamp->setToggleState(false, juce::dontSendNotification);
-                kinds[i]->setToggleState(lit, juce::dontSendNotification);
-                ask();
-            };
+        for (std::size_t i = 0; i < kinds.size(); ++i) kinds[i]->onClick = [this, i] { choose_kind(kinds[i]->getToggleState() ? 0 : i); };
+        kinds[0]->setToggleState(true, juce::dontSendNotification);
+        unsure.onClick = [this] { unsure.setToggleState(!unsure.getToggleState(), juce::dontSendNotification); ask(); };
         song_tempo.onClick = [this] { song_tempo.setToggleState(!song_tempo.getToggleState(), juce::dontSendNotification); ask(); };
         classes.setTitle("Class");
         classes.setTooltip("What makes the sound");
@@ -64,9 +60,10 @@ public:
         folders.onClick = [this] { host.open_folders(); };
         play.setTooltip("Play the sound, or stop it");
         correct.setTooltip("Set the kind, class, root, key or tempo that KJ got wrong");
-        for (auto* component : std::initializer_list<juce::Component*>{&list, &search, kinds[0].get(), kinds[1].get(), kinds[2].get(), &song_tempo, &classes, &key, &play,
+        for (auto* component : std::initializer_list<juce::Component*>{&list, &search, kinds[0].get(), kinds[1].get(), kinds[2].get(), kinds[3].get(), &song_tempo, &classes, &key, &play,
                                                                        &correct, &add, &place, &folders})
             addAndMakeVisible(component);
+        addChildComponent(unsure);
         update_selection();
     }
 
@@ -95,8 +92,13 @@ public:
         folders.setBounds(top.removeFromRight(76).reduced(0, 2));
         search.setBounds(bounds.removeFromTop(26).reduced(0, 1));
         auto row = bounds.removeFromTop(26);
-        const auto third = row.getWidth() / 3;
-        for (auto& lamp : kinds) lamp->setBounds(row.removeFromLeft(third).reduced(1, 2));
+        // Each as wide as its word needs.
+        constexpr std::array shares{38, 78, 54, 70};
+        for (std::size_t i = 0, left = row.getWidth(), rest = 240; i < kinds.size(); ++i) {
+            const auto width = left * shares[i] / rest;
+            kinds[i]->setBounds(row.removeFromLeft(static_cast<int>(width)).reduced(1, 2));
+            left -= width, rest -= shares[i];
+        }
         row = bounds.removeFromTop(26);
         classes.setBounds(row.removeFromLeft(row.getWidth() / 2).reduced(1, 2));
         key.setBounds(row.reduced(1, 2));
@@ -108,6 +110,8 @@ public:
         play.setBounds(row.removeFromLeft(row.getWidth() / 2).reduced(1));
         correct.setBounds(row.reduced(1));
         status_area = bounds.removeFromBottom(20);
+        work_area = waiting ? bounds.removeFromBottom(24) : juce::Rectangle<int>{};
+        if (unsure.isVisible()) unsure.setBounds(bounds.removeFromBottom(26).reduced(1, 2));
         list.setBounds(bounds);
     }
 
@@ -115,17 +119,29 @@ public:
         g.fillAll(theme.colors.panel);
         text(g, "Library", getLocalBounds().removeFromTop(25).reduced(8, 0), theme.colors.ink, 13, true);
         text(g, status, status_area.reduced(2, 0), refused ? theme.colors.danger : theme.colors.muted, 11);
+        if (work_area.isEmpty()) return;
+        auto area = work_area.reduced(2, 0);
+        const auto bar = area.removeFromBottom(6).withTrimmedBottom(2).toFloat();
+        const auto done = 1.0f - static_cast<float>(waiting) / static_cast<float>(std::max<std::size_t>(1, most_waiting));
+        text(g, "Listening to your sounds: " + juce::String(static_cast<juce::int64>(waiting)) + " left", area, theme.colors.accent, 11, true);
+        g.setColour(theme.colors.backdrop);
+        g.fillRoundedRectangle(bar, 2.0f);
+        g.setColour(theme.colors.accent);
+        g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * done), 2.0f);
     }
     void paintOverChildren(juce::Graphics& g) override {
         if (!items.empty() || !answered) return;
         g.setColour(theme.colors.muted);
         g.setFont(font(12));
-        g.drawFittedText(filtered() ? juce::String("No sound matches") :
+        g.drawFittedText(unknown ? "No sound matches for sure. Light the lamp below to see the " + juce::String(static_cast<juce::int64>(unknown)) + " that KJ is not sure about." :
+                         filtered() ? juce::String("No sound matches") :
                                       juce::String("Add the folders where you keep your sounds with Folders. KJ never changes the files in them."),
                          list.getBounds().reduced(16), juce::Justification::centred, 5);
     }
 
     const std::vector<LibrarySound>& shown() const { return items; }
+    // The length of the sound that is being dragged out of the list.
+    std::optional<SoundFacts> dragged() const { return dragging ? dragged_facts : std::nullopt; }
     bool settled() const { return answered && asked == shown_request; }
     // The answer to the present search at once, without the worker.
     void refresh_now() {
@@ -139,17 +155,21 @@ private:
     Host host;
     juce::ListBox list;
     juce::TextEditor search;
-    std::array<std::unique_ptr<LampButton>, 3> kinds{std::make_unique<LampButton>(theme, "One-shot", "Single hits and notes"),
+    std::array<std::unique_ptr<LampButton>, 4> kinds{std::make_unique<LampButton>(theme, "All", "Sounds of every kind"),
+                                                     std::make_unique<LampButton>(theme, "One-shot", "Single hits and notes"),
                                                      std::make_unique<LampButton>(theme, "Loop", "Whole bars that repeat"),
                                                      std::make_unique<LampButton>(theme, "Phrase", "Several events of any other length")};
     LampButton song_tempo{theme, "Song tempo", "Within 4 BPM of the project at the playhead, also at half or double"};
+    LampButton unsure{theme, {}, "KJ has no tag for these sounds that your filters could compare, or doubts it. They come after the others"};
     juce::ComboBox classes, key;
     juce::TextButton play{"Play"}, correct{"Correct Tags..."}, add{"Add to Project"}, place{"New Track"}, folders{"Folders..."};
     std::vector<LibrarySound> items;
     std::string selection, playing;
     juce::String status;
-    juce::Rectangle<int> status_area;
+    juce::Rectangle<int> status_area, work_area;
+    std::size_t unknown{}, waiting{}, most_waiting{}; // Left to analyze, now and when the work began.
     bool refused{}, answered{}, dragging{};
+    std::optional<SoundFacts> dragged_facts;
     std::uint64_t asked{}, shown_request{}, seen{}, plays{};
     juce::ThreadPool workers{juce::ThreadPoolOptions{}.withThreadName("KJ library").withNumberOfThreads(2)};
 
@@ -165,7 +185,11 @@ private:
         return name.substr(0, name.find(' ')) + (index < 12 ? "" : "m");
     }
     bool filtered() const {
-        return !search.isEmpty() || song_tempo.getToggleState() || classes.getSelectedId() > 1 || key.getSelectedId() > 1 || std::ranges::any_of(kinds, [](const auto& lamp) { return lamp->getToggleState(); });
+        return !search.isEmpty() || song_tempo.getToggleState() || classes.getSelectedId() > 1 || key.getSelectedId() > 1 || !kinds[0]->getToggleState();
+    }
+    void choose_kind(std::size_t kind) {
+        for (std::size_t i = 0; i < kinds.size(); ++i) kinds[i]->setToggleState(i == kind, juce::dontSendNotification);
+        ask();
     }
     const LibrarySound* at(int row) const {
         return row >= 0 && static_cast<std::size_t>(row) < items.size() ? &items[static_cast<std::size_t>(row)] : nullptr;
@@ -176,7 +200,7 @@ private:
     }
 
     std::string wanted() const {
-        constexpr std::array words{" kind:one-shot", " kind:loop", " kind:phrase"};
+        constexpr std::array words{"", " kind:one-shot", " kind:loop", " kind:phrase"};
         auto text = search.getText().toStdString();
         for (std::size_t i = 0; i < kinds.size(); ++i) if (kinds[i]->getToggleState()) text += words[i];
         const auto chosen = classes.getSelectedId();
@@ -187,6 +211,7 @@ private:
             const auto bpm = host.tempo();
             text += " tempo:" + juce::String(std::max(1.0, bpm - 4), 2).toStdString() + "-" + juce::String(bpm + 4, 2).toStdString();
         }
+        if (unsure.getToggleState()) text += " unsure:yes";
         return text;
     }
 
@@ -216,14 +241,23 @@ private:
     }
 
     void show(std::uint64_t request, Answer answer) {
-        const auto& [found, unknown, problem] = answer;
+        const auto& problem = answer.problem;
         shown_request = request;
         answered = true;
         refused = problem.isNotEmpty();
         if (!refused) items = std::move(answer.found);
         status = refused ? problem : juce::String(static_cast<juce::int64>(items.size())) + (items.size() == 1 ? " sound" : " sounds");
-        if (!refused && unknown) status += ", " + juce::String(static_cast<juce::int64>(unknown)) + " without a sure tag";
-        if (const auto work = library.progress(); !refused && work.analyzing) status += ". Finding tags: " + juce::String(static_cast<juce::int64>(work.waiting + 1)) + " left";
+        if (!refused) unknown = answer.unknown;
+        // One word stays in view while it is lit, so that it can be put out again.
+        const auto lamp = unsure.getToggleState() ? "Also " + juce::String(static_cast<juce::int64>(unknown)) + " unsure" :
+            "Show " + juce::String(static_cast<juce::int64>(unknown)) + " more that " + (unknown == 1 ? "is" : "are") + " unsure";
+        unsure.setName(lamp);
+        unsure.setButtonText(lamp);
+        unsure.setVisible(unknown || unsure.getToggleState());
+        const auto work = library.progress();
+        waiting = work.analyzing ? work.waiting + 1 : 0;
+        most_waiting = waiting ? std::max(most_waiting, waiting) : 0;
+        resized();
         list.updateContent();
         const auto row = std::ranges::find(items, selection, &LibrarySound::id);
         if (row == items.end()) list.deselectAllRows();
@@ -336,6 +370,7 @@ private:
         const auto file = library.file(sound->id);
         if (file.empty()) return {};
         dragging = true;
+        dragged_facts = sound->facts;
         const juce::Component::SafePointer<LibraryPanel> guard(this);
         const auto utf8 = file.u8string();
         const auto name = juce::String::fromUTF8(reinterpret_cast<const char*>(utf8.data()), static_cast<int>(utf8.size()));
