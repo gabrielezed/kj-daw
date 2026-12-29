@@ -112,7 +112,11 @@ Search read_search(std::string_view text) {
             const auto least = whole(value, 0, 100);
             if (!least) refuse("confidence is a percentage from 0 to 100");
             search.confidence = static_cast<unsigned>(*least);
-        } else refuse("Unknown filter \"" + field + "\". The filters are kind, sound, class, root, key, transpose, tempo, length and confidence");
+        } else if (field == "unsure") {
+            const auto choice = lower(value);
+            if (choice != "yes" && choice != "no") refuse("unsure is yes or no");
+            search.unsure = choice == "yes";
+        } else refuse("Unknown filter \"" + field + "\". The filters are kind, sound, class, root, key, transpose, tempo, length, confidence and unsure");
     }
     return search;
 }

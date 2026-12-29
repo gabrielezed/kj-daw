@@ -6,7 +6,7 @@
 
 - **One sound:** in the Channel Rack, **+ Lane → New Drum Sound**, then a family and a sound. KJ adds the track and its lane.
 - **Several sounds:** **+ Lane → New Drum Kit**, then a family. Switch off what you do not need, listen with **Hear**, and click **Add Tracks**. The tracks play into a new mixer group. One Undo removes everything.
-- **Your own sample:** in the panel choose it under **Sample** and turn up its **Level**. Lower or silence the other sources, or keep them as layers.
+- **Your own sample:** drop it on the track or the panel, or choose it under **Sample**. Its **Level** goes up by itself when it was silent. Lower or silence the other sources, or keep them as layers.
 - **Agents:** `devices.assign-instrument TRACK "kj.drum"`, then `devices.invoke TRACK "load-sound" "sound=i:N"`. Discovery lists the sounds as choices with their `group`. A kit is a batch of tracks, or a [project description](project-descriptions.md).
 
 ## Sounds

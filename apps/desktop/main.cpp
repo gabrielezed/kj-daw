@@ -230,7 +230,7 @@ public:
             return;
         }
         if (args.size() == 2 && (args[0] == "--capture" || args[0] == "--verify-ui" || args[0] == "--verify-device" ||
-                                 args[0] == "--verify-native" || args[0] == "--verify-production-device" ||
+                                 args[0] == "--verify-native" || args[0] == "--verify-held-keys" || args[0] == "--verify-production-device" ||
                                  args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui" ||
                                  args[0] == "--verify-instrument-ui" || args[0] == "--verify-effect-ui")) {
             auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui");
@@ -238,6 +238,11 @@ public:
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
             if (args[0] == "--verify-native") {
                 setApplicationReturnValue(isolated->verify_native(directory));
+                quit();
+                return;
+            }
+            if (args[0] == "--verify-held-keys") {
+                setApplicationReturnValue(isolated->verify_held_keys(directory));
                 quit();
                 return;
             }
@@ -342,11 +347,13 @@ public:
         host.folders.list = [&library] {
             std::vector<kj::ui::SearchedFolder> folders;
             for (const auto& folder : library.folders()) {
+                juce::StringArray unreadable;
+                for (const auto& name : folder.unreadable) unreadable.add(juce::String::fromUTF8(name.c_str()));
                 using From = kj::LibraryFolder::State;
                 using To = kj::ui::SearchedFolder::State;
                 folders.push_back({juce::String(folder.path.wstring().c_str()), juce::String::fromUTF8(folder.problem.c_str()), folder.own,
                                    folder.state == From::found ? To::found : folder.state == From::missing ? To::missing :
-                                   folder.state == From::incomplete ? To::incomplete : To::waiting, static_cast<int>(folder.sounds)});
+                                   folder.state == From::incomplete ? To::incomplete : To::waiting, static_cast<int>(folder.sounds), std::move(unreadable)});
             }
             return folders;
         };

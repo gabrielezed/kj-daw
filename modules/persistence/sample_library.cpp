@@ -207,7 +207,11 @@ std::vector<LibraryFolder> SampleLibrary::folders() const {
 
 std::vector<LibraryFolder> SampleLibrary::folders_locked() const {
     std::map<std::string, std::size_t> sounds;
-    for (const auto& [path, file] : files_) if (!file.id.empty()) ++sounds[file.root];
+    std::map<std::string, std::vector<std::string>> unreadable;
+    for (const auto& [path, file] : files_) {
+        if (!file.id.empty()) ++sounds[file.root];
+        else if (auto& names = unreadable[file.root]; names.size() < max_unreadable_names) names.push_back(file.relative);
+    }
     std::vector<LibraryFolder> result;
     std::set<std::string> names;
     for (const auto& root : roots_) {
@@ -216,7 +220,7 @@ std::vector<LibraryFolder> SampleLibrary::folders_locked() const {
         if (!valid_name(base)) base = "Folder"; // A whole drive has no name.
         auto name = base;
         for (int number = 2; !names.insert(lower(name)).second; ++number) name = base + " " + std::to_string(number);
-        result.push_back({root.path, std::move(name), own, root.state, root.problem, sounds[text_of(root.path)]});
+        result.push_back({root.path, std::move(name), own, root.state, root.problem, sounds[text_of(root.path)], std::move(unreadable[text_of(root.path)])});
     }
     return result;
 }
@@ -458,6 +462,7 @@ void SampleLibrary::run_analysis(const std::stop_token& token, bool background) 
     if (since_saved) write_analysis();
     const std::scoped_lock guard(lock_);
     progress_.analyzing = false;
+    ++changes_; // Whoever shows the progress learns that it ended.
 }
 
 void SampleLibrary::analyze(std::stop_token token) {
@@ -692,7 +697,7 @@ std::vector<LibrarySound> SampleLibrary::list_locked(const LibraryFilter& filter
         entry.shown = &file;
         entry.available = available;
     }
-    std::vector<LibrarySound> result;
+    std::vector<LibrarySound> result, unsure;
     for (const auto& [digest, entry] : found) {
         if (!entry.shown) continue;
         const auto& file = *entry.shown;
@@ -708,9 +713,15 @@ std::vector<LibrarySound> SampleLibrary::list_locked(const LibraryFilter& filter
         library::agree(sound.tags, sound.facts);
         const auto match = library::match(sound, search);
         if (match == library::Match::yes) result.push_back(std::move(sound));
-        else if (match == library::Match::unknown && unknown) ++*unknown;
+        else if (match == library::Match::unknown) {
+            if (unknown) ++*unknown;
+            if (search.unsure) unsure.push_back(std::move(sound));
+        }
     }
-    std::ranges::sort(result, {}, [](const LibrarySound& sound) { return std::tuple(lower(sound.name), sound.id); });
+    const auto by_name = [](const LibrarySound& sound) { return std::tuple(lower(sound.name), sound.id); };
+    std::ranges::sort(result, {}, by_name);
+    std::ranges::sort(unsure, {}, by_name);
+    std::ranges::move(unsure, std::back_inserter(result));
     return result;
 }
 
@@ -856,7 +867,9 @@ void write_library_folders(std::ostream& out, const SampleLibrary& library, bool
         out << "{\"name\":" << json_quote(folder.name);
         if (paths) out << ",\"path\":" << json_quote(text_of(folder.path));
         out << ",\"own\":" << (folder.own ? "true" : "false") << ",\"state\":\"" << states[static_cast<std::size_t>(folder.state)]
-            << "\",\"problem\":" << (folder.problem.empty() ? "null" : json_quote(folder.problem)) << ",\"files\":" << folder.sounds << '}';
+            << "\",\"problem\":" << (folder.problem.empty() ? "null" : json_quote(folder.problem)) << ",\"files\":" << folder.sounds << ",\"unreadable\":[";
+        for (std::size_t i = 0; i < folder.unreadable.size(); ++i) out << (i ? "," : "") << json_quote(folder.unreadable[i]);
+        out << "]}";
     }
     out << ']';
 }

@@ -82,9 +82,9 @@ inline bool supported(const juce::String& name) {
 }
 
 inline ImportedAudio read(const std::filesystem::path& path, AssetMedia::Converter converter = convert) {
-    const auto ext = juce::String(path.extension().string()).toLowerCase();
-    if (ext == ".wav" || ext == ".wave") return {AssetMedia::import(path)};
-    return AssetMedia::import_converted(path, converter);
+    // The content decides, because collections hold AIFF files that are named .wav.
+    const bool wave = StagedAudioImport::inspect(path, false, true).info().format == "WAV";
+    return wave ? ImportedAudio{AssetMedia::import(path)} : AssetMedia::import_converted(path, converter);
 }
 
 } // namespace kj::ui::audio_import

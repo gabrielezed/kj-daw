@@ -234,6 +234,7 @@ jobs:
             Get-Content .local/build/msvc-debug/vst3-verification/vst3-run*/result.txt -ErrorAction SilentlyContinue |
               Select-String '^(Switch,|FAIL)' | ForEach-Object Line
           }
+          if ($env:SHARD -eq 'desktop') { Get-Content .local/build/msvc-debug/held-keys-verification/held-keys.txt -ErrorAction SilentlyContinue }
           if ($env:SHARD -eq 'desktop' -and !$code) {
             Copy-Item .local/build/msvc-debug/desktop-verification/workflow.txt .local/reports/desktop-workflow.txt
           }

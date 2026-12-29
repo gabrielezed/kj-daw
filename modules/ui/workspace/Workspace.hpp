@@ -23,6 +23,7 @@
 #include "RelationsPanel.hpp"
 #include "Versions.hpp"
 #include "../components/SongSwitch.hpp"
+#include "../components/DropHint.hpp"
 #include "../core/Autosaver.hpp"
 #include "../core/RecentFiles.hpp"
 #include "../core/Splash.hpp"
@@ -65,6 +66,8 @@ public:
     bool keyStateChanged(bool) override;
 
     bool isInterestedInFileDrag(const juce::StringArray&) override;
+    void fileDragMove(const juce::StringArray&, int, int) override;
+    void fileDragExit(const juce::StringArray&) override;
     void filesDropped(const juce::StringArray&, int, int) override;
     void request_close(std::function<void()> continuation);
     // Like request_close, but also confirms when a clean project with material would be replaced.
@@ -103,9 +106,11 @@ public:
     bool verify_instrument(const juce::File& folder);
     bool verify_effect_panel(const juce::File& folder);
     void verify_assets_ui(const juce::File&, std::function<void(bool)> done, int step = 0);
+    void verify_instrument_drops(const juce::File&, std::function<void(bool)> done);
     void verify_sample_analysis(const juce::File&, std::function<void(bool)> done, int phase = 0, int waits = 0);
     void verify_opening(DeviceCatalog&, const juce::File&, std::function<void(bool)> done);
     int verify_native(const juce::File& folder);
+    int verify_held_keys(const juce::File& folder);
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
     int verify_live(const juce::File& folder, const juce::String& mode);
     int verify_instrument_interaction(const juce::File&, const std::string&);
@@ -275,13 +280,13 @@ private:
     std::function<bool(const InstrumentProvider*)> editor_available;
     FxChain fx_chain{state, theme};
     // #239: the chain and the native effect that is open, as panels over the workspace.
-    PanelFrame chain_panel{theme}, effect_panel{theme};
-    bool chain_placed{}, effect_placed{}; // Later openings keep the place that the musician chose.
+    PanelFrame chain_panel{theme}, effect_panel{theme}, instrument_panel{theme};
+    bool chain_placed{}, effect_placed{}, instrument_placed{}; // Later openings keep the place that the musician chose.
     juce::TooltipWindow tips{this};
     juce::Rectangle<int> panel_room() const;
     void close_chain();
     void title_effect_panel();
-    std::unique_ptr<juce::DocumentWindow> settings_window, versions_window, relations_window, recovery_window, render_view, audio_render_view;
+    std::unique_ptr<juce::DocumentWindow> settings_window, relations_window, recovery_window, render_view, audio_render_view;
     RenderPanel* render_panel{}; // Lives in render_view while it is open.
     RenderSettings render_settings;
     SettingsPanel* settings_panel{}; // Lives in settings_window while it is open.
@@ -302,6 +307,7 @@ private:
     void begin_export_progress(const char* cancel_label);
     void end_export_progress();
     // HISTORY-001 versions. The panel lives in versions_window while it is open.
+    std::unique_ptr<PanelFrame> versions_window;
     VersionsPanel* versions_panel{};
     RelationsPanel* relations_panel{}; // Lives in relations_window while it is open.
     void show_versions();
@@ -523,7 +529,19 @@ private:
     void cancel_wave_export();
     void update_export_progress();
     // The insert binding that takes an imported file, in the same undo step.
+    // Slot zero is the instrument of the track.
     struct AudioTarget { std::uint64_t channel; SlotId slot; std::string binding; };
+    // Where files that are dropped at a point go: into the instrument there, or on new tracks.
+    struct DropPlace {
+        std::optional<AudioTarget> target;
+        Tick tick{};
+        juce::Rectangle<int> area;
+        juce::Range<int> line;
+        juce::String words;
+        bool possible{true};
+    };
+    DropPlace drop_place(const juce::StringArray&, juce::Point<int>);
+    DropHint drop_hint{theme};
     void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {}, std::optional<AudioTarget> target = {});
     void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base, std::optional<Tick> drop = {},
                        std::optional<AudioTarget> target = {});
@@ -577,6 +595,7 @@ private:
     void show_properties(juce::Point<int> anchor);
     void close_properties();
     void close_instrument();
+    void size_instrument();
     void show_instrument(TrackId);
     void show_channel_rack();
     void audition_note(unsigned pitch, unsigned velocity, TrackId);

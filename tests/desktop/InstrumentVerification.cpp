@@ -139,7 +139,7 @@ bool Workspace::verify_instrument(const juce::File& folder) {
         require(state.view.project->tracks.front().instrument == plain && patches->getSelectedId() == 0, "Undo did not restore the sound");
         {
             // #244: the label of the instrument, and its lamp once the sound changed.
-            auto* tag = control<TagButton>(instrument_editor, "Add label");
+            auto* tag = control<TagButton>(instrument_panel, "Add label");
             require(tag && !tag->getBounds().isEmpty(), "The instrument has no label field");
             state.commit({SetDeviceLabel{track, "Verse pad"}});
             instrument_editor.refresh();
@@ -246,7 +246,7 @@ bool Workspace::verify_instrument(const juce::File& folder) {
         const auto before = state.view.revision;
         drag(150);
         play(20);
-        close_properties();
+        close_instrument();
         timerCallback();
         require(state.view.revision == before && std::abs(play(60) - open) < open * 0.05f, "Closing the panel kept an uncommitted value");
         require(transport.schedule_count() == settled, "A knob drag restarted the instrument");
@@ -310,7 +310,7 @@ bool Workspace::verify_instrument(const juce::File& folder) {
         transport.verify_device(48'000, block);
         pad->onClick();
         require(transport.error().isEmpty(), "The pad did not play a drum with a sample");
-        close_properties();
+        close_instrument();
 
         KitPicker picker(theme, sounds->arguments.front(), choices[0].group);
         std::size_t accepted = 0;

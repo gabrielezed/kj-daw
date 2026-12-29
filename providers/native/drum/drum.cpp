@@ -16,7 +16,7 @@ namespace {
 
 using namespace drumming;
 
-constexpr std::array audio{AudioBindingDescriptor{sample_binding, "Sample", false, 2}};
+constexpr std::array audio{AudioBindingDescriptor{sample_binding, "Sample", false, 2, "sample-level"}};
 constexpr unsigned longest_tail = 120; // Seconds
 
 class Drum final : public RetainedProcessor {

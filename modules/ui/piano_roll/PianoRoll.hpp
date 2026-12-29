@@ -432,6 +432,8 @@ public:
     // The computer keyboard as a piano, as in FL Studio. Z S X D C V G B H N J M , L . ; / play the lower octave
     // from the keyboard base, Q 2 W 3 E R 5 T 6 Y 7 U I 9 O 0 P the octave above it.
     static int typing_offset(int code) {
+        // Delete, F2 and the arrows have codes above the characters. On Windows a wchar_t would cut them down to one.
+        if (code < 0 || code > 127) return -1;
         switch (juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(code))) {
             case 'Z': return 0;  case 'S': return 1;  case 'X': return 2;  case 'D': return 3;  case 'C': return 4;
             case 'V': return 5;  case 'G': return 6;  case 'B': return 7;  case 'H': return 8;  case 'N': return 9;
@@ -483,9 +485,9 @@ public:
 
     // Presses one computer key as a piano key. Returns false when the key is not part of the typing keyboard.
     bool press_key(int code) {
-        code = static_cast<int>(juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(code)));
         const auto offset = typing_offset(code);
         if (offset < 0) return false;
+        code = static_cast<int>(juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(code)));
         if (held_keys.contains(code)) return true; // keyboard auto-repeat
         const auto v = state.selection.editing(*state.view.project);
         const auto pitch = keyboard_base + offset;
@@ -581,7 +583,7 @@ private:
             return true;
         }
         // A letter or digit between the notes, such as A, must not change the project or the layout either.
-        return press_key(code) || (code < 128 && juce::CharacterFunctions::isLetterOrDigit(static_cast<char>(code)));
+        return press_key(code) || (code >= 0 && code < 128 && juce::CharacterFunctions::isLetterOrDigit(static_cast<char>(code)));
     }
 
     void release_all_keys(bool commit) {

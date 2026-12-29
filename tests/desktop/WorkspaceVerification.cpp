@@ -6,6 +6,7 @@
 #include <utility>
 #include <iostream>
 #include <future>
+#include <set>
 #include <sstream>
 #include <kj/api.hpp>
 #include <kj/audio_jobs.hpp>
@@ -656,7 +657,7 @@ void Workspace::verify_sample_analysis(const juce::File& folder, std::function<v
         instrument_editor.refresh();
         require(value("slices") == ParameterValue{std::int32_t{1}} && value("tune") == ParameterValue{std::int32_t{0}} &&
                 markers->shown_divisions().empty(), "Three undo steps did not restore the sample");
-        close_properties();
+        close_instrument();
         const Command asset[]{AdmitAudioAsset{"A cappella", AssetMedia::create(rate, 1, sing(2))}};
         state.commit(asset, state.view.revision);
         const TrackId vocal{state.commit({AddTrack{"Vocal"}}).front()};
@@ -805,7 +806,7 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
                       SetDeviceParameter{track, "loop-end", 88.0, "kj.sampler"}});
         instrument_editor.refresh();
         require(image(*this, folder.getChildFile("asset-instrument.png"), 1), "Could not capture the instrument editor");
-        close_properties();
+        close_instrument();
         const auto clip = state.commit({AddClip{track, "Pulse", {}, {bar}}}).front();
         state.selection.choose(track, {clip}, false);
         state.selection.piano = true;
@@ -879,7 +880,7 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
         const auto before = state.view;
         zone->filesDropped(dropped, 5, 5);
         const auto wait = std::make_shared<std::function<void(int)>>();
-        *wait = [this, done, before, owner, slot, wait](int turn) {
+        *wait = [this, folder, done, before, owner, slot, wait](int turn) {
             if (asset_busy && turn < 500) {
                 juce::Timer::callAfterDelay(20, [wait, turn] { (*wait)(turn + 1); });
                 return;
@@ -893,7 +894,8 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
                             state.view.project->assets.size() == before.project->assets.size();
             if (!ok) std::cerr << (loaded ? "Undo did not take a dropped file back\n" : "A dropped file was not imported and bound in one step\n");
             close_fx_editor();
-            done(ok);
+            if (ok) verify_instrument_drops(folder, done);
+            else done(false);
         };
         (*wait)(0);
     } catch (const std::exception& error) {
@@ -901,6 +903,76 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
         std::cerr << error.what() << '\n';
         done(false);
     }
+}
+
+// #249: a file that is dropped on a track with a sample instrument, or on its panel, loads there in one undo step.
+void Workspace::verify_instrument_drops(const juce::File& folder, std::function<void(bool)> done) {
+    struct Drop { std::string type; bool panel; };
+    const auto left = std::make_shared<std::vector<Drop>>(std::vector<Drop>{{"kj.sampler", true}, {"kj.drum", false}, {"kj.sampler", false}});
+    // An AIFF that is named .wav, as collections hold them.
+    const auto file = folder.getChildFile("Amen.wav");
+    const auto next = std::make_shared<std::function<void()>>();
+    *next = [this, folder, done, left, file, next] {
+        try {
+            if (left->empty()) {
+                close_instrument();
+                // Where no instrument takes it, the file becomes a new audio track, and the preview says so.
+                const auto place = drop_place({file.getFullPathName()}, arrangement.getPosition() + juce::Point<int>(header_width + 200, arrangement.getHeight() - 5));
+                require(place.possible && !place.target && place.words.startsWith("New audio track") && !place.line.isEmpty(), "The empty arrangement takes no file");
+                return done(true);
+            }
+            const auto [type, panel] = left->back();
+            left->pop_back();
+            close_instrument();
+            const TrackId track{state.commit({AddTrack{"Drop"}}).front()};
+            state.commit({AssignInstrument{track, type}});
+            state.selection.choose(track, {}, false);
+            state.publish();
+            if (panel) show_instrument(track);
+            const juce::StringArray files{file.getFullPathName()};
+            const auto at = panel ? instrument_panel.getPosition() + juce::Point<int>(80, 12)
+                                  : arrangement.getPosition() + arrangement.track_area(track).getCentre();
+            fileDragMove(files, at.x, at.y);
+            require(drop_hint.isVisible(), "A drag shows no preview");
+            require(image(*this, folder.getChildFile(juce::String(type) + (panel ? "-panel" : "-track") + "-drop.png"), 1), "Cannot capture the preview");
+            const auto before = state.view;
+            filesDropped(files, at.x, at.y);
+            require(!drop_hint.isVisible(), "The preview outlived the drop");
+            const auto wait = std::make_shared<std::function<void(int)>>();
+            *wait = [this, done, next, wait, before, track](int turn) {
+                if (asset_busy && turn < 500) return juce::Timer::callAfterDelay(20, [wait, turn] { (*wait)(turn + 1); });
+                try {
+                    const auto& tracks = state.view.project->tracks;
+                    const auto found = std::ranges::find(tracks, track, &Track::id);
+                    const auto& binding = state.devices.resolve(found->instrument)->audio_bindings.front();
+                    require(state.view.revision == before.revision + 1 && tracks.size() == before.project->tracks.size() && found->regions.empty() &&
+                                bound_audio_asset(found->instrument, binding.id).value, "A drop did not load the file into the instrument in one step");
+                    if (!binding.level.empty())
+                        require(std::get<double>(*device_value(state.devices.effective(found->instrument), binding.level)) > 0, "The dropped sample is silent");
+                    dispatch(undo);
+                    require(state.view.project->assets.size() == before.project->assets.size(), "Undo kept a part of the drop");
+                    (*next)();
+                } catch (const std::exception& error) {
+                    std::cerr << error.what() << '\n';
+                    done(false);
+                }
+            };
+            (*wait)(0);
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            done(false);
+        }
+    };
+    juce::AudioBuffer<float> tone(1, 4'800);
+    for (int i = 0; i < tone.getNumSamples(); ++i) tone.setSample(0, i, 0.5f * std::sin(static_cast<float>(i) * 0.05f));
+    setVisible(true); // Off the screen, but found under the mouse.
+    if (show_mixer) dispatch(mixer_view); // It would hide the arrangement.
+    static_cast<void>(file.deleteFile());
+    std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+    auto writer = juce::AiffAudioFormat().createWriterFor(stream, juce::AudioFormatWriterOptions{}.withSampleRate(48'000).withNumChannels(1).withBitsPerSample(16));
+    if (!writer || !writer->writeFromAudioSampleBuffer(tone, 0, tone.getNumSamples())) return done(false);
+    writer.reset(); // Completes the file.
+    (*next)();
 }
 
 bool Workspace::verify_production(const juce::File& folder) {
@@ -920,23 +992,36 @@ bool Workspace::verify_production(const juce::File& folder) {
         require(state.selection.track == track, "Strip selection did not reach the workspace");
         dispatch(instrument_view);
         auto* type = control<juce::ComboBox>(instrument_editor, "Instrument type");
-        require(type && properties_popup && control<juce::ComboBox>(instrument_editor, "Oscillator waveform") &&
+        require(type && instrument_panel.isVisible() && control<juce::ComboBox>(instrument_editor, "Oscillator waveform") &&
                 control<juce::Slider>(instrument_editor, "Release"), "The instrument editor controls are missing");
         require(image(*this, folder.getChildFile("instrument-editor.png"), 1), "Could not capture the instrument editor");
         {
             // #240: the X closes the panel without an edit, and the panel opens again.
             const auto revision = state.view.revision;
-            auto* close = control<CloseButton>(instrument_editor, "Close panel");
+            auto* close = control<CloseButton>(instrument_panel, "Close panel");
             require(close && close->isVisible() && close->getWantsKeyboardFocus() &&
-                    instrument_editor.getLocalBounds().contains(close->getBounds()), "The instrument panel has no X");
+                    instrument_panel.getLocalBounds().contains(close->getBounds()), "The instrument panel has no X");
             close->onClick();
-            require(!properties_popup && !instrument_editor.getParentComponent() && state.view.revision == revision,
-                    "The X did not close the instrument panel");
+            require(!instrument_panel.isVisible() && state.view.revision == revision, "The X did not close the instrument panel");
             dispatch(instrument_view);
-            auto* box = dynamic_cast<juce::CallOutBox*>(instrument_editor.getParentComponent());
-            require(box && box->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)), "Escape did not close the instrument panel");
-            close_properties();
+            // #249: its title moves it, it stays inside the workspace and it opens again where it was left.
+            require(instrument_panel.getParentComponent() == this && !instrument_panel.isOnDesktop(), "The instrument is not a panel inside the workspace");
+            const auto place = instrument_panel.getPosition();
+            const juce::Point<int> title{60, 10};
+            const auto drag = [&](juce::Point<int> by) {
+                instrument_panel.mouseDown(mouse(instrument_panel, title));
+                instrument_panel.mouseDrag(mouse(instrument_panel, title + by, 1, title, true));
+            };
+            drag({-40, 25});
+            const auto moved = instrument_panel.getPosition();
+            require(moved != place && panel_room().contains(instrument_panel.getBounds()), "The title did not move the instrument panel");
+            drag({-5000, -5000});
+            require(panel_room().contains(instrument_panel.getBounds()), "The instrument panel left the workspace");
+            instrument_panel.setTopLeftPosition(moved);
+            require(instrument_panel.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !instrument_panel.isVisible(),
+                    "Escape did not close the instrument panel");
             dispatch(instrument_view);
+            require(instrument_panel.getPosition() == moved, "The instrument panel forgot its place");
             type = control<juce::ComboBox>(instrument_editor, "Instrument type");
         }
         type->setSelectedId(1, juce::sendNotificationSync);
@@ -957,7 +1042,7 @@ bool Workspace::verify_production(const juce::File& folder) {
         dark = false;
         change_theme();
         require(image(*this, run.getChildFile("instrument-light.png"), 1), "Instrument capture failed");
-        close_properties();
+        close_instrument();
         auto* gain = control<juce::Slider>(mixer, "Track gain");
         auto* pan = control<juce::Slider>(mixer, "Track pan");
         auto* master = control<juce::Slider>(mixer, "Master gain");
@@ -2397,7 +2482,7 @@ void Workspace::verify_instrument_mode(const juce::File& run) {
             "The transport has no room for the lamp in a narrow window");
     require(image(host, run.getChildFile("instrument-mode-narrow.png"), 1.0f), "Cannot capture the narrow transport");
     host.setSize(1280, 800);
-    host.close_properties();
+    host.close_instrument();
     host.show_fx(lead.value);
     plays_everywhere(host.fx_chain, "The FX chain");
     host.close_chain();
@@ -3183,9 +3268,15 @@ bool Workspace::verify(const juce::File& folder) {
             state.commit({AddTrack{"Version extra"}});
             require(keyPressed(juce::KeyPress('s', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&
                     versions_panel->visible_checkpoints() == 2, "Ctrl+Alt+S did not add a checkpoint");
+            // #280: a panel of the workspace, so that closing it can never minimise KJ.
+            require(versions_window->getParentComponent() == this && !versions_window->isOnDesktop(), "Versions is a window of the system");
+            auto* list = control<juce::ListBox>(*versions_window, "Checkpoints of this variant, newest first");
+            require(list != nullptr, "Versions has no list");
             versions_panel->select(1);
             const auto older = versions_panel->selected()->id;
-            versions_panel->open_version(older);
+            auto* row = list->getComponentAt(list->getRowPosition(1, true).getCentre());
+            require(row && row != list, "The older version has no row");
+            row->mouseDoubleClick(mouse(*row, {20, 10}, 2));
             // The ID counters stay raised, so that new entities never reuse an ID of the version that was open.
             require(state.writer()->holds(older, *state.view.project) && state.dirty() && state.writer(),
                     "Opening a version did not restore it as unsaved changes");
@@ -3262,7 +3353,7 @@ bool Workspace::verify(const juce::File& folder) {
             state.commit({AddTrack{"Only in Variant 3"}});
             require(!state.writer()->holds(main_head(), *state.view.project), "An edit of the new variant reached the one before");
             require(song_switch.menu().getNumItems() == 6, "The list does not offer every variant and action");
-            for (const auto width : {1000, 1920}) {
+            for (const auto width : {1000, 1280, 1920}) {
                 setSize(width, 800);
                 require(song_switch.getWidth() >= SongSwitch::compact_width && project_title.getWidth() >= 40 &&
                             project_title.getRight() <= song_switch.getX() && song_switch.getRight() <= layout_choice.getX() + 4,
@@ -3272,6 +3363,15 @@ bool Workspace::verify(const juce::File& folder) {
             setBounds(extent);
             song_switch.step(true); // Around the end.
             require(current() == "Main" && state.view.project->tracks.back().name == "Only in Main", "The switch did not go around the end");
+            {
+                // The entries of the computer and not of a track.
+                const auto index = getMenuBarNames().indexOf("Options");
+                require(index > 0, "There is no Options menu");
+                std::set<int> found;
+                const auto options = getMenuForIndex(index, {});
+                for (juce::PopupMenu::MenuItemIterator item(options, true); item.next();) found.insert(item.getItem().itemID);
+                require(found.contains(settings_view) && found.contains(devices), "Options misses a setting");
+            }
         }
         {
             // #148: Ctrl+Alt+R opens the Render window, which writes the chosen format and reports the result.
@@ -3500,7 +3600,7 @@ bool Workspace::verify(const juce::File& folder) {
             // #249: the folders of the sample library use the same list. The one of KJ cannot be changed or removed.
             using State = SearchedFolder::State;
             std::vector<SearchedFolder> folders{{"C:\\Users\\Musician\\AppData\\Roaming\\KJ\\Samples", {}, true, State::found, 24},
-                {"D:\\Sounds\\Drums", {}, false, State::found, 1812},
+                {"D:\\Sounds\\Drums", "2 files could not be read", false, State::incomplete, 1812, {"Original/Amen.wav", "Original/Think.wav"}},
                 {"E:\\Studio disk\\Loops", "Not found. It may be renamed, moved or on a disconnected drive", false, State::missing, 96}};
             int rescans{}, opened{};
             juce::String progress;
@@ -3529,7 +3629,8 @@ bool Workspace::verify(const juce::File& folder) {
             dark = was_dark;
             change_theme();
             const auto status_text = [panel] { return control<juce::Component>(*panel, "Sample folder status")->getDescription(); };
-            require(status_text() == "1 folder needs attention", "A missing sample folder was not reported");
+            require(status_text() == "2 folders need attention", "A missing sample folder was not reported");
+            folders[1] = {folders[1].path, {}, false, State::found, 1812};
             const auto removed = folders[2].path;
             panel->remove(removed);
             panel->add(run);
@@ -3599,7 +3700,26 @@ bool Workspace::verify(const juce::File& folder) {
             control<juce::Button>(*sounds, "Loop")->onClick();
             sounds->refresh_now();
             require(sounds->shown().size() == 1 && sounds->shown()[0].id == high, "The Loop lamp does not filter");
+            require(!control<LampButton>(*sounds, "All")->getToggleState(), "All stays lit beside Loop");
+            control<juce::Button>(*sounds, "All")->onClick();
+            sounds->refresh_now();
+            require(sounds->shown().size() == 2 && control<LampButton>(*sounds, "All")->getToggleState(), "All does not list every sound");
+            // A sound without the tag is offered, not lost.
+            library.set_tag(high, "kind", "none");
             control<juce::Button>(*sounds, "Loop")->onClick();
+            sounds->refresh_now();
+            auto* unsure = control<LampButton>(*sounds, "Show 1 more that is unsure");
+            require(unsure && unsure->isVisible() && sounds->shown().empty(), "The Library tab hides that a sound was left out");
+            require(image(*sounds, run.getChildFile("library-unsure.png"), 2.0f), "Cannot capture the unsure sounds");
+            unsure->onClick();
+            sounds->refresh_now();
+            require(sounds->shown().size() == 1 && sounds->shown()[0].id == high && unsure->isVisible() && unsure->getName() == "Also 1 unsure",
+                    "The lamp does not show the unsure sounds");
+            unsure->onClick();
+            control<juce::Button>(*sounds, "All")->onClick();
+            sounds->refresh_now();
+            require(!unsure->isVisible(), "The lamp stays without unsure sounds");
+            library.set_tag(high, "kind", "loop");
             library.set_tag(low, "class", "kick");
             const auto classes = control<juce::ComboBox>(*sounds, "Class");
             for (int i = 0; i < classes->getNumItems(); ++i) if (classes->getItemText(i) == "Kick") classes->setSelectedItemIndex(i, juce::sendNotificationSync);
@@ -3760,6 +3880,104 @@ int Workspace::verify_native(const juce::File& folder) {
     }
 #else
     log.replaceWithText("BLOCKED: native input harness is Windows-only.");
+    return 2;
+#endif
+}
+
+// #254: real keys, held together, reach the instrument as Windows reports them. It types on the desktop of the user, so
+// it runs only in CI, and every key is sent only while the window of the test is in front.
+int Workspace::verify_held_keys(const juce::File& folder) {
+    if (!folder.createDirectory().wasOk()) return 1;
+    const auto log = folder.getChildFile("held-keys.txt");
+#ifdef _WIN32
+    if (juce::SystemStats::getEnvironmentVariable("CI", {}).isEmpty()) {
+        log.replaceWithText("BLOCKED: this check types on the desktop, so it runs only in CI.");
+        return 2;
+    }
+    std::vector<WORD> down;
+    const auto put = [](WORD key, bool press) {
+        INPUT input{};
+        input.type = INPUT_KEYBOARD;
+        input.ki.wVk = key;
+        input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(key, MAPVK_VK_TO_VSC));
+        input.ki.dwFlags = (press ? 0u : static_cast<DWORD>(KEYEVENTF_KEYUP)) | (key == VK_DELETE ? static_cast<DWORD>(KEYEVENTF_EXTENDEDKEY) : 0u);
+        require(SendInput(1, &input, sizeof input) == 1, "Windows took no key");
+    };
+    const auto pump = [](int milliseconds) {
+        const auto end = GetTickCount64() + static_cast<ULONGLONG>(milliseconds);
+        do {
+            MSG message{};
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            juce::Thread::sleep(5);
+        } while (GetTickCount64() < end);
+    };
+    try {
+        state.commit({AddTrack{"Lead"}});
+        const auto track = state.view.project->tracks.front().id;
+        state.commit({AssignInstrument{track, "kj.wave-synth"}, AddClip{track, "Part", {}, {bar}}});
+        setBounds(30, 30, 1280, 800);
+        addToDesktop(juce::ComponentPeer::windowAppearsOnTaskbar);
+        setVisible(true);
+        const auto window = static_cast<HWND>(getPeer()->getNativeHandle());
+        // The last input belongs to this process, so Windows lets it come to the front.
+        put(VK_F15, true);
+        put(VK_F15, false);
+        SetForegroundWindow(window);
+        pump(300);
+        const auto front = [&] { require(GetForegroundWindow() == window, "The window of the test is not in front"); };
+        const auto press = [&](WORD key) { front(); put(key, true); down.push_back(key); pump(60); };
+        const auto lift = [&](WORD key) { put(key, false); std::erase(down, key); pump(60); };
+
+        std::vector<unsigned> heard, ended;
+        roll.live_key = [&](unsigned pitch, unsigned velocity) { (velocity ? heard : ended).push_back(pitch); };
+        state.selection.choose(track, {}, false);
+        state.publish();
+        arrangement.grabKeyboardFocus();
+        roll.typing_keyboard = true;
+        for (const auto& chord : {std::vector<WORD>{'Z', 'C', 'B'}, std::vector<WORD>{'Q', 'E', 'T'}, std::vector<WORD>{'Z', 'X', 'C', 'V', 'B', 'N'}}) {
+            heard.clear();
+            ended.clear();
+            for (const auto key : chord) press(key);
+            pump(700); // Longer than the delay of the automatic repeat.
+            require(heard.size() == chord.size() && ended.empty(), "Keys that are held together do not all sound");
+            lift(chord[1]);
+            require(ended == std::vector{heard[1]}, "Letting one key go did not end only its note");
+            for (const auto key : {chord.front(), chord.back()}) lift(key);
+            for (const auto key : chord) if (std::ranges::find(down, key) != down.end()) lift(key);
+            require(ended.size() == heard.size(), "A note hangs");
+        }
+
+        // Delete and F2 have codes that a 16-bit character cuts down to "." and Q.
+        heard.clear();
+        state.selection.choose(track, state.view.project->tracks.front().clips.front().id, false);
+        state.publish();
+        arrangement.grabKeyboardFocus();
+        press(VK_DELETE);
+        lift(VK_DELETE);
+        require(heard.empty() && state.view.project->tracks.front().clips.empty(), "Delete played a note instead of deleting the item");
+        for (const WORD key : {VK_F2, VK_F3, VK_F5}) { press(key); lift(key); }
+        require(heard.empty(), "A function key played a note");
+        removeFromDesktop();
+        log.replaceWithText("PASS: chords of three and six real keys, one key let go, Delete and function keys with the instrument mode on.");
+        return 0;
+    } catch (const std::exception& e) {
+        for (const auto key : down) {
+            INPUT input{};
+            input.type = INPUT_KEYBOARD;
+            input.ki.wVk = key;
+            input.ki.dwFlags = KEYEVENTF_KEYUP;
+            SendInput(1, &input, sizeof input);
+        }
+        if (getPeer()) removeFromDesktop();
+        log.replaceWithText("FAIL: " + juce::String(e.what()));
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+#else
+    log.replaceWithText("BLOCKED: real keys are sent only on Windows.");
     return 2;
 #endif
 }
@@ -5191,7 +5409,7 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
             require(transport.running() && transport.observed_playback_peak() == 0, "Crashed instrument leaked audio");
             instrument_editor.show(track);
             instrument_editor.refresh_host(transport.hosting(*state.view.project));
-            auto* button = control<juce::TextButton>(instrument_editor, "Restart instrument");
+            auto* button = control<juce::TextButton>(instrument_panel, "Restart instrument");
             require(button && button->isVisible() && button->isEnabled(), "Missing instrument restart");
             require(image(instrument_editor, folder.getChildFile("instrument-fault.png"), 1.f), "Instrument capture failed");
         });
@@ -5200,7 +5418,7 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
             unchanged();
             require(transport.running() && transport.observed_playback_peak() == 0, "Hung instrument leaked audio");
             instrument_editor.refresh_host(transport.hosting(*state.view.project));
-            auto* button = control<juce::TextButton>(instrument_editor, "Restart instrument");
+            auto* button = control<juce::TextButton>(instrument_panel, "Restart instrument");
             require(button && button->isEnabled(), "Missing instrument recovery control");
             button->onClick();
         });
