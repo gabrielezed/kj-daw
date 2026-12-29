@@ -94,5 +94,4 @@ The dedicated panel is in `providers/native/drum/panel/`. The screen shows the l
 
 - Seeking starts silent: a cymbal that began before the playhead does not sound.
 - Two tracks with the same settings and notes get the same noise, so doubling them only makes them louder.
-- A preset leaves the assigned sample out ([ADR-079](../decisions/0079-device-presets.md)).
 - An audio file dropped on the panel is not assigned yet: import it, then choose it in the panel.

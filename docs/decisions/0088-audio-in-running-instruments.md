@@ -16,6 +16,6 @@ Status: proposed, implemented for INST-004 (#210).
 
 **Alternatives.** A second creation function for instruments with audio would double every path that starts an instance. Refusing the whole track without its sample, as for a prepared instrument, would also silence the synthesized part. A kit device with 16 pads was the first proposal; the owner chose one sound per track, so that two drums are two tracks. A kit list inside the desktop would repeat what the provider already declares.
 
-**Consequences.** `ProcessorSetup` has a new last field with a default, so existing providers compile unchanged. The Sampler could move to a running instance later, which would allow a filter and hits that cut each other. A preset still leaves out bound audio ([ADR-079](0079-device-presets.md)).
+**Consequences.** `ProcessorSetup` has a new last field with a default, so existing providers compile unchanged. The Sampler could move to a running instance later, which would allow a filter and hits that cut each other. A preset left out the assigned sample until [ADR-121](0121-presets-that-keep-their-sound.md).
 
 **Evidence.** `tests/unit/drum.cpp`: missing, changed and restored audio, adoption by the next schedule, grouped sounds.
