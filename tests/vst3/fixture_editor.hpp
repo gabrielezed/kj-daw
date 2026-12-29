@@ -38,8 +38,22 @@ inline HWND fixture_window(bool effect = false) {
     return search.result;
 }
 
-inline bool edit_fixture_level(HWND window, UINT_PTR action) {
+// A key for the editor process, retrieved there before this returns: each sent message waits for one more look at the queue.
+inline bool use_fixture(HWND window) {
+    if (!PostMessageW(window, WM_KEYDOWN, VK_F24, 1)) return false;
+    for (int i = 0; i < 40; ++i)
+        if (!SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 200, nullptr)) return false;
+    return true;
+}
+
+// Gestures (1, 2) speak for themselves. The other actions stand for a click, so the editor sees some input first (ADR-125).
+inline bool edit_fixture_level(HWND window, UINT_PTR action, bool used = true) {
     if (!window) return false;
+    if (used && action > 2) {
+        DWORD process{};
+        GetWindowThreadProcessId(window, &process);
+        if (process != GetCurrentProcessId() && !use_fixture(window)) return false;
+    }
     struct Request { UINT_PTR action; std::vector<HWND> handles; } request{action, {}};
     auto& candidates = request.handles;
     EnumChildWindows(window, [](HWND child, LPARAM values) -> BOOL {
