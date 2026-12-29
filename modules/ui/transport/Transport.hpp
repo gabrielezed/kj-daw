@@ -1169,8 +1169,8 @@ public:
     }
 
     void seek(Tick position) {
-        midi.outputs.cancel();
         if (recording()) return;
+        midi.outputs.cancel();
         const auto target = Tick{std::clamp(position.value, std::int64_t{}, extent.value)};
         cursor.control([&](auto& p) {
             if (p.tick == target && p.mode != TransportMode::ended) return;
@@ -2386,7 +2386,9 @@ private:
             auto count = std::min(playback_block, output.size() - offset);
             if (live.loop_frames) count = static_cast<std::size_t>(std::min<std::uint64_t>(count, loop_end - next_frame));
             midi.outputs.render(plan, next_frame, count, live_offset + offset, latency, output_delay.load(),
-                                live.loop_frames ? loop_end : plan.frames, discontinuous && offset == 0, live.loop_frames, serial);
+                                live.loop_frames ? loop_end : plan.frames, discontinuous && offset == 0, live.loop_frames, serial,
+                                !live.loop_frames ? MidiClockLoop::none : live.pattern.value ? MidiClockLoop::pattern : MidiClockLoop::recording,
+                                live.loop_start);
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
             if (work.shared_input) {

@@ -174,6 +174,18 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     const auto tempos = preview ? std::span{&held, 1} : std::span{project.tempos};
     PlaybackPlan plan{rate, TempoIndex{tempos, rate}, preview ? preview->length : playback_extent(project),
                       0, {}, {}, {}};
+    // Computed off the audio thread so clock routing can retain an unchanged
+    // tempo map across note, mix and device graph publications.
+    plan.clock_tempo_signature = 14695981039346656037ull;
+    for (const auto& point : tempos) {
+        const auto mix = [&](std::uint64_t value) {
+            plan.clock_tempo_signature ^= value;
+            plan.clock_tempo_signature *= 1099511628211ull;
+        };
+        mix(static_cast<std::uint64_t>(point.start.value));
+        mix(point.milli_bpm);
+        mix(point.ramp ? 1u : 0u);
+    }
     if (preview) {
         plan.looping = true;
         plan.boundaries.push_back({0, loop.milli_bpm, loop.meter});

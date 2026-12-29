@@ -20,6 +20,13 @@ struct MidiOutputTarget {
     }
 };
 
+// A device offset can require a bounded read ahead of the processing cursor.
+inline std::uint64_t midi_read_ahead(unsigned rate, int offset_ms, std::uint64_t compensation,
+                                     unsigned latency) noexcept {
+    const auto early = static_cast<std::uint64_t>(std::max(0, -offset_ms)) * rate / 1000;
+    return early - std::min(early, compensation + latency);
+}
+
 // 'next' is an arrangement frame. 'ahead' is elapsed device time in
 // frames, so it remains meaningful when next wraps to an earlier frame.
 class MidiSchedule {
@@ -61,8 +68,7 @@ public:
         }
         expected = frame + count;
         if (loop_length && expected == end) expected = end - loop_length;
-        const auto early = static_cast<std::uint64_t>(std::max(0, -dest.offset_ms)) * rate / 1000;
-        const auto advance = early - std::min(early, compensation + latency);
+        const auto advance = midi_read_ahead(rate, dest.offset_ms, compensation, latency);
         const auto due = [&](std::uint64_t distance) {
             return time.deadline(static_cast<std::int64_t>(distance + offset),
                                  static_cast<unsigned>(compensation), latency, dest.offset_ms);

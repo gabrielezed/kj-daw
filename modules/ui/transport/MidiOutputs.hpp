@@ -15,6 +15,7 @@ public:
         std::string id, name;
         bool enabled{}, connected{}, opened{}, active{};
         int offset{};
+        bool clock{};
         bool operator==(const Row&) const = default;
     };
     std::vector<Row> rows;
@@ -30,8 +31,10 @@ private:
         std::atomic<std::uint64_t>* last;
         void operator()(MidiPacket packet) {
             const auto time = micros();
-            last->store(time);
-            echo->remember(packet, time);
+            if (packet.status < 0xf0) {
+                last->store(time);
+                echo->remember(packet, time);
+            }
             const juce::uint8 bytes[]{packet.status, packet.first, packet.second};
             device->sendMessageNow(juce::MidiMessage(bytes, static_cast<int>(packet.size())));
         }
@@ -71,6 +74,7 @@ private:
             for (auto it = opened.begin(); it != opened.end();) {
                 const auto found = list.find(it->first);
                 if (found != list.end() && found->second.enabled && found->second.connected) { ++it; continue; }
+                it->second->sender.producer().cancel_clock();
                 it->second->sender.producer().cancel();
                 retiring.push_back(std::move(it->second));
                 it = opened.erase(it);
@@ -104,13 +108,14 @@ public:
             for (auto* item : xml->getChildIterator()) {
                 const auto id = item->getStringAttribute("id").toStdString();
                 choices[id] = {id, item->getStringAttribute("name").toStdString(), item->getBoolAttribute("enabled"),
-                               false, false, false, std::clamp(item->getIntAttribute("offset"), -250, 250)};
+                               false, false, false, std::clamp(item->getIntAttribute("offset"), -250, 250),
+                               item->getBoolAttribute("clock", false)};
             }
         worker = std::jthread([this](std::stop_token stop) { poll(stop); });
     }
-    void configure(const Row& row, bool on, int offset) {
+    void configure(const Row& row, bool on, int offset, bool clock) {
         std::scoped_lock guard(lock);
-        choices[row.id] = {row.id, row.name, on, false, false, false, offset};
+        choices[row.id] = {row.id, row.name, on, false, false, false, offset, clock};
         juce::XmlElement xml("outputs");
         for (const auto& [id, choice] : choices) {
             auto* item = xml.createNewChildElement("port");
@@ -118,6 +123,7 @@ public:
             item->setAttribute("name", juce::String(choice.name));
             item->setAttribute("enabled", choice.enabled);
             item->setAttribute("offset", choice.offset);
+            item->setAttribute("clock", choice.clock);
         }
         if (preferences) preferences->setValue("midiOutputs", &xml);
     }
@@ -145,7 +151,7 @@ public:
         Connections connected;
         for (const auto& row : rows) if (const auto it = ports.find(row.id); it != ports.end()) {
             auto* producer = &it->second->sender.producer();
-            connected.emplace(row.id, Connection{{it->second, producer}, row.offset});
+            connected.emplace(row.id, Connection{{it->second, producer}, row.offset, row.clock});
         }
         const auto old = routes.current();
         auto next = prepare(*project, connected, old, std::exchange(replacing, false));

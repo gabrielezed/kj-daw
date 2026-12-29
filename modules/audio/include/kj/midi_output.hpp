@@ -43,7 +43,7 @@ struct MidiPacket {
     std::uint8_t status, first, second;
     unsigned size() const noexcept {
         const auto kind = status >> 4;
-        return kind == 12 || kind == 13 ? 2u : 3u;
+        return status >= 0xf8 ? 1u : (kind == 12 || kind == 13 ? 2u : 3u);
     }
     bool operator==(const MidiPacket&) const = default;
 };
@@ -63,6 +63,7 @@ class MidiEchoFilter {
     }
 public:
     void remember(MidiPacket packet, std::uint64_t now) noexcept {
+        if (packet.status >= 0xf0) return;
         recent[next.fetch_add(1, std::memory_order_relaxed) % recent.size()].store(
             (now << 24) | key(packet), std::memory_order_release);
     }
@@ -145,6 +146,28 @@ private:
         }
         void pop() noexcept { head.fetch_add(1, std::memory_order_release); }
     } live;
+    struct ClockEntry { std::uint64_t epoch; std::int64_t adjustment, due, tick; MidiPacket packet; };
+    struct ClockQueue {
+        std::array<ClockEntry, Capacity> entries{};
+        std::atomic<std::uint64_t> head{}, tail{};
+        bool push(ClockEntry item) noexcept {
+            const auto index = tail.load(std::memory_order_relaxed);
+            if (index - head.load(std::memory_order_acquire) == Capacity) return false;
+            entries[index % Capacity] = item;
+            tail.store(index + 1, std::memory_order_release);
+            return true;
+        }
+        const ClockEntry* peek() const noexcept {
+            const auto index = head.load(std::memory_order_relaxed);
+            return index == tail.load(std::memory_order_acquire) ? nullptr : &entries[index % Capacity];
+        }
+        void pop() noexcept { head.fetch_add(1, std::memory_order_release); }
+    } clock;
+    std::atomic<std::uint64_t> clock_epoch{}, clock_stop{}, clock_ack{};
+    std::atomic<std::int64_t> clock_last_tick{-1};
+    std::atomic<std::int64_t> clock_adjustment{};
+    std::uint64_t clock_observed{}, stop_observed{};
+    std::atomic<bool> clock_running{}; // Sender writes; producer reads after the epoch acknowledgement.
     std::unique_ptr<Queue[]> scheduled{new Queue[routes]{}};
     std::atomic<std::uint64_t> generation{};
     std::uint64_t active{};
@@ -212,9 +235,65 @@ public:
         return false;
     }
 
+    void cancel_clock() noexcept {
+        clock_stop.fetch_add(1, std::memory_order_relaxed);
+        clock_epoch.fetch_add(1, std::memory_order_release);
+    }
+    std::uint64_t invalidate_clock() noexcept { return clock_epoch.fetch_add(1, std::memory_order_acq_rel) + 1; }
+    bool clock_invalidated(std::uint64_t epoch) const noexcept { return clock_ack.load(std::memory_order_acquire) >= epoch; }
+    std::int64_t last_clock_tick() const noexcept { return clock_last_tick.load(std::memory_order_acquire); }
+    bool clock_is_running() const noexcept { return clock_running.load(std::memory_order_acquire); }
+    void shift_clock(std::int64_t amount) noexcept { clock_adjustment.fetch_add(amount, std::memory_order_relaxed); }
+    std::uint64_t clock_generation() const noexcept { return clock_epoch.load(std::memory_order_acquire); }
+    bool enqueue_clock(MidiPacket packet, std::int64_t due, std::int64_t tick, std::uint64_t epoch) noexcept {
+        if (epoch != clock_generation()) return true;
+        if (clock.push({epoch, clock_adjustment.load(), due, tick, packet})) return true;
+        if (epoch != clock_generation()) return true;
+        cancel_clock();
+        return false;
+    }
+    bool enqueue_clock(MidiPacket packet, std::int64_t due, std::int64_t tick = -1) noexcept {
+        return enqueue_clock(packet, due, tick, clock_generation());
+    }
+
+    // Consumer-thread deadline, useful to wait without polling a busy port.
+    std::optional<std::int64_t> next_clock_deadline() const noexcept {
+        if (const auto* item = clock.peek())
+            return item->due + clock_adjustment.load(std::memory_order_relaxed) - item->adjustment;
+        return {};
+    }
+
     // Recheck the clock and cancellation between driver calls.
     template<class Send>
     bool dispatch(std::int64_t now, Send&& send) {
+        const auto clock_current = clock_epoch.load(std::memory_order_acquire);
+        if (clock_observed != clock_current) {
+            const auto stop = clock_stop.load(std::memory_order_acquire);
+            if (stop_observed != stop) {
+                if (clock_running) send(MidiPacket{0xfc, 0, 0});
+                clock_running = false;
+                clock_last_tick.store(-1, std::memory_order_release);
+                stop_observed = stop;
+            }
+            clock_observed = clock_current;
+            clock_ack.store(clock_current, std::memory_order_release);
+            return true;
+        }
+        if (const auto* pulse = clock.peek()) {
+            if (pulse->epoch != clock_current) { clock.pop(); return true; }
+            if (pulse->due + clock_adjustment.load() - pulse->adjustment <= now) {
+                const auto packet = pulse->packet;
+                const auto tick = pulse->tick;
+                clock.pop();
+                if (packet.status != 0xfc || clock_running) {
+                    send(packet);
+                    if (packet.status == 0xfa || packet.status == 0xfb) clock_running = true;
+                    if (packet.status == 0xfc) { clock_running = false; clock_last_tick.store(-1, std::memory_order_release); }
+                    if (packet.status == 0xf8) clock_last_tick.store(tick, std::memory_order_release);
+                }
+                return true;
+            }
+        }
         const auto current = generation.load(std::memory_order_acquire);
         if (active != current || changed.exchange(false, std::memory_order_acquire)) {
             for (auto& track : tracks) {
@@ -287,6 +366,7 @@ public:
             while (!stop.stop_requested()) {
                 if (!outbox.dispatch(now(), sink)) std::this_thread::sleep_for(microseconds{250});
             }
+            outbox.cancel_clock();
             outbox.cancel();
             while (outbox.dispatch(now(), sink)) {}
         }) {}
