@@ -121,10 +121,16 @@ async def run(args):
             assert unknown["available"] is False and "changes" not in unknown, unknown
             base = (await tool("undo", base=muted["revision"]))["revision"]
 
+            # The output is deliberately absent. Rendering cannot include hardware audio.
+            base = (await tool("commit_transaction", base=base, operations=[
+                op("tracks.set-midi-output", track=listened, midiOutput="x", midiOutputName="y",
+                   midiOutputChannel=1, bankMsb=128, bankLsb=128, program=3)]))["revision"]
+            omitted = [{"trackId": listened, "reason": "externalPartMissing"}]
             # Render and analysis by name match the explicit ticks.
             whole = await tool("render_audio", base=base, profile="production-stereo")
             by_name = await tool("render_audio", base=base, profile="production-stereo", section="Drop A")
             by_ticks = await tool("render_audio", base=base, profile="production-stereo", tick_range={"start": 1920, "end": 3840})
+            assert whole["externalMidiWarnings"] == omitted, whole
             await finished("render", whole["jobId"])
             rendered = [(await finished("render", job["jobId"]))["render"]["range"] for job in (by_name, by_ticks)]
             assert rendered[0] == rendered[1] and rendered[0]["startTick"] == 1920 and rendered[0]["endTick"] == 3840, rendered
@@ -183,6 +189,7 @@ async def run(args):
             assert not list(outputs.glob("*.wav"))
             receipt = await confirmed("allow-export", "export_wav", base=base, name="Drop A", section="Drop A")
             result = await exported(receipt)
+            assert receipt["externalMidiWarnings"] == result["externalMidiWarnings"] == omitted
             assert result["fileName"] == "Drop A.wav" and result["frameCount"] == rendered[0]["frameCount"], result
             with wave.open(str(outputs / "Drop A.wav"), "rb") as audio:
                 assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (2, 2, 48000)
@@ -205,6 +212,7 @@ async def run(args):
             await tool("export_tracks", base=base, name="../Stems", error="invalid")
             await tool("export_tracks", base=base, name="Stems", channels=[999999], error="missing")
             stems = await exported(await confirmed("allow-tracks", "export_tracks", base=base, name="Stems", effects="both", tail="cut"))
+            assert stems["externalMidiWarnings"] == omitted
             assert stems["fileName"] == "Stems" and isinstance(stems["addsUpToMix"], bool), stems
             assert sorted(item["fileName"] for item in stems["files"]) == sorted(
                 path.name for path in (outputs / "Stems").iterdir()), stems

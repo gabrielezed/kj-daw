@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/live_monitor.hpp>
+#include "MidiOutputs.hpp"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_data_structures/juce_data_structures.h>
 #include <map>
@@ -22,9 +23,11 @@ public:
         bool enabled{}, connected{}, opened{}, active{};
         bool operator==(const Row&) const = default;
     };
+    MidiOutputs outputs;
     LiveInputs inputs;
     std::vector<Row> rows;
     void start(juce::PropertiesFile* store) {
+        outputs.start(store);
         preferences = store;
         if (store) if (auto xml = store->getXmlValue("midiInputs"))
             for (auto* item : xml->getChildIterator())
@@ -53,11 +56,14 @@ public:
     }
 private:
     struct Port final : juce::MidiInputCallback {
+        MidiOutputs* outgoing{};
         LiveInputs* bus{};
         unsigned index{};
         MidiReceiver receiver;
+        MidiInputEchoGuard echo;
         std::unique_ptr<juce::MidiInput> device;
         void handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& data) override {
+            if (outgoing->echoed(echo, data)) return;
             if (!receiver.receive(bus->queues[index], {data.getRawData(), static_cast<std::size_t>(data.getRawDataSize())},
                                   midi_time()))
                 bus->overload.store(true);
@@ -67,6 +73,7 @@ private:
                 device->stop();
                 device.reset();
                 receiver.disconnect(bus->queues[index]);
+                echo.reset();
             }
         }
     };
@@ -111,6 +118,7 @@ private:
                 *slot = row.id;
                 auto& port = ports[static_cast<std::size_t>(slot-owners.begin())];
                 if (!port.device) {
+                    port.outgoing = &outputs;
                     port.bus = &inputs;
                     port.index = static_cast<unsigned>(slot-owners.begin())+1;
                     guard.unlock();

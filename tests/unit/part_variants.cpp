@@ -369,7 +369,7 @@ TEST_CASE("Limits of variants refuse the whole edit", "[unit][variants]") {
     CHECK(song.session.snapshot().project == before.project);
 }
 
-TEST_CASE("Format 35 keeps variants and refuses damaged ones", "[persistence][variants]") {
+TEST_CASE("Format 36 keeps variants and refuses damaged ones", "[persistence][variants]") {
     Song song;
     const std::array<Command, 1> admit{AdmitAudioAsset{"Take", sweep(48'000, 96'000)}};
     const auto asset = std::to_string(song.session.commit(song.session.snapshot().revision, admit).created_assets.front().value);
@@ -385,7 +385,7 @@ TEST_CASE("Format 35 keeps variants and refuses damaged ones", "[persistence][va
     song.run("variants.try " + track + " 0 1920 \"Heavy \\\"2\\\"\"");
     song.run("variants.try " + track + " 960 0 \"Third\"");
     const auto text = saved(song.project());
-    CHECK(text.starts_with("KJ-PROJECT 35\n"));
+    CHECK(text.starts_with("KJ-PROJECT 36\n"));
     const auto again = loaded(text);
     CHECK(again == song.project());
     CHECK(saved(again) == text);
@@ -397,7 +397,7 @@ TEST_CASE("Format 35 keeps variants and refuses damaged ones", "[persistence][va
         copy.replace(at, from.size(), to);
         return copy;
     };
-    CHECK_THROWS_AS(loaded(damaged("KJ-PROJECT 35", "KJ-PROJECT 34")), Error);
+    CHECK_THROWS_AS(loaded(damaged("KJ-PROJECT 36", "KJ-PROJECT 35")), Error);
     CHECK_THROWS_AS(loaded(damaged("\npart-version 0\n", "\npart-version 9999\n")), Error);
     CHECK_THROWS_AS(loaded(damaged("\npart-version 0\n", "\npart-version 0\ntrack 9999 \"X\" 0 0 0 0 \"\" 0 0 0\n")), Error);
     CHECK_THROWS_AS(loaded(damaged("\npart-version 0\n", "\npart-version 0\npart-version 0\n")), Error);

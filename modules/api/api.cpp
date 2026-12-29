@@ -518,6 +518,9 @@ constexpr std::array operations{
     operation<[](Input& r) { return ResizeMarker{entity<MarkerId>(r), tick(r)}; }>(
         "markers.resize", "marker:markerId length:tick"),
     operation<[](Input& r) { return RemoveMarker{entity<MarkerId>(r)}; }>("markers.remove", "marker:markerId"),
+    operation<[](Input& r) { return SetMidiOutput{entity<TrackId>(r), {r.name(), r.name(), r.integer<unsigned>(),
+        r.integer<unsigned>(), r.integer<unsigned>(), r.integer<unsigned>()}}; }>(
+        "tracks.set-midi-output", "track:trackId midiOutput:string midiOutputName:string midiOutputChannel:u32 bankMsb:u32 bankLsb:u32 program:u32"),
     operation<[](Input& r) { return SetMidiInput{entity<TrackId>(r), {r.name(), r.name(), r.integer<unsigned>()}}; }>(
         "tracks.set-midi-input", "track:trackId midiInput:string midiName:string midiChannel:u32"),
     operation<[](Input& r) { return SetTrackRole{entity<TrackId>(r), item_named<TrackRole>(track_roles, r.name())}; }>(
@@ -599,6 +602,10 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (key == "pitch" || key == "velocity" || key == "semitones") {
             out << ",\"unit\":\"" << (key == "velocity" ? "midi-velocity" : "semitone")
                 << "\",\"minimum\":" << (key == "velocity" ? 1 : key == "semitones" ? -127 : 0) << ",\"maximum\":127";
+        } else if (key == "midiOutputChannel") {
+            out << ",\"minimum\":1,\"maximum\":16,\"default\":1";
+        } else if (key == "bankMsb" || key == "bankLsb" || key == "program") {
+            out << ",\"minimum\":0,\"maximum\":128,\"default\":128,\"meaning\":\"0 to 127, 128 omits this message\"";
         } else if (key == "midiChannel") {
             out << ",\"minimum\":0,\"maximum\":16,\"default\":0,\"meaning\":\"1 to 16, zero accepts all channels\"";
         } else if (key == "midiInput" || key == "midiName") {
@@ -1008,7 +1015,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
-                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-input" || op.name == "tracks.set-midi-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name.starts_with("variants.") || op.name == "tracks.move" || op.name == "clips.split" ||
+                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-input" || op.name == "tracks.set-midi-output" || op.name == "tracks.set-midi-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name.starts_with("variants.") || op.name == "tracks.move" || op.name == "clips.split" ||
                          op.name == "assets.add-from-library" || op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" || op.name == "devices.set-label" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||

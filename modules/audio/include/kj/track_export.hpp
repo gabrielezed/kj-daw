@@ -43,6 +43,9 @@ struct TrackExportPlan {
 
 std::vector<std::uint64_t> default_export_channels(const Project&);
 // The tracks and groups without a file of their own, because they are muted or nothing plays on them.
+std::vector<TrackExportSkip> external_midi_warnings(const Project&, bool solo = false,
+                                                    std::span<const TrackId> only = {},
+                                                    std::span<const std::uint64_t> channels = {});
 std::vector<TrackExportSkip> silent_channels(const Project&);
 // The files an export would write, from the project alone. Throws for unknown or repeated channels, too many files, and
 // when nothing is left to write.

@@ -134,7 +134,7 @@ public:
         for (const auto& group : groups)
             check_fields(*group.json, group.path, {"as", "id", "name", "gain", "effectsBypass", "inserts", "automation", "remove"});
         for (const auto& track : tracks)
-            check_fields(*track.json, track.path, {"as", "id", "name", "role", "recording", "midiInput", "midiName", "midiChannel", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
+            check_fields(*track.json, track.path, {"as", "id", "name", "role", "recording", "midiInput", "midiName", "midiChannel", "midiOutput", "midiOutputName", "midiOutputChannel", "bankMsb", "bankLsb", "program", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
                                                    "instrument", "effectsBypass", "inserts", "automation", "remove"});
         // Names and existing entities first, so that entries may refer to each other in any order.
         for (auto& group : groups) find_channel(group, true);
@@ -340,6 +340,16 @@ private:
         const auto target = entity_field("track", track.id);
         const auto place = [&](std::string_view name) { return member(track.path, name); };
         if (const auto* label = track.find("name")) step(track.path, "tracks.rename", {target, text_field("name", string(*label, place("name")))});
+        if (track.find("midiOutput") || track.find("midiOutputName") || track.find("midiOutputChannel") || track.find("bankMsb") || track.find("bankLsb") || track.find("program")) {
+            const auto& route = std::ranges::find(project().tracks, TrackId{track.id}, &Track::id)->midi_output;
+            step(track.path, "tracks.set-midi-output", {target,
+                text_field("midiOutput", track.find("midiOutput") ? string(*track.find("midiOutput"), place("midiOutput")) : route.device),
+                text_field("midiOutputName", track.find("midiOutputName") ? string(*track.find("midiOutputName"), place("midiOutputName")) : route.name),
+                number_field("midiOutputChannel", track.find("midiOutputChannel") ? integer(*track.find("midiOutputChannel"), place("midiOutputChannel")) : route.channel),
+                number_field("bankMsb", track.find("bankMsb") ? integer(*track.find("bankMsb"), place("bankMsb")) : route.msb),
+                number_field("bankLsb", track.find("bankLsb") ? integer(*track.find("bankLsb"), place("bankLsb")) : route.lsb),
+                number_field("program", track.find("program") ? integer(*track.find("program"), place("program")) : route.program)});
+        }
         const auto* port = track.find("midiInput");
         const auto* saved = track.find("midiName");
         const auto* channel = track.find("midiChannel");

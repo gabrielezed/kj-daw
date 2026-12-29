@@ -86,7 +86,7 @@ void Workspace::finish_midi(bool recover) {
         const auto take = kj::finish_midi(pass.capture, pass.timing, pass.start, pass.length);
         if (take.notes.empty() && take.controls.empty()) {
             pending_midi.reset();
-            report("No MIDI recorded. Play after the count on a track with an instrument.");
+            report("No MIDI recorded. Play after the count on a track with an instrument or MIDI output.");
             return;
         }
         const auto destination = recover ? MidiDestination{state.selection.track, pass.start, {}, false, true}

@@ -84,7 +84,7 @@ Project read_records(std::istream& stream, unsigned format) {
     ControlLane* control = nullptr;
     DeviceState* bound = nullptr; // The effect that insert-audio records belong to.
     DeviceTags* tagged = nullptr; // Of the insert that the last records describe.
-    // Format 35: the versions of parts that wait. The records of one are read as a track and then taken from it.
+    // Format 36: the versions of parts that wait. The records of one are read as a track and then taken from it.
     PartVersion* version = nullptr;
     Track waiting;
     bool in_parts = false;
@@ -103,7 +103,7 @@ Project read_records(std::istream& stream, unsigned format) {
     std::size_t device_bytes{};
     const auto record_limit = (format == 1 ? max_entities : (format >= 10 ? 5 : format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points) +
         (format >= 11 ? max_automation_lanes + max_automation_points : 0) + (format >= 22 ? 2 * max_control_points : 0) +
-        (format >= 35 ? 2 * max_waiting_entities + max_part_variants * (max_part_versions + 1) : 0);
+        (format >= 36 ? 2 * max_waiting_entities + max_part_variants * (max_part_versions + 1) : 0);
     for (std::size_t count = 0;; ++count) {
         auto record = next(stream);
         const auto kind = record.word();
@@ -137,8 +137,8 @@ Project read_records(std::istream& stream, unsigned format) {
             source = nullptr;
             control = nullptr;
         }
-        if (format >= 35 && kind == "part-variant" && project.parts.empty()) {
-            // Format 35 ends with the variants of parts, the parts and the versions that do not sound.
+        if (format >= 36 && kind == "part-variant" && project.parts.empty()) {
+            // Format 36 ends with the variants of parts, the parts and the versions that do not sound.
             in_parts = true;
             pattern_section = master = false;
             pattern = nullptr;
@@ -362,6 +362,10 @@ Project read_records(std::istream& stream, unsigned format) {
                                      record.integer<unsigned>(), record.integer<unsigned>(), record.integer<std::uint64_t>(),
                                      record.integer<std::uint64_t>(), record.integer<unsigned>()};
             project.relations.push_back(std::move(relation));
+        } else if (format >= 35 && kind == "midi-output" && track && track->clips.empty() && track->midi_output == MidiOutputRoute{}) {
+            track->midi_output = {record.name(), record.name(), record.integer<unsigned>(), record.integer<unsigned>(),
+                                  record.integer<unsigned>(), record.integer<unsigned>()};
+            if (track->midi_output.device.empty()) throw Error(ErrorCode::format, "Missing MIDI output");
         } else if (format >= 33 && kind == "midi-input" && track && track->clips.empty() && track->midi == MidiRoute{}) {
             track->midi = {record.name(), record.name(), record.integer<unsigned>()};
         } else if (format >= 28 && kind == "role" && track && track->clips.empty()) {
@@ -593,6 +597,9 @@ void write_project(std::ostream& stream, const Project& project) {
         for (const auto& binding : device.audio_bindings)
             emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
         write_tags("instrument", track.instrument_tags);
+        if (const auto& port = track.midi_output; !port.device.empty())
+            emit([&](auto& line) { line << "midi-output " << std::quoted(port.device) << ' ' << std::quoted(port.name)
+                << ' ' << port.channel << ' ' << port.msb << ' ' << port.lsb << ' ' << port.program << '\n'; });
         if (track.midi != MidiRoute{})
             emit([&](auto& line) { line << "midi-input " << std::quoted(track.midi.input) << ' '
                 << std::quoted(track.midi.name) << ' ' << track.midi.channel << '\n'; });
