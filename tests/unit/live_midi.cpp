@@ -1,3 +1,4 @@
+#include <kj/midi_routing.hpp>
 #include <kj/midi_schedule.hpp>
 #include <kj/track_export.hpp>
 #include <kj/live_midi.hpp>
@@ -400,4 +401,69 @@ TEST_CASE("Scheduled MIDI chases controls and aligns deadlines across a tempo ra
         CHECK(sent[sent.size()-2] == MidiPacket{0xb1, 1, 76});
         CHECK(sent.back() == MidiPacket{0x91, 60, 100});
     }
+}
+
+TEST_CASE("Negative offsets read through a loop seam and reapply pressure before the attack", "[audio][midi-output]") {
+    MidiOutbox<> port;
+    const MidiOutputTarget target{&port, 4, 1, 128, 128, 128, -10};
+    PlaybackPlan::ExternalPart part{};
+    part.sequence.events = {{0, {0, 0, 50, 0, false, ProcessorEventKind::pressure}},
+                            {1000, {0, 64, 80, 1, true}}, {3000, {0, 64, 0, 1, false}}};
+    part.sequence.controls = {{control_pressure, {0}}};
+    MidiPresentationTime time;
+    MidiSchedule cursor;
+    std::vector<MidiPacket> sent;
+    const auto drain = [&](int now) {
+        while (port.dispatch(now, [&](auto packet) { sent.push_back(packet); })) {}
+    };
+    for (unsigned i = 0; i < 4; ++i) {
+        time.observe(1000000 + 5000*i, 240, 48000);
+        REQUIRE(cursor.block(target, part, time, 48000, 1000 + 240*i, 240, 0, 0, 0, 1960, false, 960));
+        drain(1000000 + 5000 * static_cast<int>(i));
+    }
+    const MidiPacket pressure{0xd0, 50, 0}, on{0x90, 64, 80}, off{0x80, 64, 0};
+    REQUIRE(sent.size() >= 4);
+    CHECK(std::count(sent.begin(), sent.end(), on) == 2);
+    CHECK(std::count(sent.begin(), sent.end(), off) == 1);
+    CHECK(sent[sent.size()-2] == pressure);
+    CHECK(sent.back() == on);
+    port.cancel(target.slot);
+    drain(2000000);
+    CHECK(std::count(sent.begin(), sent.end(), off) == 2);
+}
+
+TEST_CASE("Editing or undoing one held part preserves another part on its output", "[audio][midi-output]") {
+    const auto catalog = make_application_devices();
+    Project song{"Play", 120000, 7,
+        {{{1}, "A", {{{2}, "Phrase", {}, {1920}, {1}}}, audio_only_device},
+         {{4}, "B", {{{5}, "Phrase", {}, {1920}, {2}}}, audio_only_device}},
+        {{{1}, "One", {1920}, {{{3}, {{0}, {1440}, 68, 96}}}},
+         {{2}, "Two", {1920}, {{{6}, {{0}, {1440}, 70, 96}}}}}, 3};
+    for (auto& track : song.tracks) track.midi_output = {"x", "y", 1};
+    const auto original = prepare_playback(song, 48000, catalog);
+    auto port = std::make_shared<MidiOutbox<>>();
+    MidiRouting routing;
+    auto table = routing.prepare(song, {{"x", {port, 0}}}, nullptr);
+    std::vector<MidiPacket> sent;
+    const auto block = [&](const PlaybackPlan& plan, unsigned frame) {
+        begin_allocation_count();
+        routing.begin(table.get(), 1000000 + (frame / 480) * 10000, 480, 48000, true);
+        routing.render(plan, frame, 480, 0, 0, 0, plan.frames, false, 0);
+        routing.finish();
+        const auto allocations = end_allocation_count();
+        CHECK(allocations == 0);
+        while (port->dispatch(2000000, [&](auto packet) { sent.push_back(packet); })) {}
+    };
+    block(original, 0);
+    REQUIRE(sent.size() == 2);
+    song.sources[0].notes[0].data.pitch = 69;
+    const auto edited = prepare_playback(song, 48000, catalog);
+    block(edited, 480);
+    REQUIRE(sent.size() == 3);
+    CHECK(sent.back() == MidiPacket{0x80, 68, 0});
+    block(original, 960);
+    CHECK(sent.size() == 3);
+    routing.cancel();
+    block(original, 1440);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x80, 70, 0}) == 1);
 }

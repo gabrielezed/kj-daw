@@ -9,7 +9,8 @@
 | ae80d39e | Linux release, isolated Catch2 output cases | PASS, 74 assertions including track cancellation and a 200 ms callback gap |
 | ae80d39e | GitHub Actions Linux release | PASS |
 | 2abdb47f | GitHub Actions worker | PASS |
-| 2abdb47f | Windows VST3 editor build | FAIL, duplicate type name in MIDI recording and output |
+| 4e04ea25 | Windows desktop compilation after renaming the recording destination conflict | PASS, test gate separate |
+| 4e04ea25 | Linux release | FAIL, 31/32 workflows passed. Routing workflow still expected 147 commands. |
 | 2abdb47f | Real hardware, Windows send median, p99, maximum, ten-minute device drift, callback cost before and after | NOT RUN |
 | 2abdb47f | Other desktop platforms and MIDI clock | NOT RUN |
 

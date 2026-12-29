@@ -45,6 +45,34 @@ struct MidiPacket {
     bool operator==(const MidiPacket&) const = default;
 };
 
+// Only channel traffic enters this filter. A keyboard may echo Note Off
+// as Note On with velocity zero, or supply a different release velocity.
+class MidiEchoFilter {
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+    std::array<std::atomic<std::uint64_t>, 256> recent{};
+    std::atomic<unsigned> next{};
+    static std::uint64_t key(MidiPacket packet) noexcept {
+        if ((packet.status >> 4) == 8 || ((packet.status >> 4) == 9 && packet.second == 0)) {
+            packet.status = static_cast<std::uint8_t>(0x80 | (packet.status & 15));
+            packet.second = 0;
+        }
+        return (std::uint64_t{packet.status} << 16) | (std::uint64_t{packet.first} << 8) | packet.second;
+    }
+public:
+    void remember(MidiPacket packet, std::uint64_t now) noexcept {
+        recent[next.fetch_add(1, std::memory_order_relaxed) % recent.size()].store(
+            (now << 24) | key(packet), std::memory_order_release);
+    }
+    bool echoed(MidiPacket packet, std::uint64_t now) const noexcept {
+        const auto message = key(packet);
+        for (const auto& item : recent) {
+            const auto entry = item.load(std::memory_order_acquire);
+            if ((entry & 0xffffff) == message && ((now - (entry >> 24)) & 0xffffffffffULL) < 30000) return true;
+        }
+        return false;
+    }
+};
+
 inline MidiPacket output_message(unsigned channel, ProcessorEvent event) noexcept {
     const auto value = static_cast<std::uint8_t>(event.velocity & 127);
     const auto key = static_cast<std::uint8_t>(event.pitch);
@@ -63,6 +91,12 @@ inline MidiPacket output_message(unsigned channel, ProcessorEvent event) noexcep
 // packets must arrive in deadline order. Only the consumer touches voices.
 template<std::size_t Capacity = 512>
 class MidiOutbox {
+public:
+    // Each route has separate scheduled and played keys, including when
+    // both trigger the same pitch in one block.
+    static constexpr unsigned routes = 64;
+    static constexpr unsigned live_slot(unsigned slot) noexcept { return routes + slot; }
+private:
     static_assert(Capacity > 0 && std::atomic<std::uint64_t>::is_always_lock_free);
     struct Entry {
         std::uint64_t generation, epoch;
@@ -86,11 +120,11 @@ class MidiOutbox {
         }
         void pop() noexcept { head.fetch_add(1, std::memory_order_release); }
     } live;
-    std::unique_ptr<Queue[]> scheduled{new Queue[64]{}};
+    std::unique_ptr<Queue[]> scheduled{new Queue[routes]{}};
     std::atomic<std::uint64_t> generation{};
     std::uint64_t active{};
     struct Channel {
-        bool touched{};
+        bool touched{}, sustain{}, sostenuto{}, bent{};
         std::array<unsigned, 128> held{};
     };
     struct TrackState {
@@ -99,8 +133,8 @@ class MidiOutbox {
         std::array<Channel, 16> channels{};
     };
     // Stable routing slots assigned outside the callback. Cancel before reuse.
-    std::unique_ptr<TrackState[]> storage{new TrackState[64]{}};
-    std::span<TrackState> tracks{storage.get(), 64};
+    std::unique_ptr<TrackState[]> storage{new TrackState[2 * routes]{}};
+    std::span<TrackState> tracks{storage.get(), 2 * routes};
     std::atomic<bool> changed{};
 
     template<class Send>
@@ -110,18 +144,24 @@ class MidiOutbox {
             auto& channel = channels[index];
             if (!channel.touched) continue;
             const auto controller = static_cast<std::uint8_t>(0xb0 + index);
-            const bool shared = std::ranges::any_of(tracks, [&](const auto& other) {
-                return &other != &track && other.channels[index].touched;
-            });
-            if (!shared) {
-                send(MidiPacket{controller, 64, 0});
-                send(MidiPacket{controller, 66, 0});
+            // Pedal and bend are channel-wide. Reset a departing owner's
+            // values only when that does not lift another owner's pedal.
+            bool shared{}, sustain{}, sostenuto{}, bent{};
+            for (const auto& other : tracks) if (&other != &track) {
+                const auto& state = other.channels[index];
+                shared |= state.touched;
+                sustain |= state.sustain;
+                sostenuto |= state.sostenuto;
+                bent |= state.bent;
             }
+            if (!shared || (channel.sustain && !sustain)) send(MidiPacket{controller, 64, 0});
+            if (!shared || (channel.sostenuto && !sostenuto)) send(MidiPacket{controller, 66, 0});
             for (unsigned key = 0; key < channel.held.size(); ++key) {
                 for (auto count = channel.held[key]; count; --count)
                     send(MidiPacket{static_cast<std::uint8_t>(0x80 + index), static_cast<std::uint8_t>(key), 0});
             }
-            if (!shared) send(MidiPacket{static_cast<std::uint8_t>(0xe0 + index), 0, 64});
+            if (!shared || (channel.bent && !bent))
+                send(MidiPacket{static_cast<std::uint8_t>(0xe0 + index), 0, 64});
             channel = {};
         }
     }
@@ -135,7 +175,7 @@ public:
         changed.store(true, std::memory_order_release);
     }
     bool enqueue(MidiPacket packet, std::optional<std::int64_t> due = {}, unsigned slot = 0) noexcept {
-        if (slot >= tracks.size()) return false;
+        if (slot >= tracks.size() || (due && slot >= routes)) return false;
         if ((due ? scheduled[slot] : live).push({generation.load(), tracks[slot].epoch.load(), slot, due.value_or(0), packet})) return true;
         cancel(slot);
         return false;
@@ -156,7 +196,7 @@ public:
         }
         auto* candidate = &live;
         if (!live.peek()) {
-            for (std::size_t i = 0; i < tracks.size(); ++i) {
+            for (std::size_t i = 0; i < routes; ++i) {
                 const auto* pending = scheduled[i].peek();
                 if (!pending) continue;
                 if (pending->generation != active || pending->epoch != tracks[i].observed) {
@@ -193,6 +233,9 @@ public:
         channel.touched = true;
         if (off) --held;
         else if (kind == 9) ++held;
+        else if (kind == 11 && packet.first == 64) channel.sustain = packet.second >= 64;
+        else if (kind == 11 && packet.first == 66) channel.sostenuto = packet.second >= 64;
+        else if (kind == 14) channel.bent = packet.first != 0 || packet.second != 64;
         return true;
     }
 };

@@ -20,11 +20,11 @@ struct MidiOutputTarget {
     }
 };
 
-// One cursor per stable route. The lookahead advances independently of the
-// rendering cursor, without scheduling across a loop seam.
+// 'next' is an arrangement frame. 'ahead' is elapsed device time in
+// frames, so it remains meaningful when next wraps to an earlier frame.
 class MidiSchedule {
-    std::uint64_t next{}, expected{}, fingerprint{};
-    bool playing{};
+    std::uint64_t next{}, ahead{}, expected{}, fingerprint{};
+    bool playing{}, chase{};
 public:
     bool active() const noexcept { return playing; }
     void reset() noexcept { playing = false; }
@@ -32,41 +32,53 @@ public:
     bool block(const MidiOutputTarget& dest, const PlaybackPlan::ExternalPart& part,
                const MidiPresentationTime& time, unsigned rate, std::uint64_t frame,
                std::size_t count, std::size_t offset, std::uint64_t compensation,
-               unsigned latency, std::uint64_t end, bool restart) noexcept {
+               unsigned latency, std::uint64_t end, bool restart, std::uint64_t loop_length = 0) noexcept {
         const auto& sequence = part.sequence;
-        const auto due = [&](std::uint64_t at) {
-            return time.deadline(static_cast<std::int64_t>(at + offset) - static_cast<std::int64_t>(frame),
-                                 static_cast<unsigned>(compensation), latency, dest.offset_ms);
-        };
         auto& port = *dest.port;
-        const auto emit = [&](ProcessorEvent event, std::uint64_t at) {
-            return port.enqueue(output_message(dest.channel, event), due(at), dest.slot);
-        };
-        const bool start = !playing || restart || fingerprint != part.fingerprint;
-        if (start || expected != frame) {
-            if (start) {
-                port.cancel(dest.slot);
-                if (!dest.patch()) return false;
-            }
+        if (!playing || restart || expected != frame || fingerprint != part.fingerprint) {
+            port.cancel(dest.slot);
+            if (!dest.patch()) return false;
             next = frame;
-            for (const auto& lane : sequence.controls) {
-                const auto it = std::ranges::lower_bound(lane.events, frame, {}, [&](auto i) {
-                    return sequence.events[i].frame;
-                });
-                if (it != lane.events.begin() && !emit(sequence.events[*std::prev(it)].message, frame)) return false;
-            }
+            ahead = 0;
+            chase = true;
             fingerprint = part.fingerprint;
             playing = true;
         }
         expected = frame + count;
-        if (next >= end) return true;
-        const auto advance = static_cast<std::uint64_t>(std::max(0, -dest.offset_ms)) * rate / 1000;
-        const auto limit = std::min(end, expected + advance);
-        auto it = std::ranges::lower_bound(sequence.events, next, {}, &ProcessorTrack::Event::frame);
-        for (; it != sequence.events.end() && it->frame < limit; ++it)
-            if (!emit(it->message, it->frame)) return false;
-        next = limit;
-        return next != end || port.enqueue({}, due(end), dest.slot);
+        if (loop_length && expected == end) expected = end - loop_length;
+        const auto early = static_cast<std::uint64_t>(std::max(0, -dest.offset_ms)) * rate / 1000;
+        const auto advance = early - std::min(early, compensation + latency);
+        const auto due = [&](std::uint64_t distance) {
+            return time.deadline(static_cast<std::int64_t>(distance + offset),
+                                 static_cast<unsigned>(compensation), latency, dest.offset_ms);
+        };
+        const auto emit = [&](ProcessorEvent event, std::uint64_t distance) {
+            return port.enqueue(output_message(dest.channel, event), due(distance), dest.slot);
+        };
+        while (ahead < count + advance && next < end) {
+            if (chase) {
+                for (const auto& lane : sequence.controls) {
+                    const auto it = std::ranges::lower_bound(lane.events, next, {}, [&](auto i) {
+                        return sequence.events[i].frame;
+                    });
+                    if (it != lane.events.begin() && !emit(sequence.events[*std::prev(it)].message, ahead)) return false;
+                }
+                chase = false;
+            }
+            const auto length = std::min(end - next, count + advance - ahead);
+            auto it = std::ranges::lower_bound(sequence.events, next, {}, &ProcessorTrack::Event::frame);
+            for (; it != sequence.events.end() && it->frame < next + length; ++it)
+                if (!emit(it->message, ahead + it->frame - next)) return false;
+            ahead += length;
+            next += length;
+            if (next == end) {
+                if (!port.enqueue({}, due(ahead), dest.slot)) return false;
+                next -= loop_length;
+                chase = true;
+            }
+        }
+        ahead -= std::min<std::uint64_t>(count, ahead);
+        return true;
     }
 };
 }

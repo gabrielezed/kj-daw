@@ -1902,7 +1902,7 @@ private:
             return;
         }
         midi.outputs.begin(midi_time(started), static_cast<unsigned>(count), callback_rate,
-                           position.mode == TransportMode::playing);
+                           position.mode == TransportMode::playing, position.mode == TransportMode::ended);
         if (position.mode == TransportMode::playing) {
             // The hazard protects the plan once it is still offered afterwards. Each new attempt means a new publication.
             const auto* plan = offered.load();
@@ -2147,7 +2147,7 @@ private:
             auto count = std::min(playback_block, output.size() - offset);
             if (live.loop_frames) count = static_cast<std::size_t>(std::min<std::uint64_t>(count, loop_end - next_frame));
             midi.outputs.render(plan, next_frame, count, offset, latency, output_delay.load(),
-                                live.loop_frames ? loop_end : plan.frames, discontinuous && offset == 0);
+                                live.loop_frames ? loop_end : plan.frames, discontinuous && offset == 0, live.loop_frames);
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
             if (work.shared_input) {
@@ -2207,6 +2207,7 @@ private:
             : std::max(origin, next_frame - std::min(next_frame, latency));
         if (!live.loop_frames && next_frame == end) midi.inputs.reset();
         if (!cursor.publish(position, playback_tick(plan, presented), !live.loop_frames && next_frame == end)) {
+            midi.outputs.cancel();
             // A stale block is silent, but retained DSP already consumed its input.
             // A seek or schedule change explicitly resets the cursor on the next block.
             if (!plan.processors.empty() || !plan.effect_lanes.empty()) frame = next_frame;

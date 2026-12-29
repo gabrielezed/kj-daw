@@ -1149,6 +1149,7 @@ struct LiveSession::PendingFile {
     std::shared_ptr<const Project> project; // An export writes the revision the client observed.
     RenderConfig config;
     TrackExportOptions options;
+    juce::var external{};
     std::string preset; // The library preset to export.
     const InstrumentProvider* provider{}; // Of a preset file. Registrations live as long as the catalog.
     std::shared_ptr<LocalMediaFile> file; // Pinned until the import ends.
@@ -1531,7 +1532,7 @@ void LiveSession::decide_file(const std::string& id, bool allow, const std::file
                                                 request->options.wave);
             }
             if (!task) throw LiveError{"busy", "Another export is running"};
-            running_export = RunningExport{id, request->owner, request->base, std::move(task),
+            running_export = RunningExport{id, request->owner, request->base, std::move(task), request->external,
                 request->info.editors.empty() ? var{} : describe_editors(request->info.editors)};
             started();
             return;
@@ -1618,6 +1619,7 @@ void LiveSession::advance_export() {
     }
     auto result = file_receipt("completed", finished.id, task.path, finished.base);
     auto& out = *result.getDynamicObject();
+    if (!finished.external.isVoid()) out.setProperty("externalMidiWarnings", finished.external);
     if (!finished.left_out.isVoid()) out.setProperty("pendingEditors", finished.left_out);
     if (task.tracks) {
         describe_tracks(out, *task.tracks);
@@ -2679,6 +2681,8 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
             constexpr std::array stages{"preparing", "rendering", "finalizing"};
             const auto& task = *running_export->task;
             auto result = file_receipt("running", r.audio_id, task.path, running_export->base);
+            if (!running_export->external.isVoid())
+                result.getDynamicObject()->setProperty("externalMidiWarnings", running_export->external);
             auto& out = *result.getDynamicObject();
             out.setProperty("stage", stages[static_cast<std::size_t>(task.stage.load(std::memory_order_acquire))]);
             out.setProperty("completedFrames", number(task.completed.load(std::memory_order_relaxed)));
@@ -2713,6 +2717,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
             const auto warnings = midi_warnings(*request->project, request->options.wave.solo, request->config.tracks,
                                                 request->options.channels);
             if (!warnings.isEmpty()) {
+                request->external = warnings;
                 result.getDynamicObject()->setProperty("externalMidiWarnings", warnings);
                 request->info.content += ". External MIDI will not be heard in this file.";
             }

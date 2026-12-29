@@ -1,3 +1,4 @@
+#include <kj/midi_routing.hpp>
 #include <kj/midi_output.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
@@ -118,4 +119,129 @@ TEST_CASE("Cancelling one track preserves its neighbour on the same channel", "[
     port.cancel(4);
     drain(4);
     CHECK(sent.back() == kj::MidiPacket{0xe2, 0, 64});
+}
+
+TEST_CASE("Returned MIDI is filtered before monitoring and recording", "[unit][midi-output]") {
+    kj::MidiEchoFilter echo;
+    constexpr auto time = (std::uint64_t{1} << 40) - 1000;
+    echo.remember({0x93, 60, 110}, time);
+    CHECK(echo.echoed({0x93, 60, 110}, time+2000));
+    CHECK_FALSE(echo.echoed({0x93, 60, 111}, time+2000));
+    CHECK_FALSE(echo.echoed({0x94, 60, 110}, time+2000));
+    CHECK_FALSE(echo.echoed({0x93, 60, 110}, time+30000));
+    echo.remember({0x83, 60, 0}, time+50000);
+    CHECK(echo.echoed({0x93, 60, 0}, time+51000));
+    CHECK(echo.echoed({0x83, 60, 64}, time+51000));
+}
+
+TEST_CASE("Scheduled release leaves the same key held live", "[unit][midi-output]") {
+    kj::MidiOutbox<4> box;
+    const kj::MidiPacket attack{0x90, 60, 90}, release{0x80, 60, 0};
+    constexpr unsigned live = kj::MidiOutbox<4>::live_slot(2);
+    std::vector<kj::MidiPacket> events;
+    const auto drain = [&] {
+        while (box.dispatch(100, [&](auto packet) { events.push_back(packet); })) {}
+    };
+    REQUIRE(box.enqueue(attack, {}, live));
+    REQUIRE(box.enqueue(attack, 98, 2));
+    REQUIRE(box.enqueue({}, 99, 2));
+    drain();
+    CHECK(events == std::vector<kj::MidiPacket>{attack, attack, release});
+    REQUIRE(box.enqueue(release, {}, live));
+    drain();
+    CHECK(events == std::vector<kj::MidiPacket>{attack, attack, release, release});
+}
+
+TEST_CASE("The desktop routing lifecycle releases exactly the withdrawn voices", "[unit][midi-output]") {
+    using namespace kj;
+    Project song{"Routes", 120000, 3, {{{1}, "A", {}, audio_only_device}, {{2}, "B", {}, audio_only_device}}};
+    auto& a = song.tracks[0];
+    auto& b = song.tracks[1];
+    a.midi_output = {"x", "y", 1, 128, 128, 2};
+    b.midi_output = {"x", "y", 1, 128, 128, 3};
+    MidiRouting routing;
+    auto port = std::make_shared<MidiOutbox<>>();
+    MidiRouting::Connections ports;
+    auto table = routing.prepare(song, ports, nullptr);
+    CHECK(table->empty());
+    CHECK(routing.conflict.exchange(false));
+    std::vector<MidiPacket> sent;
+    const auto drain = [&] {
+        while (port->dispatch(10000000, [&](auto packet) { sent.push_back(packet); })) {}
+    };
+    const auto update = [&](bool replace = false) {
+        table = routing.prepare(song, ports, table.get(), replace);
+        drain();
+    };
+    std::uint64_t time = 1000000;
+    const auto play = [&](bool first, bool second, bool running = false) {
+        routing.begin(table.get(), time, 480, 48000, running);
+        time += 10000;
+        if (first) routing.live(a.id, {0, 60, 100, 1, true});
+        if (second) routing.live(b.id, {0, 65, 100, 2, true});
+        routing.finish();
+        drain();
+    };
+    const auto balance = [&](unsigned pitch) {
+        const auto key = static_cast<std::uint8_t>(pitch);
+        return std::count(sent.begin(), sent.end(), MidiPacket{0x90, key, 100}) -
+               std::count(sent.begin(), sent.end(), MidiPacket{0x80, key, 0});
+    };
+    ports["x"] = {port, 0};
+    update();
+    play(true, true);
+    REQUIRE(sent.size() == 4);
+    CHECK(sent[0] == MidiPacket{0xc0, 2, 0});
+    CHECK(sent[1] == MidiPacket{0xc0, 3, 0});
+    a.mix.mute = true;
+    update();
+    CHECK(balance(60) == 0);
+    CHECK(balance(65) == 1);
+    a.mix.mute = false;
+    update();
+    play(true, false);
+    b.mix.solo = true;
+    update();
+    CHECK(balance(60) == 0);
+    CHECK(balance(65) == 1);
+    b.mix.solo = false;
+    update();
+    play(true, false);
+    a.midi_output.channel = 2;
+    update();
+    CHECK(balance(60) == 0);
+    CHECK(balance(65) == 1);
+    a.midi_output.channel = 1;
+    update();
+    play(true, false);
+    ports.at("x").offset_ms = -30;
+    update();
+    CHECK(balance(60) == 0);
+    CHECK(balance(65) == 0);
+    play(true, true);
+    ports.clear();
+    update();
+    CHECK(balance(60) == 0);
+    CHECK(balance(65) == 0);
+    ports["x"] = {port, -30};
+    update();
+    play(false, false);
+    CHECK(sent.back() == MidiPacket{0xc0, 3, 0});
+    a.midi_output.program = 5;
+    update();
+    play(false, false);
+    CHECK(sent.back() == MidiPacket{0xc0, 5, 0});
+    play(true, true, true);
+    play(false, false); // Pause or stop.
+    CHECK(balance(60) == 0);
+    CHECK(balance(65) == 0);
+    play(true, true);
+    routing.cancel(); // Explicit seek or audio device removal.
+    play(false, false);
+    CHECK(balance(60) == 0);
+    CHECK(balance(65) == 0);
+    play(true, true);
+    update(true); // Reopen the same project or switch song with identical IDs.
+    CHECK(balance(60) == 0);
+    CHECK(balance(65) == 0);
 }
