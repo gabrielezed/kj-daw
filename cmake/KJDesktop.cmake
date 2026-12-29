@@ -109,7 +109,8 @@ if(WIN32)
                 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
             target_sources(kj-vst3-abi-fixture PRIVATE "${PROJECT_SOURCE_DIR}/tests/vst3/fixture.cpp")
             target_link_libraries(kj-vst3-abi-fixture PRIVATE juce::juce_audio_processors)
-            target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/tests/vst3/verification.cpp")
+            target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/tests/vst3/verification.cpp"
+                "${PROJECT_SOURCE_DIR}/tests/vst3/switch_probe.cpp")
             add_test(NAME vst3-abi-workflow COMMAND kj-desktop --verify-vst3
                 "${CMAKE_BINARY_DIR}/kj-vst3-abi-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Instrument.vst3"
                 "${CMAKE_BINARY_DIR}/vst3-verification")
