@@ -1,3 +1,5 @@
+#include <kj/midi_schedule.hpp>
+#include <kj/track_export.hpp>
 #include <kj/live_midi.hpp>
 #include <kj/api.hpp>
 #include <kj/combine.hpp>
@@ -306,4 +308,96 @@ TEST_CASE("External MIDI routes survive edits, merge and reload", "[contract][mi
     REQUIRE(combined.steps.size() == 1);
     CHECK(combined.steps.front().record == op);
     CHECK(*session.undo(routed.revision).project == *base.project);
+}
+
+TEST_CASE("An external-only part records, plays and warns until explicitly muted", "[audio][midi-output]") {
+    const auto catalog = make_application_devices();
+    Project song{"Play", 120000, 4, {{{1}, "Keys", {{{2}, "Rest first", {}, {1920}, {1}}}}},
+                 {{{1}, "Line", {1920}, {{{3}, {{960}, {480}, 68, 96}}}}}, 2};
+    auto& track = song.tracks.front();
+    track.midi_output = {"x", "y", 1};
+    REQUIRE(external_midi_warnings(song).size() == 1);
+    CHECK(std::string(external_midi_warnings(song).front().reason) == "externalPartMissing");
+    track.instrument = audio_only_device;
+    REQUIRE(external_midi_warnings(song).size() == 1);
+    CHECK(std::string(external_midi_warnings(song).front().reason) == "externalOnly");
+    const auto plan = prepare_playback(song, 48000, catalog);
+    REQUIRE(plan.external.size() == 1);
+    REQUIRE(plan.external.front().sequence.events.size() == 2);
+    CHECK(plan.external.front().sequence.events.front().frame == 24000);
+    LiveMonitor monitor(song, track.id, 48000, catalog, nullptr);
+    auto bus = std::make_unique<LiveInputs>();
+    auto scratch = std::make_unique<MixScratch>();
+    MidiCapture capture(64);
+    unsigned attacks{};
+    bus->context = &attacks;
+    bus->forward = [](void* data, TrackId, ProcessorEvent event) noexcept {
+        if (event.on) ++*static_cast<unsigned*>(data);
+    };
+    for (bool recording : {false, true}) {
+        bus->capture = recording ? &capture : nullptr;
+        capture.advance(4800);
+        std::array<float, 512> left{}, right{};
+        REQUIRE(bus->queues[1].push(message({0x90, 60, 110})));
+        REQUIRE(bus->queues[1].push(message({0x80, 60, 0})));
+        begin_allocation_count();
+        capture.begin(100000, 48000, 0);
+        monitor.render(*bus, 100000, *scratch, left, right, false, recording);
+        capture.advance(512);
+        const auto allocations = end_allocation_count();
+        CHECK(allocations == 0);
+        CHECK(std::ranges::all_of(left, [](float sample) { return sample == 0; }));
+    }
+    CHECK(attacks == 2);
+    CHECK_FALSE(capture.events().empty());
+    track.mix.mute = true;
+    CHECK(external_midi_warnings(song).empty());
+}
+
+TEST_CASE("Scheduled MIDI chases controls and aligns deadlines across a tempo ramp", "[audio][midi-output]") {
+    const std::array<TempoPoint, 3> tempo{{{{1}, {}, 120000, true}, {{2}, {1920}, 90000}, {{3}, {3840}, 135000}}};
+    for (unsigned rate : {44100u, 48000u}) for (unsigned frames : {128u, 512u}) for (int offset : {-50, 25}) {
+        const TempoIndex timing(tempo, rate);
+        const auto attack = timing.frame({960}).value;
+        const auto end = timing.frame({4800}).value;
+        PlaybackPlan::ExternalPart part{};
+        part.sequence.events = {{0, {0, 1, 76, 0, false, ProcessorEventKind::controller}},
+                                {attack, {0, 60, 100, 1, true}}, {end, {0, 60, 0, 1, false}}};
+        part.sequence.controls = {{1, {0}}};
+        MidiOutbox<> port;
+        const MidiOutputTarget target{&port, 0, 2, 1, 2, 3, offset};
+        MidiSchedule cursor;
+        MidiPresentationTime time;
+        std::vector<MidiPacket> sent;
+        const auto drain = [&](std::int64_t now) {
+            while (port.dispatch(now, [&](auto packet) { sent.push_back(packet); })) {}
+        };
+        const auto due = [&](std::uint64_t at) {
+            return 1000000 + std::llround(static_cast<double>(at+384) * 1000000 / rate) + offset * 1000;
+        };
+        bool ok = true;
+        begin_allocation_count();
+        for (std::uint64_t at = 0; at <= end; at += frames) {
+            time.observe(1000000 + static_cast<std::uint64_t>(std::llround(static_cast<double>(at)*1000000/rate)), frames, rate);
+            ok &= cursor.block(target, part, time, rate, at, frames, 0, 256, 128, end+frames, false);
+        }
+        const auto allocations = end_allocation_count();
+        REQUIRE(ok);
+        CHECK(allocations == 0);
+        drain(due(attack)-2);
+        CHECK(sent == std::vector<MidiPacket>{{0xb1, 0, 1}, {0xb1, 32, 2}, {0xc1, 3, 0}, {0xb1, 1, 76}});
+        drain(due(attack)+2);
+        REQUIRE(sent.size() == 5);
+        CHECK(sent.back() == MidiPacket{0x91, 60, 100});
+        drain(due(end)-2);
+        CHECK(sent.size() == 5);
+        drain(due(end)+2);
+        CHECK(sent.back() == MidiPacket{0x81, 60, 0});
+        sent.clear();
+        REQUIRE(cursor.block(target, part, time, rate, attack, frames, 0, 256, 128, end+frames, true));
+        drain(due(end+rate));
+        REQUIRE(sent.size() >= 2);
+        CHECK(sent[sent.size()-2] == MidiPacket{0xb1, 1, 76});
+        CHECK(sent.back() == MidiPacket{0x91, 60, 100});
+    }
 }

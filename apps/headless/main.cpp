@@ -167,7 +167,18 @@ std::string decibels(const std::optional<double>& value) {
     return text.str();
 }
 
-void write_track_report(const kj::TrackExportResult& result) {
+void write_external_warnings(const std::vector<kj::TrackExportSkip>& warnings) {
+    if (warnings.empty()) return;
+    std::cout << ",\"externalMidiWarnings\":[";
+    const char* separator = "";
+    for (const auto& item : warnings) {
+        std::cout << separator << "{\"trackId\":\"" << item.channel << "\",\"reason\":\"" << item.reason << "\"}";
+        separator = ",";
+    }
+    std::cout << ']';
+}
+
+void write_track_report(const kj::TrackExportResult& result, const std::vector<kj::TrackExportSkip>& warnings) {
     using namespace kj;
     const auto& wave = result.options.wave;
     const auto truth = [](bool value) { return value ? "true" : "false"; };
@@ -203,7 +214,9 @@ void write_track_report(const kj::TrackExportResult& result) {
                   << skip.reason << "\"}";
         separator = ",";
     }
-    std::cout << "]}\n";
+    std::cout << ']';
+    write_external_warnings(warnings);
+    std::cout << "}\n";
 }
 
 unsigned sample_rate(const std::string& value) {
@@ -315,13 +328,17 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     const auto project = load_project(input);
     if (section) config.range = section_range(project, *section);
     auto output = std::filesystem::absolute(path(args[2]));
+    const auto warnings = external_midi_warnings(project, options.solo, config.tracks,
+        tracks ? std::span<const std::uint64_t>(tracks->channels) : std::span<const std::uint64_t>{});
+    for (const auto& warning : warnings)
+        std::cerr << "Track " << warning.channel << ": external MIDI is missing from this render (" << warning.reason << ")\n";
     if (tracks) {
         tracks->wave = options;
         if (keep_both) output = available_folder(output.parent_path(), utf8(output.filename()));
         ExportControl control;
         const auto watch = watch_interrupt([&control] { control.cancel(); });
         const auto result = export_tracks(project, config, devices, output, control, *tracks);
-        if (report) write_track_report(result);
+        if (report) write_track_report(result, warnings);
         return;
     }
     if (keep_both) {
@@ -369,6 +386,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
         if (options.measure)
             std::cout << ",\"truePeakDbtp\":" << decibels(result.true_peak_dbtp)
                       << ",\"integratedLufs\":" << decibels(result.loudness_lufs);
+        write_external_warnings(warnings);
         std::cout << ",\"fileName\":" << json_quote(utf8(destination.path().filename())) << "}\n";
     }
 }

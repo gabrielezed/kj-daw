@@ -825,7 +825,8 @@ public:
                 (take.current() || prepared_substitute == substitute) &&
                 std::ranges::equal(prepared->tracks, project->tracks, [&](const Track& a, const Track& b) {
                     // Automation of the instrument shapes prepared notes, so it belongs to the schedule.
-                    return a.id == b.id && a.clips == b.clips && a.parent == b.parent && plays_into_parent(a) == plays_into_parent(b) &&
+                    return a.id == b.id && a.midi_output.device.empty() == b.midi_output.device.empty() &&
+                           a.clips == b.clips && a.parent == b.parent && plays_into_parent(a) == plays_into_parent(b) &&
                            hosts.settled(*project, b.id.value, {}, *current->schedule).value_or(a.instrument == b.instrument) &&
                            a.regions == b.regions && same_instrument_automation(a, b, devices);
                 }) && prepared->tempos == project->tempos && prepared->meters == project->meters &&
@@ -1561,7 +1562,7 @@ private:
         auto* job = offered_live_monitor.load();
         live_monitor_hazard.store(job);
         if (job && offered_live_monitor.load() == job && job->epoch == device_epoch.load()) {
-            if (schedule && std::ranges::find(schedule->tracks, job->result->target()) != schedule->tracks.end()) {
+            if (schedule && !job->result->external_only()) {
                 const auto found = std::ranges::find(schedule->tracks, job->result->target());
                 if (found == schedule->tracks.end() || left.size() > mixer->live_l.size()) {
                     live_monitor_hazard.store(nullptr);

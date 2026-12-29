@@ -2658,6 +2658,15 @@ Revision LiveSession::commit_script(const script::Run& run, std::span<const Comm
     }
 }
 
+static juce::Array<juce::var> midi_warnings(const Project& project, bool solo = false,
+                                             std::span<const TrackId> only = {},
+                                             std::span<const std::uint64_t> channels = {}) {
+    juce::Array<juce::var> warnings;
+    for (const auto& item : external_midi_warnings(project, solo, only, channels))
+        warnings.add(object({{"trackId", number(item.channel)}, {"reason", std::string(item.reason).c_str()}}));
+    return warnings;
+}
+
 juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
     const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
     const auto& owner = grant.client.ticket;
@@ -2700,6 +2709,14 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
 
     const auto ask = [&](std::unique_ptr<PendingFile> request) {
         auto result = file_receipt("pending", request->info.id, request->info.path, state.view.revision);
+        if (request->project) {
+            const auto warnings = midi_warnings(*request->project, request->options.wave.solo, request->config.tracks,
+                                                request->options.channels);
+            if (!warnings.isEmpty()) {
+                result.getDynamicObject()->setProperty("externalMidiWarnings", warnings);
+                request->info.content += ". External MIDI will not be heard in this file.";
+            }
+        }
         result.getDynamicObject()->setProperty("approvalSeconds", static_cast<int>(std::chrono::seconds(approval_window).count()));
         if (!request->info.editors.empty()) result.getDynamicObject()->setProperty("pendingEditors", describe_editors(request->info.editors));
         // Nobody has seen where a project without a folder goes, so the first file is always asked about.
@@ -2854,7 +2871,10 @@ juce::var LiveSession::dispatch_bounce(Request& r, Grant& grant) {
             else {
                 bounces.push_back({platform::LocalPipe::random_id(), owner, r.base, std::move(task)});
                 if (bounces.size() > 16) bounces.pop_front();
-                grant.audio_response = reply(describe(bounces.back()));
+                auto accepted = describe(bounces.back());
+                const auto external = midi_warnings(*state.view.project);
+                if (!external.isEmpty()) accepted.getDynamicObject()->setProperty("externalMidiWarnings", external);
+                grant.audio_response = reply(accepted);
             }
         } catch (const LiveError& error) {
             grant.audio_response = failure(r.id, error.code, error.message.c_str(), error.reason, error.details);
@@ -2917,6 +2937,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
             return state.preview(r.commands, r.base, creation_limit).state.project;
         };
         try {
+            juce::Array<var> external;
             AudioJobInfo admitted;
             // A committed revision does not change with an open plug-in window. The reply names what it leaves out (#245).
             const auto pending = r.method == analysis_submit ? std::vector<EditorRecord>{} : state.pending_editors();
@@ -2953,6 +2974,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 auto config = r.render_config;
                 config.domain = &transport.domain();
                 if (r.section) config.range = section_range(*source.project, *r.section);
+                external = midi_warnings(*source.project, false, config.tracks);
                 admitted = audio.submit_render(owner, platform::LocalPipe::random_id(), std::move(source), config);
             } else if (r.method == analysis_tracks) {
                 if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
@@ -3015,6 +3037,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                                                  std::move(listening));
             }
             auto accepted = describe_job(admitted);
+            if (!external.isEmpty()) accepted.getDynamicObject()->setProperty("externalMidiWarnings", external);
             if (!pending.empty()) accepted.getDynamicObject()->setProperty("pendingEditors", describe_editors(pending));
             grant.audio_response = reply(accepted);
         } catch (const LiveError& error) {

@@ -5,11 +5,11 @@
 
 namespace kj {
 
-struct MidiDestination {
+struct MidiOutputTarget {
     MidiOutbox<>* port{};
     unsigned slot{}, channel{}, msb{}, lsb{}, program{};
     int offset_ms{};
-    bool operator==(const MidiDestination&) const = default;
+    bool operator==(const MidiOutputTarget&) const = default;
 
     bool patch() const noexcept {
         const auto cc = static_cast<std::uint8_t>(0xb0u + channel - 1);
@@ -26,9 +26,10 @@ class MidiSchedule {
     std::uint64_t next{}, expected{}, fingerprint{};
     bool playing{};
 public:
+    bool active() const noexcept { return playing; }
     void reset() noexcept { playing = false; }
 
-    bool block(const MidiDestination& dest, const PlaybackPlan::ExternalPart& part,
+    bool block(const MidiOutputTarget& dest, const PlaybackPlan::ExternalPart& part,
                const MidiPresentationTime& time, unsigned rate, std::uint64_t frame,
                std::size_t count, std::size_t offset, std::uint64_t compensation,
                unsigned latency, std::uint64_t end, bool restart) noexcept {

@@ -743,6 +743,15 @@ private:
                     muted.isNotEmpty() ? "Muted, so not in the file: " + muted :
                     soloed.isNotEmpty() ? juce::String("Solo is for listening. The file will hold every track") : juce::String("Ready to render");
             }
+            if (ready) {
+                const auto ids = separate() ? track_options().channels : std::vector<std::uint64_t>{};
+                const auto omitted = external_midi_warnings(*project, options.solo, {}, ids);
+                if (!omitted.empty()) {
+                    display.attention = true;
+                    display.message = "External MIDI missing. Record to audio, then mute: ";
+                    for (const auto& item : omitted) display.message += juce::String(item.name) + " ";
+                }
+            }
         } catch (const std::exception& e) {
             display.expected = {{"LENGTH", "-"}, {"FILE SIZE", "-"}, {"FORMAT", "-"}, {"SOURCE", separate() ? "No files" : "Master mix"}};
             ready = false;

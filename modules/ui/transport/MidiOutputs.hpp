@@ -18,6 +18,7 @@ public:
         bool operator==(const Row&) const = default;
     };
     std::vector<Row> rows;
+    std::atomic<bool> conflict{}, full{};
 private:
     using Clock = std::chrono::steady_clock;
     static std::uint64_t micros() noexcept {
@@ -55,9 +56,15 @@ private:
     struct Route {
         TrackId id;
         Handle endpoint;
-        MidiDestination dest;
+        MidiOutputTarget dest;
         MidiSchedule cursor;
         bool recall{true};
+        std::atomic<bool> withdrawn{};
+        Route(TrackId track, Handle owner, MidiOutputTarget target) : id(track), endpoint(std::move(owner)), dest(target) {}
+        void withdraw() noexcept {
+            withdrawn.store(true);
+            dest.port->cancel(dest.slot);
+        }
         void cancel() noexcept {
             dest.port->cancel(dest.slot);
             cursor.reset();
@@ -76,7 +83,7 @@ private:
     Table* current{};
     MidiPresentationTime time;
     std::atomic<bool> reset{};
-    bool was_playing{};
+    bool was_playing{}, conflicting{}, replacing{};
 
     void poll(std::stop_token stop) {
         std::map<std::string, Handle> opened;
@@ -158,6 +165,11 @@ public:
         }
         return false;
     }
+    void reopen() noexcept {
+        previous.reset();
+        replacing = true;
+        cancel();
+    }
     bool sync(const std::shared_ptr<const Project>& project) {
         routes.collect();
         std::unique_lock guard(lock);
@@ -169,14 +181,27 @@ public:
         guard.unlock();
         const auto old = routes.current();
         auto next = std::make_unique<Table>();
+        bool clash{};
+        std::map<std::pair<std::string, unsigned>, MidiOutputRoute> patches;
         const auto audible = track_audibility(*project);
         for (std::size_t i = 0; i < project->tracks.size(); ++i) {
             const auto& track = project->tracks[i];
             const auto& route = track.midi_output;
-            if (route.device.empty() || !ports.contains(route.device) || audible[i].muted || audible[i].soloed_out) continue;
+            if (route.device.empty() || audible[i].muted || audible[i].soloed_out) continue;
+            auto [entry, added] = patches.try_emplace(std::pair{route.device, route.channel}, route);
+            if (!added) {
+                auto check = [&](unsigned& prior, unsigned value) {
+                    if (prior == 128) prior = value;
+                    else if (value != 128 && prior != value) clash = true;
+                };
+                check(entry->second.msb, route.msb);
+                check(entry->second.lsb, route.lsb);
+                check(entry->second.program, route.program);
+            }
+            if (!ports.contains(route.device)) continue;
             const auto& endpoint = ports.at(route.device);
             const auto offset = std::ranges::find(rows, route.device, &Row::id)->offset;
-            MidiDestination dest{&endpoint->sender.producer(), 0, route.channel, route.msb, route.lsb, route.program, offset};
+            MidiOutputTarget dest{&endpoint->sender.producer(), 0, route.channel, route.msb, route.lsb, route.program, offset};
             std::array<bool, 64> used{};
             if (old) for (const auto& prior : *old) if (prior->endpoint == endpoint) {
                 used[prior->dest.slot] = true;
@@ -184,18 +209,21 @@ public:
             }
             std::shared_ptr<Route> kept;
             if (old) for (const auto& prior : *old)
-                if (prior->id == track.id && prior->dest == dest) kept = prior;
+                if (!replacing && prior->id == track.id && prior->dest == dest) kept = prior;
             if (!kept) {
                 for (const auto& other : *next) if (other->endpoint == endpoint) used[other->dest.slot] = true;
                 const auto free = std::ranges::find(used, false);
-                if (free == used.end()) continue;
+                if (free == used.end()) { full.store(true); continue; }
                 dest.slot = static_cast<unsigned>(free - used.begin());
-                kept = std::make_shared<Route>(Route{track.id, endpoint, dest, {}});
+                kept = std::make_shared<Route>(track.id, endpoint, dest);
             }
             next->push_back(std::move(kept));
         }
+        if (clash && !conflicting) conflict.store(true);
+        conflicting = clash;
+        replacing = false;
         if (old) for (const auto& prior : *old)
-            if (std::ranges::find(*next, prior) == next->end()) prior->dest.port->cancel(prior->dest.slot);
+            if (std::ranges::find(*next, prior) == next->end()) prior->withdraw();
         if (!old || *old != *next) routes.publish(std::move(next));
         return !ports.empty();
     }
@@ -210,7 +238,12 @@ public:
             if (route->recall && !playing) route->recall = !route->dest.patch();
         }
     }
-    void finish() noexcept { current = nullptr; routes.release(); }
+    void finish() noexcept {
+        if (current) for (const auto& route : *current)
+            if (route->withdrawn.load()) route->cancel();
+        current = nullptr;
+        routes.release();
+    }
     void live(TrackId id, ProcessorEvent event) noexcept {
         if (current) for (auto& route : *current) if (route->id == id) {
             const auto& dest = route->dest;
@@ -221,7 +254,11 @@ public:
                 std::uint64_t delay, unsigned latency, std::uint64_t end, bool restart) noexcept {
         if (current) for (auto& route : *current) {
             const auto part = std::ranges::find(plan.external, route->id, &PlaybackPlan::ExternalPart::id);
-            if (part == plan.external.end()) continue;
+            if (part == plan.external.end()) {
+                if (route->cursor.active()) route->cancel();
+                if (route->recall || restart) route->recall = !route->dest.patch();
+                continue;
+            }
             route->recall = false;
             if (!route->cursor.block(route->dest, *part, time, plan.rate, frame, count, offset, delay,
                                      latency, end, restart)) route->cursor.reset();

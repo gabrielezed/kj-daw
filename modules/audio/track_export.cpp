@@ -111,6 +111,29 @@ std::vector<std::uint64_t> default_export_channels(const Project& project) {
     return result;
 }
 
+std::vector<TrackExportSkip> external_midi_warnings(const Project& project, bool solo,
+                                                    std::span<const TrackId> only,
+                                                    std::span<const std::uint64_t> channels) {
+    std::vector<TrackExportSkip> result;
+    if (std::ranges::none_of(project.tracks, [](const auto& t) { return !t.midi_output.device.empty(); })) return result;
+    const auto audible = track_audibility(project);
+    const auto occurrences = source_occurrences(project, playback_max_occurrences, {});
+    for (std::size_t i = 0; i < project.tracks.size(); ++i) {
+        const auto& track = project.tracks[i];
+        if (track.midi_output.device.empty() || audible[i].muted || (solo && audible[i].soloed_out)) continue;
+        if (!only.empty() && std::ranges::find(only, track.id) == only.end()) continue;
+        if (!channels.empty() && std::ranges::find(channels, track.id.value) == channels.end() &&
+            std::ranges::find(channels, track.output.value) == channels.end()) continue;
+        const auto found = occurrences.find(track.id);
+        if (found == occurrences.end() || std::ranges::none_of(found->second, [](const auto& item) {
+            return !item.source->notes.empty() || !item.source->controls.empty();
+        })) continue;
+        result.push_back({track.id.value, false, track.name,
+                          audio_only(track.instrument) && track.regions.empty() ? "externalOnly" : "externalPartMissing"});
+    }
+    return result;
+}
+
 std::vector<TrackExportSkip> silent_channels(const Project& project) {
     auto playing = playing_tracks(project);
     auto unsoloed = project;

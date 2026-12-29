@@ -131,6 +131,7 @@ class LiveMonitor {
     std::shared_ptr<ProcessorLane> processor;
     void play(std::span<const ProcessorEvent>, std::span<float>, std::span<float>) noexcept;
 public:
+    bool external_only() const noexcept { return !tail; }
     TrackId target() const noexcept { return plan.tracks[channel]; }
     bool held() const noexcept { return performance.held(); }
     PlaybackPlan plan;
