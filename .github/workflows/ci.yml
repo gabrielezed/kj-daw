@@ -238,8 +238,9 @@ jobs:
               Select-String '^(Switch,|FAIL)' | ForEach-Object Line
           }
           if ($env:SHARD -eq 'desktop') { Get-Content .local/build/msvc-debug/held-keys-verification/held-keys.txt -ErrorAction SilentlyContinue }
-          if ($env:SHARD -eq 'desktop' -and !$code) {
-            Copy-Item .local/build/msvc-debug/desktop-verification/workflow.txt .local/reports/desktop-workflow.txt
+          if ($env:SHARD -eq 'desktop') {
+            Get-Content .local/build/msvc-debug/desktop-verification/workflow.txt -ErrorAction SilentlyContinue
+            Copy-Item .local/build/msvc-debug/desktop-verification/workflow.txt .local/reports/desktop-workflow.txt -ErrorAction SilentlyContinue
           }
           exit $code
       - name: Measure MIDI sender with a fake sink

@@ -122,7 +122,7 @@ public:
     static constexpr unsigned live_slot(unsigned slot) noexcept { return routes + slot; }
 private:
     static_assert(Capacity > 0 && std::atomic<std::uint64_t>::is_always_lock_free &&
-                  std::atomic<std::int64_t>::is_always_lock_free);
+                  std::atomic<std::int64_t>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
     struct Entry {
         std::uint64_t generation, epoch;
         std::int64_t adjustment;
@@ -352,6 +352,10 @@ public:
     }
 };
 
+// Wait on the sender thread only. The Windows implementation uses a
+// high-resolution waitable timer when the operating system supports it.
+void midi_sender_wait() noexcept;
+
 // Construct and retire off the audio thread. The callable owns the port and
 // must remain usable until the worker has flushed the ledger.
 template<class Send>
@@ -364,7 +368,7 @@ public:
             using namespace std::chrono;
             auto now = [] { return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count(); };
             while (!stop.stop_requested()) {
-                if (!outbox.dispatch(now(), sink)) std::this_thread::sleep_for(microseconds{250});
+                if (!outbox.dispatch(now(), sink)) midi_sender_wait();
             }
             outbox.cancel_clock();
             outbox.cancel();

@@ -11,9 +11,9 @@ enum class MidiClockLoop { none, pattern, recording };
 class MidiClockSchedule {
     std::uint64_t next{}, ahead{}, expected{};
     bool active{}, joining{};
-    std::int64_t first_tick{}, minimum_tick{-1};
+    std::int64_t first_tick{}, minimum_tick{-1}, short_tick{}, short_first{}, short_base{}, short_present_base{};
     std::uint64_t invalidation{};
-    bool keep_continuity{};
+    bool keep_continuity{}, present_seam{};
 
     static std::int64_t first_at(const TempoIndex& timing, std::uint64_t frame, std::int64_t step) noexcept {
         auto tick = timing.tick({frame}).value;
@@ -33,24 +33,43 @@ public:
                std::size_t offset, std::uint64_t compensation, unsigned latency,
                std::uint64_t loop_start, std::uint64_t end, MidiClockLoop loop,
                bool restart, bool& out_of_range, const std::atomic<bool>* withdrawn = nullptr) noexcept {
+        const bool short_recording = loop == MidiClockLoop::recording &&
+            timing.frame({first_at(timing, loop_start, 240)}).value >= end;
+        const auto start_tick = short_recording ? timing.tick({loop_start}).value : 0;
+        const auto end_tick = short_recording ? timing.tick({end}).value : 0;
+        if (active && short_recording && present_seam && frame == loop_start) {
+            short_present_base += end_tick - start_tick;
+            present_seam = false;
+        }
+        if (short_recording) present_seam = frame + count == end;
         if (invalidation) {
             if (!port.clock_invalidated(invalidation)) return true;
             invalidation = 0;
             const auto sent = port.last_clock_tick();
-            auto following = sent < 0 ? first_tick : sent + 40;
-            if (sent >= 0 && loop != MidiClockLoop::none && timing.frame({following}).value >= end &&
-                frame < timing.frame({sent}).value)
-                following = first_at(timing, loop_start, 40);
-            const auto current = first_at(timing, frame, 40);
-            if ((sent >= 0 && (current <= following || keep_continuity)) ||
-                (sent < 0 && port.clock_is_running())) {
+            if (short_recording) {
                 next = frame;
                 ahead = 0;
-                minimum_tick = following;
                 active = true;
                 joining = false;
+                minimum_tick = -1;
+                short_base = short_present_base;
+                short_tick = (sent < 0 ? short_first : sent + 40) - short_base;
             } else {
-                active = false;
+                auto following = sent < 0 ? first_tick : sent + 40;
+                if (sent >= 0 && loop != MidiClockLoop::none && timing.frame({following}).value >= end &&
+                    frame < timing.frame({sent}).value)
+                    following = first_at(timing, loop_start, 40);
+                const auto current = first_at(timing, frame, 40);
+                if ((sent >= 0 && (current <= following || keep_continuity)) ||
+                    (sent < 0 && port.clock_is_running())) {
+                    next = frame;
+                    ahead = 0;
+                    minimum_tick = following;
+                    active = true;
+                    joining = false;
+                } else {
+                    active = false;
+                }
             }
         }
         if (active && !restart && expected != frame) {
@@ -68,8 +87,13 @@ public:
             active = true;
             joining = true;
             first_tick = first_at(timing, frame, 240);
-            if (loop == MidiClockLoop::recording && timing.frame({first_at(timing, loop_start, 240)}).value >= end)
+            if (short_recording) {
                 joining = false;
+                short_tick = first_at(timing, frame, 40);
+                short_first = short_tick;
+                short_base = short_present_base = 0;
+                if (first_tick > 16383 * 240) out_of_range = true;
+            }
             minimum_tick = -1;
         }
         expected = frame + count;
@@ -93,9 +117,15 @@ public:
             if (!port.enqueue_clock({0xf8, 0, 0}, when, minimum_tick, epoch)) return false;
             minimum_tick += 40;
         }
+        if (short_recording && minimum_tick >= 0) short_tick = minimum_tick;
+        while (short_recording && (short_tick < start_tick ||
+               (short_tick < end_tick && timing.frame({short_tick}).value < next))) {
+            if (!port.enqueue_clock({0xf8, 0, 0}, due(0), short_base + short_tick, epoch)) return false;
+            short_tick += 40;
+        }
         while (ahead < count + advance && next < end) {
             const auto length = std::min(end - next, count + advance - ahead);
-            auto pulse_tick = first_at(timing, next, 40);
+            auto pulse_tick = short_recording ? short_tick : first_at(timing, next, 40);
             if (joining && first_tick <= 16383 * 240) pulse_tick = std::max(pulse_tick, first_tick);
             if (minimum_tick >= 0) pulse_tick = std::max(pulse_tick, minimum_tick);
             while (true) {
@@ -112,10 +142,11 @@ public:
                     } else out_of_range = true;
                     joining = false;
                 }
-                if (!port.enqueue_clock({0xf8, 0, 0}, when, pulse_tick, epoch)) return false;
+                if (!port.enqueue_clock({0xf8, 0, 0}, when, short_recording ? short_base + pulse_tick : pulse_tick, epoch)) return false;
                 minimum_tick = -1;
                 pulse_tick += 40;
             }
+            if (short_recording) short_tick = pulse_tick;
             ahead += length;
             next += length;
             if (next == end) {
@@ -123,16 +154,20 @@ public:
                     if (!push({0xfc, 0, 0}, due(ahead))) return false;
                     break;
                 }
-                const auto start_tick = timing.tick({loop_start}).value;
-                const auto end_tick = timing.tick({end}).value;
+                const auto seam_start_tick = timing.tick({loop_start}).value;
+                const auto seam_end_tick = timing.tick({end}).value;
                 const auto first_sixteenth = first_at(timing, loop_start, 240);
                 const bool short_loop = timing.frame({first_sixteenth}).value >= end;
-                if (loop == MidiClockLoop::pattern && (end_tick - start_tick) % 240 != 0) {
+                if (loop == MidiClockLoop::pattern && (seam_end_tick - seam_start_tick) % 240 != 0) {
                     if (!push({0xfc, 0, 0}, due(ahead)) || !push({0xfa, 0, 0}, due(ahead))) return false;
                 } else if (loop == MidiClockLoop::recording && !short_loop) {
                     if (!push({0xfc, 0, 0}, due(ahead))) return false;
                     joining = true;
                     first_tick = first_sixteenth;
+                }
+                if (short_recording) {
+                    short_tick -= seam_end_tick - seam_start_tick;
+                    short_base += seam_end_tick - seam_start_tick;
                 }
                 if (minimum_tick >= 0 && timing.frame({minimum_tick}).value >= end)
                     minimum_tick = first_at(timing, loop_start, 40);

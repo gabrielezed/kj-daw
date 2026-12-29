@@ -424,8 +424,8 @@ TEST_CASE("Clock grid follows stepped and ramped tempo without accumulated round
                          static_cast<unsigned>(length), rate);
             queued &= schedule.block(port, timing, time, rate, offset, frame, length, 0, 256, 128,
                                      0, end, MidiClockLoop::none, false, warning);
-            // Acknowledge any cancellation before consuming the fake port.
-            port.dispatch(0, [&](auto p) { send(p, 0); });
+            // Only the initial publication changes the epoch in this run.
+            if (frame == 0) port.dispatch(0, [&](auto p) { send(p, 0); });
             while (const auto when = port.next_clock_deadline())
                 port.dispatch(*when, [&](auto p) { send(p, *when); });
         }
@@ -478,6 +478,8 @@ TEST_CASE("Clock-only ports shift pending messages on late callbacks", "[unit][m
     MidiRouting::Connections ports{{"a", {clock_port, 20, true}}, {"b", {silent_port, -50, false}}};
     auto table = routing.prepare(song, ports, nullptr);
     REQUIRE(table->empty());
+    const auto unchanged = routing.prepare(song, ports, table.get());
+    CHECK(*table == *unchanged);
     routing.begin(table.get(), 1000000, 128, 48000, true);
     routing.render(plan, 0, 128, 0, 256, 128, plan.frames, true, 0, 1);
     routing.finish();
@@ -511,7 +513,7 @@ TEST_CASE("Pattern and recording loop seams send their specified transport messa
     using namespace kj;
     const TempoPoint tempo{{1}, {}, 120000};
     const TempoIndex timing({&tempo, 1}, 48000);
-    const auto run = [&](MidiClockLoop kind, std::int64_t start_tick, std::int64_t end_tick) {
+    const auto run = [&](MidiClockLoop kind, std::int64_t start_tick, std::int64_t end_tick, unsigned loops = 2) {
         MidiOutbox<> port;
         MidiClockSchedule schedule;
         MidiPresentationTime time;
@@ -521,8 +523,8 @@ TEST_CASE("Pattern and recording loop seams send their specified transport messa
         const auto length = end - start;
         std::uint64_t cursor = start, elapsed{};
         bool warning{};
-        while (elapsed < length * 2 + length / 2) {
-            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>({128, end - cursor, length * 2 + length / 2 - elapsed}));
+        while (elapsed < length * loops + length / 2) {
+            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>({128, end - cursor, length * loops + length / 2 - elapsed}));
             time.observe(1000000 + elapsed * 1000000 / 48000, static_cast<unsigned>(count), 48000);
             CHECK(schedule.block(port, timing, time, 48000, 0, cursor, count, 0, 0, 0,
                                  start, end, kind, false, warning));
@@ -555,6 +557,11 @@ TEST_CASE("Pattern and recording loop seams send their specified transport messa
     CHECK(count(short_loop, 0xfa) == 0);
     CHECK(count(short_loop, 0xfb) == 0);
     CHECK(count(short_loop, 0xfc) == 0);
+    const auto tiny = run(MidiClockLoop::recording, 1, 4, 20);
+    CHECK(count(tiny, 0xf8) == 1);
+    CHECK(count(tiny, 0xf2) == 0);
+    CHECK(count(tiny, 0xfb) == 0);
+    CHECK(count(tiny, 0xfc) == 0);
 }
 
 TEST_CASE("Graph rebuild and contiguous tempo replacement keep the clock transport running", "[unit][midi-clock]") {
@@ -805,4 +812,114 @@ TEST_CASE("A noncontiguous tempo replacement stops and resumes at a representabl
     CHECK(sent[3] == MidiPacket{0xf2, 1, 0});
     CHECK(sent[4] == MidiPacket{0xfb, 0, 0});
     CHECK(sent[5] == MidiPacket{0xf8, 0, 0});
+}
+
+TEST_CASE("Count-in produces no clock until the first playback block", "[unit][midi-clock]") {
+    using namespace kj;
+    Project song{"Clock", 120000, 1, {}};
+    const TempoPoint tempo{{1}, {}, 120000};
+    PlaybackPlan plan{48000, TempoIndex({&tempo, 1}, 48000), {9600}, 240000, {}, {}, {}};
+    auto port = std::make_shared<MidiOutbox<>>();
+    MidiRouting routing;
+    MidiRouting::Connections ports{{"x", {port, 0, true}}};
+    auto table = routing.prepare(song, ports, nullptr);
+    std::vector<MidiPacket> sent;
+    const auto drain = [&] { while (port->dispatch(2000000, [&](auto p) { sent.push_back(p); })) {} };
+    for (unsigned i = 0; i < 8; ++i) {
+        routing.begin(table.get(), 1000000 + i * 10000, 480, 48000, true);
+        routing.finish();
+        drain();
+    }
+    CHECK(sent.empty());
+    routing.begin(table.get(), 1080000, 480, 48000, true);
+    routing.render(plan, 0, 480, 0, 0, 0, plan.frames, true, 0, 1);
+    routing.finish();
+    drain();
+    CHECK(sent == std::vector<MidiPacket>{{0xfa, 0, 0}, {0xf8, 0, 0}});
+}
+
+TEST_CASE("A timed song end keeps the last pulse and Stop on the audio timeline", "[unit][midi-clock]") {
+    using namespace kj;
+    const TempoPoint tempo{{1}, {}, 120000};
+    TempoIndex timing({&tempo, 1}, 48000);
+    MidiClockSchedule schedule;
+    MidiPresentationTime time;
+    MidiOutbox<> port;
+    std::vector<std::pair<MidiPacket, std::int64_t>> sent;
+    bool warning{};
+    const std::uint64_t end = 2100;
+    for (std::uint64_t frame = 0; frame < end; frame += 128) {
+        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(128, end - frame));
+        time.observe(1000000 + frame * 1000000 / 48000, static_cast<unsigned>(count), 48000);
+        REQUIRE(schedule.block(port, timing, time, 48000, 20, frame, count, 0, 256, 128, 0, end,
+                               MidiClockLoop::none, false, warning));
+        port.dispatch(0, [&](auto p) { sent.emplace_back(p, 0); });
+        while (const auto when = port.next_clock_deadline())
+            port.dispatch(*when, [&](auto p) { sent.emplace_back(p, *when); });
+    }
+    REQUIRE(sent.size() == 5);
+    CHECK(sent[3].first == MidiPacket{0xf8, 0, 0});
+    CHECK(sent[4].first == MidiPacket{0xfc, 0, 0});
+    CHECK(std::abs(sent[4].second - (1020000 + std::llround((2100.0 + 384) * 1000000 / 48000))) <= 2);
+}
+
+TEST_CASE("A graph change preserves clock phase across very short recording loops", "[unit][midi-clock]") {
+    using namespace kj;
+    const TempoPoint tempo{{1}, {}, 120000};
+    const TempoIndex timing({&tempo, 1}, 48000);
+    const auto start = timing.frame({1}).value;
+    const auto end = timing.frame({4}).value;
+    const auto length = end - start;
+    const auto run = [&](bool replace) {
+        MidiOutbox<> port;
+        MidiClockSchedule schedule;
+        MidiPresentationTime time;
+        std::vector<std::int64_t> pulses;
+        bool warning{};
+        for (std::uint64_t pass = 0; pass < 25; ++pass) {
+            time.observe(1000000 + pass * length * 1000000 / 48000, static_cast<unsigned>(length), 48000);
+            if (replace && pass == 10) schedule.retime(port, true);
+            REQUIRE(schedule.block(port, timing, time, 48000, 0, start, static_cast<std::size_t>(length), 0,
+                                   0, 0, start, end, MidiClockLoop::recording, false, warning));
+            // Hold the acknowledgement over two wraps to exercise the audio
+            // producer running ahead of a busy sender.
+            if (replace && pass >= 10 && pass < 12) continue;
+            port.dispatch(0, [&](auto) {});
+            while (const auto when = port.next_clock_deadline())
+                port.dispatch(*when, [&](auto p) { if (p.status == 0xf8) pulses.push_back(*when); });
+        }
+        CHECK_FALSE(warning);
+        return pulses;
+    };
+    const auto baseline = run(false);
+    const auto replaced = run(true);
+    REQUIRE(baseline.size() == 1);
+    REQUIRE(replaced.size() == baseline.size());
+    CHECK(std::abs(baseline[0] - replaced[0]) <= 1);
+}
+
+TEST_CASE("Switching one clock off stops only that port", "[unit][midi-clock]") {
+    using namespace kj;
+    Project song{"Clock", 120000, 1, {}};
+    const TempoPoint tempo{{1}, {}, 120000};
+    PlaybackPlan plan{48000, TempoIndex({&tempo, 1}, 48000), {9600}, 240000, {}, {}, {}};
+    auto first = std::make_shared<MidiOutbox<>>();
+    auto second = std::make_shared<MidiOutbox<>>();
+    MidiRouting routing;
+    MidiRouting::Connections ports{{"a", {first, 0, true}}, {"b", {second, 0, true}}};
+    auto table = routing.prepare(song, ports, nullptr);
+    routing.begin(table.get(), 1000000, 128, 48000, true);
+    routing.render(plan, 0, 128, 0, 0, 0, plan.frames, true, 0, 1);
+    routing.finish();
+    std::vector<MidiPacket> a, b;
+    const auto drain = [](auto& port, auto& sent) { while (port.dispatch(2000000, [&](auto p) { sent.push_back(p); })) {} };
+    drain(*first, a);
+    drain(*second, b);
+    ports.at("a").clock = false;
+    table = routing.prepare(song, ports, table.get());
+    drain(*first, a);
+    drain(*second, b);
+    CHECK(std::ranges::count(a, MidiPacket{0xfc, 0, 0}) == 1);
+    CHECK(std::ranges::count(b, MidiPacket{0xfc, 0, 0}) == 0);
+    CHECK(std::ranges::count(b, MidiPacket{0xfa, 0, 0}) == 1);
 }

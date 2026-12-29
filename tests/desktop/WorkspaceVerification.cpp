@@ -2353,6 +2353,16 @@ void Workspace::verify_settings(const juce::File& run) {
             require(entry && entry->getBoolAttribute("clock") && entry->getIntAttribute("offset") == 17 &&
                         !entry->getBoolAttribute("enabled"), "Changing clock lost other output settings");
         }
+        auto* midi_offset = control<juce::Slider>(panel, "MIDI output offset");
+        require(midi_offset != nullptr, "MIDI output offset is missing");
+        midi_offset->setValue(23, juce::sendNotificationSync);
+        click(*host, "Out: Test output");
+        {
+            const auto xml = prefs.getXmlValue("midiOutputs");
+            const auto* entry = xml ? xml->getFirstChildElement() : nullptr;
+            require(entry && entry->getBoolAttribute("clock") && entry->getIntAttribute("offset") == 23 &&
+                        entry->getBoolAttribute("enabled"), "Changing output or offset lost Send clock");
+        }
         {
             MidiOutputs reopened;
             reopened.start(&prefs);
@@ -2360,7 +2370,7 @@ void Workspace::verify_settings(const juce::File& run) {
                 reopened.sync(project);
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
-            require(reopened.rows.size() == 1 && reopened.rows[0].clock && reopened.rows[0].offset == 17,
+            require(reopened.rows.size() == 1 && reopened.rows[0].clock && reopened.rows[0].enabled && reopened.rows[0].offset == 23,
                     "Send clock was not restored");
         }
         click(*host, "Restore Defaults");
