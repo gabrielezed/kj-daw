@@ -31,10 +31,8 @@ private:
         std::atomic<std::uint64_t>* last;
         void operator()(MidiPacket packet) {
             const auto time = micros();
-            if (packet.status < 0xf0) {
-                last->store(time);
-                echo->remember(packet, time);
-            }
+            if (packet.status != 0xf8) last->store(time);
+            if (packet.status < 0xf0) echo->remember(packet, time);
             const juce::uint8 bytes[]{packet.status, packet.first, packet.second};
             device->sendMessageNow(juce::MidiMessage(bytes, static_cast<int>(packet.size())));
         }

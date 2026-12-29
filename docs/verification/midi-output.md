@@ -38,6 +38,9 @@ Clock tests compare pulse counts and deadlines against the tempo map at 44.1 and
 | 5ba1765d | Windows sender, fake sink before the high-resolution wait | PASS, median 7,868 µs, p99 15,469 µs, maximum 15,488 µs |
 | 5ba1765d | Windows desktop workflow | FAIL, diagnostic file was not included in the initial job log |
 | 1ea71de2 | Windows compile | FAIL, MSVC rejected a static member in a local timer class. Corrected in the following revision. |
+| 2b8c6360 | Linux sender, fake sink | PASS, median 47 µs, p99 287 µs, maximum 297 µs |
+| 2b8c6360 | Windows sender, fake sink with high-resolution wait | PASS, median 299 µs, p99 555 µs, maximum 563 µs |
+| 2b8c6360 | Windows desktop workflow | FAIL, the settings test assumed only one output was enumerated. The following revision identifies its synthetic output explicitly. |
 | 5ba1765d | Windows real driver, MIDI cables, drum machine and listening | NOT RUN |
 
 ## Owner checklist

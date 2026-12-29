@@ -163,7 +163,11 @@ private:
         }
         void pop() noexcept { head.fetch_add(1, std::memory_order_release); }
     } clock;
-    std::atomic<std::uint64_t> clock_epoch{}, clock_stop{}, clock_ack{};
+    // The high half is the queue epoch and the low half counts stops.
+    // Publishing both in one word prevents a concurrent invalidation from
+    // acknowledging a stop that has not yet invalidated the queue.
+    static constexpr std::uint64_t clock_change = std::uint64_t{1} << 32;
+    std::atomic<std::uint64_t> clock_epoch{}, clock_ack{};
     std::atomic<std::int64_t> clock_last_tick{-1};
     std::atomic<std::int64_t> clock_adjustment{};
     std::uint64_t clock_observed{}, stop_observed{};
@@ -235,11 +239,10 @@ public:
         return false;
     }
 
-    void cancel_clock() noexcept {
-        clock_stop.fetch_add(1, std::memory_order_relaxed);
-        clock_epoch.fetch_add(1, std::memory_order_release);
+    void cancel_clock() noexcept { clock_epoch.fetch_add(clock_change + 1, std::memory_order_acq_rel); }
+    std::uint64_t invalidate_clock() noexcept {
+        return clock_epoch.fetch_add(clock_change, std::memory_order_acq_rel) + clock_change;
     }
-    std::uint64_t invalidate_clock() noexcept { return clock_epoch.fetch_add(1, std::memory_order_acq_rel) + 1; }
     bool clock_invalidated(std::uint64_t epoch) const noexcept { return clock_ack.load(std::memory_order_acquire) >= epoch; }
     std::int64_t last_clock_tick() const noexcept { return clock_last_tick.load(std::memory_order_acquire); }
     bool clock_is_running() const noexcept { return clock_running.load(std::memory_order_acquire); }
@@ -268,7 +271,7 @@ public:
     bool dispatch(std::int64_t now, Send&& send) {
         const auto clock_current = clock_epoch.load(std::memory_order_acquire);
         if (clock_observed != clock_current) {
-            const auto stop = clock_stop.load(std::memory_order_acquire);
+            const auto stop = clock_current & 0xffffffffu;
             if (stop_observed != stop) {
                 if (clock_running) send(MidiPacket{0xfc, 0, 0});
                 clock_running = false;
@@ -285,6 +288,7 @@ public:
                 const auto packet = pulse->packet;
                 const auto tick = pulse->tick;
                 clock.pop();
+                if (clock_epoch.load(std::memory_order_acquire) != clock_current) return true;
                 if (packet.status != 0xfc || clock_running) {
                     send(packet);
                     if (packet.status == 0xfa || packet.status == 0xfb) clock_running = true;

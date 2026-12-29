@@ -2338,45 +2338,48 @@ void Workspace::verify_settings(const juce::File& run) {
         saved->setAttribute("offset", 17);
         prefs.setValue("midiOutputs", &old_outputs);
         host->transport.midi.outputs.start(&prefs);
-        for (int attempt = 0; attempt < 100 && host->transport.midi.outputs.rows.empty(); ++attempt) {
+        auto& output_rows = host->transport.midi.outputs.rows;
+        const auto find_test_output = [&] { return std::ranges::find(output_rows, std::string("test"), &MidiOutputs::Row::id); };
+        for (int attempt = 0; attempt < 100 && find_test_output() == output_rows.end(); ++attempt) {
             host->transport.midi.outputs.sync(project);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        require(host->transport.midi.outputs.rows.size() == 1 && !host->transport.midi.outputs.rows[0].clock &&
-                    host->transport.midi.outputs.rows[0].offset == 17, "An old output setting did not default clock to off");
+        require(find_test_output() != output_rows.end() && !find_test_output()->clock &&
+                    find_test_output()->offset == 17, "An old output setting did not default clock to off");
         panel.sync();
-        require(!lit(*host, "Send clock"), "Send clock starts enabled");
-        click(*host, "Send clock");
+        require(!lit(*host, "Send clock for Test output"), "Send clock starts enabled");
+        click(*host, "Send clock for Test output");
         {
             const auto xml = prefs.getXmlValue("midiOutputs");
-            const auto* entry = xml ? xml->getFirstChildElement() : nullptr;
+            const auto* entry = xml ? xml->getChildByAttribute("id", "test") : nullptr;
             require(entry && entry->getBoolAttribute("clock") && entry->getIntAttribute("offset") == 17 &&
                         !entry->getBoolAttribute("enabled"), "Changing clock lost other output settings");
         }
-        auto* midi_offset = control<juce::Slider>(panel, "MIDI output offset");
+        auto* midi_offset = control<juce::Slider>(panel, "MIDI output offset for Test output");
         require(midi_offset != nullptr, "MIDI output offset is missing");
         midi_offset->setValue(23, juce::sendNotificationSync);
         click(*host, "Out: Test output");
         {
             const auto xml = prefs.getXmlValue("midiOutputs");
-            const auto* entry = xml ? xml->getFirstChildElement() : nullptr;
+            const auto* entry = xml ? xml->getChildByAttribute("id", "test") : nullptr;
             require(entry && entry->getBoolAttribute("clock") && entry->getIntAttribute("offset") == 23 &&
                         entry->getBoolAttribute("enabled"), "Changing output or offset lost Send clock");
         }
         {
             MidiOutputs reopened;
             reopened.start(&prefs);
-            for (int attempt = 0; attempt < 100 && reopened.rows.empty(); ++attempt) {
+            const auto find_reopened = [&] { return std::ranges::find(reopened.rows, std::string("test"), &MidiOutputs::Row::id); };
+            for (int attempt = 0; attempt < 100 && find_reopened() == reopened.rows.end(); ++attempt) {
                 reopened.sync(project);
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
-            require(reopened.rows.size() == 1 && reopened.rows[0].clock && reopened.rows[0].enabled && reopened.rows[0].offset == 23,
-                    "Send clock was not restored");
+            require(find_reopened() != reopened.rows.end() && find_reopened()->clock && find_reopened()->enabled &&
+                        find_reopened()->offset == 23, "Send clock was not restored");
         }
         click(*host, "Restore Defaults");
         {
             const auto xml = prefs.getXmlValue("midiOutputs");
-            const auto* entry = xml ? xml->getFirstChildElement() : nullptr;
+            const auto* entry = xml ? xml->getChildByAttribute("id", "test") : nullptr;
             require(entry && !entry->getBoolAttribute("clock") && entry->getIntAttribute("offset") == 0,
                     "Restoring MIDI defaults did not turn clock off");
         }

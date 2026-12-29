@@ -54,6 +54,7 @@ public:
 private:
     Table* current{};
     MidiPresentationTime time;
+    std::int64_t pending_clock_shift{}; // Audio thread only.
     std::atomic<bool> reset{}, clock_reset{};
     std::atomic<std::uint64_t> retired_through{};
     bool was_playing{}, conflicting{};
@@ -153,9 +154,17 @@ public:
         const bool reset_clock = clock_reset.exchange(false) || (was_playing && !playing && !ended);
         const bool ending = was_playing && ended;
         was_playing = playing;
-        if (current) for (auto& clock : current->clocks) {
-            if (jump && !reset_clock) clock->endpoint->shift_clock(time.adjustment());
-            if (reset_clock) { clock->endpoint->cancel_clock(); clock->cursor.reset(); }
+        if (jump) pending_clock_shift += time.adjustment();
+        if (!current) {
+            if (clear) reset.store(true);
+            if (reset_clock) clock_reset.store(true);
+        }
+        if (current) {
+            for (auto& clock : current->clocks) {
+                if (!reset_clock && pending_clock_shift) clock->endpoint->shift_clock(pending_clock_shift);
+                if (reset_clock) { clock->endpoint->cancel_clock(); clock->cursor.reset(); }
+            }
+            pending_clock_shift = 0;
         }
         if (current) for (auto& route : *current) {
             if (jump && !clear) route->dest.port->shift(route->dest.slot, time.adjustment());

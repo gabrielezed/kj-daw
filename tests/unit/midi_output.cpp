@@ -410,10 +410,12 @@ TEST_CASE("Clock grid follows stepped and ramped tempo without accumulated round
         bool warning{}, match = true, queued = true;
         std::int64_t index{};
         unsigned starts{}, stops{};
+        std::int64_t start_time{}, first_pulse{};
         auto send = [&](MidiPacket p, std::int64_t actual) {
-            if (p.status == 0xfa) ++starts;
+            if (p.status == 0xfa) { ++starts; start_time = actual; }
             if (p.status == 0xfc) ++stops;
             if (p.status != 0xf8) return;
+            if (index == 0) first_pulse = actual;
             const auto frame = timing.frame({40 * index++}).value;
             const auto expected = 1000000 + std::llround(static_cast<double>(frame + 384) * 1000000 / rate) + offset * 1000;
             match &= std::abs(actual - expected) <= static_cast<std::int64_t>(1000000 / rate + 2);
@@ -434,6 +436,7 @@ TEST_CASE("Clock grid follows stepped and ramped tempo without accumulated round
         CHECK(index == last_tick / 40 + 1);
         CHECK(match);
         CHECK(starts == 1);
+        CHECK(first_pulse - start_time == 1000);
         CHECK(stops == 1);
         CHECK_FALSE(warning);
     }
@@ -548,6 +551,11 @@ TEST_CASE("Pattern and recording loop seams send their specified transport messa
     CHECK(count(uneven, 0xfa) == 3);
     CHECK(count(uneven, 0xfc) == 2);
     CHECK(count(uneven, 0xf8) == 18);
+    const auto from_zero = run(MidiClockLoop::recording, 0, 240);
+    CHECK(count(from_zero, 0xfa) == 1);
+    CHECK(count(from_zero, 0xf2) == 2);
+    CHECK(count(from_zero, 0xfb) == 2);
+    CHECK(count(from_zero, 0xfc) == 2);
     const auto recording = run(MidiClockLoop::recording, 101, 500);
     CHECK(count(recording, 0xf2) == 3);
     CHECK(count(recording, 0xfb) == 3);
@@ -950,4 +958,132 @@ TEST_CASE("Immediate stop withdraws the in-flight clock route", "[unit][midi-clo
     CHECK(std::ranges::count(sent, MidiPacket{0xfc, 0, 0}) == 1);
     auto fresh = routing.prepare(song, ports, table.get());
     CHECK(*fresh != *table);
+}
+
+TEST_CASE("A missed routing handover preserves a pending clock correction and pulse", "[unit][midi-clock]") {
+    using namespace kj;
+    Project song{"Clock", 120000, 1, {}};
+    const TempoPoint tempo{{1}, {}, 120000};
+    PlaybackPlan plan{48000, TempoIndex({&tempo, 1}, 48000), {9600}, 240000, {}, {}, {}};
+    auto port = std::make_shared<MidiOutbox<>>();
+    MidiRouting routing;
+    MidiRouting::Connections ports{{"x", {port, 20, true}}};
+    auto table = routing.prepare(song, ports, nullptr);
+    std::vector<MidiPacket> sent;
+    const auto drain = [&](std::int64_t now) { while (port->dispatch(now, [&](auto p) { sent.push_back(p); })) {} };
+    routing.begin(table.get(), 1000000, 128, 48000, true);
+    routing.render(plan, 0, 128, 0, 0, 0, plan.frames, true, 0, 1);
+    routing.finish();
+    port->dispatch(0, [&](auto p) { sent.push_back(p); });
+    REQUIRE(port->next_clock_deadline());
+    const auto first = *port->next_clock_deadline();
+    routing.begin(nullptr, 1005667, 128, 48000, true);
+    routing.finish();
+    routing.begin(table.get(), 1008334, 128, 48000, true);
+    routing.render(plan, 256, 128, 0, 0, 0, plan.frames, false, 0, 1);
+    routing.finish();
+    REQUIRE(port->next_clock_deadline());
+    CHECK(*port->next_clock_deadline() - first == 3000);
+    for (std::uint64_t frame = 384; frame < 896; frame += 128) {
+        routing.begin(table.get(), 1003000 + frame * 1000000 / 48000, 128, 48000, true);
+        routing.render(plan, frame, 128, 0, 0, 0, plan.frames, false, 0, 1);
+        routing.finish();
+    }
+    routing.begin(nullptr, 1021667, 128, 48000, true);
+    routing.finish();
+    routing.begin(table.get(), 1024334, 128, 48000, true);
+    routing.render(plan, 1024, 128, 0, 0, 0, plan.frames, false, 0, 1);
+    routing.finish();
+    drain(2000000);
+    CHECK(std::ranges::count(sent, MidiPacket{0xfa, 0, 0}) == 1);
+    CHECK(std::ranges::count(sent, MidiPacket{0xf8, 0, 0}) == 2);
+    CHECK(std::ranges::count(sent, MidiPacket{0xfc, 0, 0}) == 0);
+}
+
+TEST_CASE("Closing a real sender stops a running receiver exactly once", "[unit][midi-clock]") {
+    using namespace std::chrono_literals;
+    std::atomic<unsigned> starts{}, stops{};
+    {
+        kj::MidiSender sender([&](kj::MidiPacket p) {
+            if (p.status == 0xfa) starts.fetch_add(1);
+            if (p.status == 0xfc) stops.fetch_add(1);
+        });
+        REQUIRE(sender.producer().enqueue_clock({0xfa, 0, 0}, 0));
+        const auto limit = std::chrono::steady_clock::now() + 2s;
+        while (!starts.load() && std::chrono::steady_clock::now() < limit) std::this_thread::sleep_for(1ms);
+        REQUIRE(starts.load() == 1);
+    }
+    CHECK(stops.load() == 1);
+}
+
+TEST_CASE("Stop requests survive concurrent clock plan invalidations", "[unit][midi-clock]") {
+    kj::MidiOutbox<8> port;
+    std::vector<kj::MidiPacket> events;
+    const auto drain = [&] { while (port.dispatch(100, [&](auto p) { events.push_back(p); })) {} };
+    REQUIRE(port.enqueue_clock({0xfa, 0, 0}, 1));
+    drain();
+    port.invalidate_clock();
+    port.cancel_clock();
+    const auto revision = port.invalidate_clock();
+    drain();
+    CHECK(port.clock_invalidated(revision));
+    CHECK(std::ranges::count(events, kj::MidiPacket{0xfc, 0, 0}) == 1);
+    REQUIRE(port.enqueue_clock({0xfa, 0, 0}, 2));
+    drain();
+    port.cancel_clock();
+    port.invalidate_clock();
+    drain();
+    CHECK(std::ranges::count(events, kj::MidiPacket{0xfc, 0, 0}) == 2);
+}
+
+TEST_CASE("Entering a short recording loop preserves the running clock phase", "[unit][midi-clock]") {
+    using namespace kj;
+    const TempoPoint tempo{{1}, {}, 120000};
+    const TempoIndex timing({&tempo, 1}, 48000);
+    MidiPresentationTime time;
+    MidiOutbox<> port;
+    MidiClockSchedule schedule;
+    std::vector<MidiPacket> sent;
+    bool warning{};
+    time.observe(1000000, 25, 48000);
+    REQUIRE(schedule.block(port, timing, time, 48000, 0, 0, 25, 0, 0, 0, 0, 240000,
+                           MidiClockLoop::none, false, warning));
+    while (port.dispatch(2000000, [&](auto p) { sent.push_back(p); })) {}
+    const auto start = timing.frame({1}).value, end = timing.frame({4}).value, length = end - start;
+    for (std::uint64_t pass = 0; pass < 20; ++pass) {
+        time.observe(1000000 + (25 + pass * length) * 1000000 / 48000, static_cast<unsigned>(length), 48000);
+        REQUIRE(schedule.block(port, timing, time, 48000, 0, start, static_cast<std::size_t>(length), 0,
+                               0, 0, start, end, MidiClockLoop::recording, false, warning));
+        while (port.dispatch(2000000, [&](auto p) { sent.push_back(p); })) {}
+    }
+    CHECK(std::ranges::count(sent, MidiPacket{0xfa, 0, 0}) == 1);
+    CHECK(std::ranges::count(sent, MidiPacket{0xf8, 0, 0}) == 2);
+    CHECK(std::ranges::count(sent, MidiPacket{0xfc, 0, 0}) == 0);
+}
+
+TEST_CASE("Clock continues through an audio tail beyond the last project tick", "[unit][midi-clock]") {
+    using namespace kj;
+    const TempoPoint tempo{{1}, {}, 120000};
+    const TempoIndex timing({&tempo, 1}, 48000);
+    const auto boundary = timing.frame({max_tick}).value;
+    const auto first = boundary - 1000, end = boundary + 48000;
+    MidiPresentationTime time;
+    MidiClockSchedule schedule;
+    MidiOutbox<> port;
+    bool warning{}, queued = true;
+    std::vector<std::int64_t> pulses;
+    for (auto frame = first; frame < end; frame += 128) {
+        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(128, end - frame));
+        time.observe(1000000 + (frame - first) * 1000000 / 48000, static_cast<unsigned>(count), 48000);
+        queued &= schedule.block(port, timing, time, 48000, 0, frame, count, 0, 0, 0, 0, end,
+                                 MidiClockLoop::none, false, warning);
+        if (frame == first) port.dispatch(0, [](auto) {});
+        while (const auto when = port.next_clock_deadline())
+            port.dispatch(*when, [&](auto p) { if (p.status == 0xf8) pulses.push_back(*when); });
+    }
+    CHECK(queued);
+    CHECK(warning);
+    REQUIRE(pulses.size() == 49);
+    for (std::size_t i = 1; i < pulses.size(); ++i)
+        CHECK(std::abs((pulses[i] - pulses[i-1]) - 20833) <= 2);
 }

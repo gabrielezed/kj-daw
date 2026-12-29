@@ -58,11 +58,12 @@ public:
                 "Negative sends earlier. Monitoring through KJ adds a round trip.";
             auto& control = *switches.emplace_back(std::make_unique<SettingsSwitch>(theme, "Out: " + juce::String(item.name), hint));
             auto& clock = *clock_switches.emplace_back(std::make_unique<SettingsSwitch>(theme, "Send clock", "Follow KJ tempo and transport on this output."));
+            clock.lamp.setTitle("Send clock for " + juce::String(item.name));
             clock.lamp.setToggleState(item.clock, juce::dontSendNotification);
             auto& knob = *offsets.emplace_back(std::make_unique<juce::Slider>());
             knob.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
             knob.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 74, 18);
-            knob.setTitle("MIDI output offset");
+            knob.setTitle("MIDI output offset for " + juce::String(item.name));
             knob.setRange(-250, 250, 1);
             knob.setTextValueSuffix(" ms");
             knob.setValue(item.offset, juce::dontSendNotification);
