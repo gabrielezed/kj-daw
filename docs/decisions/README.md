@@ -107,6 +107,7 @@
 | [ADR-105](0105-device-labels.md) | Labels for settings that KJ cannot read, with a mark when they may be old, format 34 | Proposed, implemented, #244 |
 | [ADR-106](0106-midi-recording.md) | MIDI recording on the audio clock | Proposed, #170 and #253 |
 | [ADR-110](0110-fit-rhythm-and-candidates.md) | Rhythm fit for unpitched material, Wave Synth written notes and multi-candidate comparison | Proposed, implemented, #225 |
+| [ADR-111](0111-audio-export-formats.md) | Audio export formats (FLAC, OGG Vorbis and MP3), pinned encoders and single-pass tail hold-back | Proposed, implemented, #255 |
 | [ADR-115](0115-sample-library.md) | A library of the user's sounds, in their own folders, with one permission for agents | Proposed, first part implemented, #249 |
 | [ADR-116](0116-detected-tags-of-library-sounds.md) | Kind, class, root, key and tempo of library sounds with measured confidence, corrections and filters | Proposed, implemented, #249 |
 | [ADR-117](0117-punch-and-loop-recording.md) | Punch and loop recording in the time selection, every pass a take of one item | Proposed, implemented, #197 |

@@ -34,12 +34,28 @@ struct RenderSettings {
         if (std::ranges::find(rates, rate) != rates.end()) sample_rate = static_cast<unsigned>(rate);
         try {
             WaveExportOptions stored{.dither = store.getBoolValue("renderDither", true), .measure = true};
+            stored.format = parse_audio_file_format(store.getValue("renderFileFormat", "wav").toStdString());
             stored.samples = parse_wave_samples(store.getValue("renderSamples", "pcm16").toStdString());
             stored.tail = parse_wave_tail(store.getValue("renderTail", "trim").toStdString());
             stored.silence_db = store.getIntValue("renderSilenceDb", wave_silence_default_db);
-            if (stored.samples == WaveSamples::float32) stored.dither = false;
+            if (stored.format == AudioFileFormat::flac && stored.samples == WaveSamples::float32) stored.samples = WaveSamples::pcm24;
+            if (stored.format == AudioFileFormat::ogg) {
+                stored.samples = WaveSamples::pcm16;
+                stored.dither = false;
+                stored.quality = std::clamp(store.getIntValue("renderQuality", vorbis_quality_default),
+                                            vorbis_quality_min, vorbis_quality_max);
+            } else if (stored.format == AudioFileFormat::mp3) {
+                stored.samples = WaveSamples::pcm16;
+                stored.dither = false;
+                const auto stored_kbps = static_cast<unsigned>(store.getIntValue("renderBitrateKbps", static_cast<int>(mp3_bitrate_default_kbps)));
+                stored.bitrate_kbps = std::ranges::find(mp3_bitrates_kbps, stored_kbps) != mp3_bitrates_kbps.end()
+                    ? stored_kbps : mp3_bitrate_default_kbps;
+                if (std::ranges::find(mp3_sample_rates, sample_rate) == mp3_sample_rates.end()) sample_rate = 48'000;
+            } else if (stored.samples == WaveSamples::float32) {
+                stored.dither = false;
+            }
             if (stored.tail == WaveTail::automatic) stored.tail = WaveTail::trim;
-            validate_wave_options(stored, true);
+            validate_wave_options(stored, true, sample_rate);
             options = stored;
         } catch (const Error&) {} // Settings of another version keep their defaults.
         existing = static_cast<Existing>(std::clamp(store.getIntValue("renderExisting", 0), 0, 2));
@@ -51,7 +67,10 @@ struct RenderSettings {
     void save(juce::PropertiesFile& store) const {
         const auto text = [](std::string_view value) { return juce::String(std::string(value)); };
         store.setValue("renderRate", static_cast<int>(sample_rate));
+        store.setValue("renderFileFormat", text(audio_file_format_name(options.format)));
         store.setValue("renderSamples", text(wave_samples_name(options.samples)));
+        store.setValue("renderQuality", options.quality.value_or(vorbis_quality_default));
+        store.setValue("renderBitrateKbps", static_cast<int>(options.bitrate_kbps.value_or(mp3_bitrate_default_kbps)));
         store.setValue("renderDither", options.dither);
         store.setValue("renderTail", text(wave_tail_name(options.tail)));
         store.setValue("renderSilenceDb", options.silence_db);
@@ -67,12 +86,14 @@ struct RenderSettings {
 // export and shows its estimate, progress and measurements. The workspace starts and cancels the work.
 class RenderPanel final : public juce::Component {
 public:
-    static constexpr int panel_width = 660, panel_height = 630, tracks_width = 290;
+    static constexpr int panel_width = 660, panel_height = 666, tracks_width = 290;
 
     RenderPanel(Theme& appearance, RenderSettings initial)
         : settings(std::move(initial)), theme(appearance), back(appearance),
           solo(appearance, "SOLO ONLY", "Renders only what Solo leaves audible. Otherwise Solo is for listening and the file holds every track"),
-          dither(appearance), tracks(*this), display(*this) {
+          dither(appearance), tracks(*this), display(*this),
+          last_vorbis_quality(settings.options.quality.value_or(vorbis_quality_default)),
+          last_mp3_bitrate(settings.options.bitrate_kbps.value_or(mp3_bitrate_default_kbps)) {
         setTitle("Render");
         addAndMakeVisible(back);
         const auto choose = [this](Bank& bank, std::initializer_list<std::pair<const char*, const char*>> items,
@@ -97,11 +118,22 @@ public:
                        {"TIME SELECTION", "The time selected on the arrangement ruler"},
                        {"SECTION", "A named section of the arrangement"}},
                [this](int index) { settings.range = static_cast<RenderSettings::Range>(index); });
+        choose(file_format, {{"WAV", "Uncompressed PCM or 32-bit float"},
+                             {"FLAC", "Lossless compression, 16-bit or 24-bit"},
+                             {"OGG", "OGG Vorbis lossy compression by quality"},
+                             {"MP3", "Constant bitrate MP3, 44.1 or 48 kHz"}},
+               [this](int index) { select_file_format(static_cast<AudioFileFormat>(index)); });
         choose(samples, {{"16-BIT", "PCM. Compact, plays everywhere"}, {"24-BIT", "PCM. More headroom for further work"},
                          {"32-BIT FLOAT", "Keeps levels above 0 dBFS without clipping"}},
                [this](int index) {
                    settings.options.samples = static_cast<WaveSamples>(index);
                    if (settings.options.samples == WaveSamples::float32) settings.options.dither = false;
+               });
+        choose(bitrate, {{"128k", "Constant 128 kbps MP3"}, {"192k", "Constant 192 kbps MP3"},
+                         {"256k", "Constant 256 kbps MP3"}, {"320k", "Constant 320 kbps MP3"}},
+               [this](int index) {
+                   last_mp3_bitrate = mp3_bitrates_kbps[static_cast<std::size_t>(index)];
+                   settings.options.bitrate_kbps = last_mp3_bitrate;
                });
         choose(rate, {{"44.1 kHz", "CD and most streaming services"}, {"48 kHz", "Video and most projects"},
                       {"88.2 kHz", "Twice 44.1 kHz"}, {"96 kHz", "Twice 48 kHz"}},
@@ -127,12 +159,34 @@ public:
         solo.setTitle("Apply Solo");
         solo.onClick = [this] { settings.options.solo = !settings.options.solo; changed(); };
         dither.setTitle("Dither");
-        dither.setTooltip("Adds very quiet noise that hides rounding in quiet passages. For 16-bit and 24-bit files");
+        dither.setTooltip("Adds very quiet noise that hides rounding in quiet passages. For 16-bit and 24-bit WAV and FLAC files");
         dither.onClick = [this] { settings.options.dither = dither.getToggleState(); changed(); };
         dither_label.setText("Dither", juce::dontSendNotification);
         dither_label.setJustificationType(juce::Justification::centredTop);
         dither_label.setFont(font(11.5f));
         dither_label.setBorderSize({});
+        quality.setTitle("OGG Vorbis quality");
+        quality.setTooltip("Higher quality uses a higher approximate bitrate");
+        quality.setRange(vorbis_quality_min, vorbis_quality_max, 1);
+        quality.setRotaryParameters(juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+        quality.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 76, 18);
+        quality.setDoubleClickReturnValue(true, vorbis_quality_default);
+        quality.setWantsKeyboardFocus(true);
+        quality.textFromValueFunction = [](double value) {
+            const int q = juce::roundToInt(value);
+            return "Q" + juce::String(q) + " ~" + juce::String(static_cast<int>(vorbis_approx_kbps(q))) + "k";
+        };
+        quality.onValueChange = [this] {
+            last_vorbis_quality = juce::roundToInt(quality.getValue());
+            if (settings.options.format == AudioFileFormat::ogg) settings.options.quality = last_vorbis_quality;
+            changed();
+        };
+        quality_label.setText("Quality", juce::dontSendNotification);
+        quality_label.setJustificationType(juce::Justification::centredTop);
+        quality_label.setFont(font(11.5f));
+        quality_label.setBorderSize({});
+        quality_info.setFont(font(12));
+        quality_info.setBorderSize({});
         existing_label.setText("If the file exists", juce::dontSendNotification);
         existing_label.setFont(font(12));
         existing_label.setBorderSize({});
@@ -176,7 +230,9 @@ public:
         none.setTooltip("Choose nothing");
         suggested.setTooltip("Every track, and the groups that only receive sends, such as a shared reverb. These add up to the mix when no other group and no master effect changes the sound");
         addChildComponent(tracks);
-        for (auto* child : std::initializer_list<juce::Component*>{&sections, &solo, &dither, &dither_label, &existing_label, &threshold, &name, &folder, &browse})
+        for (auto* child : std::initializer_list<juce::Component*>{&sections, &solo, &dither, &dither_label, &quality,
+                                                                   &quality_label, &quality_info, &existing_label,
+                                                                   &threshold, &name, &folder, &browse})
             back.addAndMakeVisible(child);
         addAndMakeVisible(display);
         addAndMakeVisible(start);
@@ -281,9 +337,12 @@ public:
     }
 
     void apply_theme() {
-        for (auto id : {juce::Slider::textBoxOutlineColourId, juce::Slider::textBoxBackgroundColourId})
+        for (auto id : {juce::Slider::textBoxOutlineColourId, juce::Slider::textBoxBackgroundColourId}) {
             threshold.setColour(id, juce::Colours::transparentBlack);
-        for (auto* label : {&folder, &dither_label, &existing_label}) label->setColour(juce::Label::textColourId, theme.colors.muted);
+            quality.setColour(id, juce::Colours::transparentBlack);
+        }
+        for (auto* label : {&folder, &dither_label, &quality_label, &existing_label}) label->setColour(juce::Label::textColourId, theme.colors.muted);
+        quality_info.setColour(juce::Label::textColourId, theme.colors.ink);
         start.setColour(juce::TextButton::buttonColourId, theme.colors.accent);
         start.setColour(juce::TextButton::textColourOffId, theme.colors.well);
         progress.setColour(juce::ProgressBar::foregroundColourId, theme.colors.accent);
@@ -331,21 +390,31 @@ public:
         sections.setBounds(row(extent, range, 122).withTrimmedLeft(4).withTrimmedRight(8));
         inner.removeFromTop(gap);
 
-        auto middle = inner.removeFromTop(132);
+        auto middle = inner.removeFromTop(168);
         auto format = panel(middle.removeFromLeft(384), "Format");
         middle.removeFromLeft(gap);
-        const auto lamp = format.removeFromRight(56).withTrimmedTop(-8);
+        row(format.removeFromTop(27), file_format, 86);
+        format.removeFromTop(8);
+        const auto right_slot = format.removeFromRight(76);
+        format.removeFromRight(6);
+        const auto lamp = right_slot.withSizeKeepingCentre(56, right_slot.getHeight()).withTrimmedTop(-4);
         dither.setBounds(lamp.withHeight(62));
         dither_label.setBounds(lamp.withTrimmedTop(63).withHeight(16));
-        row(format.removeFromTop(29), samples, 96);
+        const auto knob = right_slot.withTrimmedTop(-4);
+        quality.setBounds(knob.withHeight(68));
+        quality_label.setBounds(knob.withTrimmedTop(69).withHeight(15));
+        const auto sample_row = format.removeFromTop(29);
+        row(sample_row, samples, 90);
+        row(sample_row, bitrate, 66);
+        quality_info.setBounds(sample_row);
         format.removeFromTop(8);
-        row(format.removeFromTop(29), rate, 71);
+        row(format.removeFromTop(29), rate, 66);
         auto ending = panel(middle, "Tail");
         threshold.setBounds(ending.removeFromRight(76).withTrimmedTop(-6).withTrimmedBottom(-4));
         ending.removeFromRight(6);
         for (auto& button : tail) {
-            button->setBounds(ending.removeFromTop(23));
-            ending.removeFromTop(4);
+            button->setBounds(ending.removeFromTop(27));
+            ending.removeFromTop(6);
         }
         inner.removeFromTop(gap);
 
@@ -544,19 +613,56 @@ private:
         return names.joinIntoString(", ") + (more > 0 ? " and " + juce::String(more) + " more" : juce::String());
     }
 
+    void select_file_format(AudioFileFormat chosen) {
+        auto& opt = settings.options;
+        opt.format = chosen;
+        if (chosen == AudioFileFormat::ogg) {
+            opt.samples = WaveSamples::pcm16;
+            opt.dither = false;
+            opt.quality = last_vorbis_quality;
+            opt.bitrate_kbps.reset();
+        } else if (chosen == AudioFileFormat::mp3) {
+            opt.samples = WaveSamples::pcm16;
+            opt.dither = false;
+            opt.quality.reset();
+            opt.bitrate_kbps = last_mp3_bitrate;
+            if (std::ranges::find(mp3_sample_rates, settings.sample_rate) == mp3_sample_rates.end())
+                settings.sample_rate = 48'000;
+        } else {
+            opt.quality.reset();
+            opt.bitrate_kbps.reset();
+            if (chosen == AudioFileFormat::flac && opt.samples == WaveSamples::float32)
+                opt.samples = WaveSamples::pcm24;
+        }
+    }
+
     void update() {
         if (!project) return;
         const auto light = [](Bank& bank, std::size_t chosen) {
             for (std::size_t i = 0; i < bank.size(); ++i) bank[i]->setToggleState(i == chosen, juce::dontSendNotification);
         };
         const auto& options = settings.options;
+        const bool is_wav = options.format == AudioFileFormat::wav;
+        const bool is_ogg = options.format == AudioFileFormat::ogg;
+        const bool is_mp3 = options.format == AudioFileFormat::mp3;
+        const bool is_pcm = !is_ogg && !is_mp3;
         light(source, static_cast<std::size_t>(settings.source));
         light(effects, static_cast<std::size_t>(settings.effects));
         for (auto& button : effects) button->setVisible(separate());
         light(range, static_cast<std::size_t>(settings.range));
+        light(file_format, static_cast<std::size_t>(options.format));
         light(samples, static_cast<std::size_t>(options.samples));
+        samples[0]->setVisible(is_pcm);
+        samples[1]->setVisible(is_pcm);
+        samples[2]->setVisible(is_wav);
+        const auto mp3_kbps = options.bitrate_kbps.value_or(last_mp3_bitrate);
+        const auto kbps_it = std::ranges::find(mp3_bitrates_kbps, mp3_kbps);
+        light(bitrate, static_cast<std::size_t>(kbps_it == mp3_bitrates_kbps.end() ? 1 : kbps_it - mp3_bitrates_kbps.begin()));
+        for (auto& button : bitrate) button->setVisible(is_mp3);
         light(rate, static_cast<std::size_t>(std::ranges::find(RenderSettings::rates, static_cast<int>(settings.sample_rate)) -
                                              RenderSettings::rates.begin()));
+        rate[2]->setVisible(!is_mp3);
+        rate[3]->setVisible(!is_mp3);
         light(tail, static_cast<std::size_t>(std::ranges::find(tails, options.tail) - tails.begin()));
         // A folder of tracks never joins or replaces another one, so it always gets a free name.
         light(existing, static_cast<std::size_t>(separate() ? RenderSettings::Existing::number : settings.existing));
@@ -573,12 +679,21 @@ private:
         const auto section = std::ranges::find(section_names, settings.section);
         sections.setSelectedItemIndex(section == section_names.end() ? -1 : static_cast<int>(section - section_names.begin()),
                                       juce::dontSendNotification);
-        dither.setToggleState(options.dither, juce::dontSendNotification);
-        dither.setEnabled(options.samples != WaveSamples::float32);
+        dither.setVisible(is_pcm);
+        dither_label.setVisible(is_pcm);
+        dither.setToggleState(options.dither && is_pcm, juce::dontSendNotification);
+        dither.setEnabled(is_pcm && options.samples != WaveSamples::float32);
+        dither.setAlpha(dither.isEnabled() ? 1.0f : 0.4f);
+        const int vorbis_q = options.quality.value_or(last_vorbis_quality);
+        quality.setVisible(is_ogg);
+        quality_label.setVisible(is_ogg);
+        quality_info.setVisible(is_ogg);
+        quality.setValue(vorbis_q, juce::dontSendNotification);
+        quality_info.setText("OGG Vorbis VBR (~" + juce::String(static_cast<int>(vorbis_approx_kbps(vorbis_q))) + " kbps)",
+                             juce::dontSendNotification);
         threshold.setValue(options.silence_db, juce::dontSendNotification);
         threshold.setEnabled(options.tail == WaveTail::trim);
         threshold.setAlpha(threshold.isEnabled() ? 1.0f : 0.4f);
-        dither.setAlpha(dither.isEnabled() ? 1.0f : 0.4f);
         const auto soloed = track_list(&TrackMix::solo), muted = track_list(&TrackMix::mute);
         solo.setEnabled(soloed.isNotEmpty() && !separate());
         solo.setToggleState(options.solo && soloed.isNotEmpty() && !separate(), juce::dontSendNotification);
@@ -597,17 +712,24 @@ private:
             const auto estimate = estimate_wave(*project, {settings.sample_rate, chosen, true}, options);
             ready = estimate.frames > 0;
             const juce::String about = estimate.may_have_tail ? (options.tail == WaveTail::trim ? "~ " : "+ ") : "";
+            const juce::String size_about = (estimate.size_estimated || (estimate.may_have_tail && options.tail == WaveTail::trim))
+                ? "~ " : estimate.may_have_tail ? "+ " : "";
+            const juce::String format_summary = is_ogg
+                ? "OGG ~" + juce::String(static_cast<int>(vorbis_approx_kbps(vorbis_q))) + " kbps"
+                : is_mp3 ? "MP3 " + juce::String(static_cast<int>(mp3_kbps)) + " kbps"
+                : juce::String(options.samples == WaveSamples::pcm16 ? "16-bit" :
+                               options.samples == WaveSamples::pcm24 ? "24-bit" : "32-bit float") +
+                  (options.format == AudioFileFormat::flac ? " FLAC" : " WAV");
             display.expected = {{estimate.may_have_tail && options.tail != WaveTail::trim ? "LENGTH, PLUS TAIL" : "LENGTH",
                                  about + clock(static_cast<double>(estimate.frames) / settings.sample_rate)},
-                                {"FILE SIZE", about + juce::String(static_cast<double>(estimate.bytes) / 1e6, 1) + " MB"},
-                                {"FORMAT", juce::String(options.samples == WaveSamples::pcm16 ? "16-bit" :
-                                    options.samples == WaveSamples::pcm24 ? "24-bit" : "32-bit float") + " WAV"},
+                                {"FILE SIZE", size_about + juce::String(static_cast<double>(estimate.bytes) / 1e6, 1) + " MB"},
+                                {"FORMAT", format_summary},
                                 {"SOURCE", "Master mix"}};
             if (ready && separate()) {
                 const auto chosen_tracks = track_options();
                 const auto plan = plan_track_export(*project, chosen_tracks);
                 const auto files = plan.files.size();
-                display.expected[1].value = about + juce::String(static_cast<double>(estimate.bytes * files) / 1e6, 1) + " MB";
+                display.expected[1].value = size_about + juce::String(static_cast<double>(estimate.bytes * files) / 1e6, 1) + " MB";
                 display.expected[3].value = juce::String(static_cast<int>(files)) + (files == 1 ? " file" : " files");
                 display.attention = muted.isNotEmpty();
                 display.message = muted.isNotEmpty() ? "Muted, so without a file: " + muted :
@@ -661,7 +783,7 @@ private:
                 const auto& result = *task->tracks;
                 display.message = "Rendered " + juce::String(static_cast<int>(result.plan.files.size())) + " files in " + file + ", " +
                     clock(static_cast<double>(result.frames) / result.sample_rate) + " each" +
-                    (result.clipped_samples() ? ". 32-bit float avoids the clipping" :
+                    (result.clipped_samples() ? ". 32-bit float WAV avoids the clipping" :
                      result.effect_tail_truncated ? ". An effect still sounded at the end, so its tail is cut" : "");
                 display.attention = result.clipped_samples() > 0 || result.effect_tail_truncated;
                 display.error = false;
@@ -691,14 +813,15 @@ private:
 
     Theme& theme;
     ControlPanels back;
-    Bank source, effects, range, samples, rate, tail, existing;
+    Bank source, effects, range, file_format, samples, bitrate, rate, tail, existing;
     juce::ComboBox sections;
     std::vector<std::string> section_names;
     LampButton solo;
     LedToggle dither;
+    juce::Slider quality{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow};
     juce::Slider threshold{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow};
     juce::TextEditor name;
-    juce::Label folder, dither_label, existing_label;
+    juce::Label folder, dither_label, quality_label, quality_info, existing_label;
     juce::TextButton browse{"Choose Folder..."}, start{"Render"}, reveal{"Show in Folder"};
     double fraction{-1.0};
     juce::ProgressBar progress{fraction};
@@ -713,6 +836,8 @@ private:
     std::shared_ptr<WaveExportTask> task;
     std::string output_name;
     juce::String proposal;
+    int last_vorbis_quality{vorbis_quality_default};
+    unsigned last_mp3_bitrate{mp3_bitrate_default_kbps};
     bool finished{}, announced{}, display_blocked{};
 };
 
