@@ -134,11 +134,11 @@ TEST_CASE("Damaged history is reported and preserved", "[unit][history]") {
     const auto pack = folder.path / "Damage.kj.kj-history" / "music.pack";
     const auto size = fs::file_size(pack);
     {
-        std::fstream file(pack, std::ios::in | std::ios::out | std::ios::binary);
-        file.seekg(-1, std::ios::end);
-        const auto last = static_cast<char>(file.get());
-        file.seekp(-1, std::ios::end);
-        file.put(static_cast<char>(last ^ 1));
+        std::fstream damage(pack, std::ios::in | std::ios::out | std::ios::binary);
+        damage.seekg(-1, std::ios::end);
+        const auto last = static_cast<char>(damage.get());
+        damage.seekp(-1, std::ios::end);
+        damage.put(static_cast<char>(last ^ 1));
     }
     fs::last_write_time(pack, fs::last_write_time(pack) + std::chrono::seconds(2));
     CHECK_THROWS_AS(storage.versions(), Error);
