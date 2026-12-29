@@ -32,10 +32,25 @@ public:
     bool block(const MidiOutputTarget& dest, const PlaybackPlan::ExternalPart& part,
                const MidiPresentationTime& time, unsigned rate, std::uint64_t frame,
                std::size_t count, std::size_t offset, std::uint64_t compensation,
-               unsigned latency, std::uint64_t end, bool restart, std::uint64_t loop_length = 0) noexcept {
+               unsigned latency, std::uint64_t end, bool restart, std::uint64_t loop_length = 0, bool replaced = false) noexcept {
         const auto& sequence = part.sequence;
         auto& port = *dest.port;
-        if (!playing || restart || expected != frame || fingerprint != part.fingerprint) {
+        // A graph rebuild for another track can restart audio at the
+        // presented tick. Keep this track's sent keys and read-ahead cursor
+        // across the compensation warm-up. Explicit transport changes reset
+        // the cursor separately, even if a publication happens concurrently.
+        const bool keep = playing && replaced && fingerprint == part.fingerprint && !loop_length;
+        if (keep && expected != frame) {
+            ahead = next > frame ? next - frame : 0;
+            if (next < frame) {
+                // A tick can round forward. Do not skip a release in the gap.
+                auto pending = std::ranges::lower_bound(sequence.events, next, {}, &ProcessorTrack::Event::frame);
+                for (; pending != sequence.events.end() && pending->frame < frame; ++pending)
+                    if (!port.enqueue(output_message(dest.channel, pending->message), {}, dest.slot)) return false;
+                next = frame;
+            }
+        }
+        if (!keep && (!playing || restart || expected != frame || fingerprint != part.fingerprint)) {
             port.cancel(dest.slot);
             if (!dest.patch()) return false;
             next = frame;

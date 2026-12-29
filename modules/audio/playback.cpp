@@ -492,8 +492,7 @@ void LiveMonitor::play(std::span<const ProcessorEvent> events, std::span<float> 
 
 void LiveMonitor::render(LiveInputs& inputs, std::uint64_t us, MixScratch& work, std::span<float> left,
                          std::span<float> right, bool closing, bool dry_only) noexcept {
-    const auto events = performance.collect(inputs, us, plan.rate, static_cast<unsigned>(left.size()), closing);
-    if (inputs.forward) for (const auto& event : events) inputs.forward(inputs.context, target(), event);
+    const auto events = performance.collect(inputs, us, plan.rate, static_cast<unsigned>(left.size()), closing, target());
     if (!events.empty() || performance.held()) remaining = tail;
     if (!remaining) return;
     if (processor) processor->begin_block();

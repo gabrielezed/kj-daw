@@ -330,17 +330,22 @@ TEST_CASE("An external-only part records, plays and warns until explicitly muted
     auto bus = std::make_unique<LiveInputs>();
     auto scratch = std::make_unique<MixScratch>();
     MidiCapture capture(64);
-    unsigned attacks{};
-    bus->context = &attacks;
+    struct Counts { unsigned attacks{}, pedal{}; } forwarded;
+    bus->context = &forwarded;
     bus->forward = [](void* data, TrackId, ProcessorEvent event) noexcept {
-        if (event.on) ++*static_cast<unsigned*>(data);
+        auto& counts = *static_cast<Counts*>(data);
+        if (event.on) ++counts.attacks;
+        if (event.kind == ProcessorEventKind::controller && event.pitch == 64 && event.velocity == 127)
+            ++counts.pedal;
     };
     for (bool recording : {false, true}) {
         bus->capture = recording ? &capture : nullptr;
         capture.advance(4800);
         std::array<float, 512> left{}, right{};
         REQUIRE(bus->queues[1].push(message({0x90, 60, 110})));
+        REQUIRE(bus->queues[1].push(message({0xb0, 64, 127})));
         REQUIRE(bus->queues[1].push(message({0x80, 60, 0})));
+        REQUIRE(bus->queues[1].push(message({0xb0, 64, 0})));
         begin_allocation_count();
         capture.begin(100000, 48000, 0);
         monitor.render(*bus, 100000, *scratch, left, right, false, recording);
@@ -349,7 +354,8 @@ TEST_CASE("An external-only part records, plays and warns until explicitly muted
         CHECK(allocations == 0);
         CHECK(std::ranges::all_of(left, [](float sample) { return sample == 0; }));
     }
-    CHECK(attacks == 2);
+    CHECK(forwarded.attacks == 2);
+    CHECK(forwarded.pedal == 2);
     CHECK_FALSE(capture.events().empty());
     track.mix.mute = true;
     CHECK(external_midi_warnings(song).empty());
@@ -448,7 +454,8 @@ TEST_CASE("Editing or undoing one held part preserves another part on its output
     const auto block = [&](const PlaybackPlan& plan, unsigned frame) {
         begin_allocation_count();
         routing.begin(table.get(), 1000000 + (frame / 480) * 10000, 480, 48000, true);
-        routing.render(plan, frame, 480, 0, 0, 0, plan.frames, false, 0, 1);
+        // Replacing a schedule can also restart the compensated audio graph.
+        routing.render(plan, frame, 480, 0, 0, 0, plan.frames, true, 0, 1 + frame / 480);
         routing.finish();
         const auto allocations = end_allocation_count();
         CHECK(allocations == 0);

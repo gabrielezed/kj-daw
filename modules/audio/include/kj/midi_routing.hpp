@@ -14,6 +14,7 @@ class MidiRouting {
         Handle endpoint;
         MidiOutputTarget dest;
         MidiSchedule cursor;
+        std::uint64_t publication{};
         bool recall{true};
         std::atomic<bool> withdrawn{};
         Route(TrackId track, Handle owner, MidiOutputTarget target) : id(track), endpoint(std::move(owner)), dest(target) {}
@@ -112,10 +113,11 @@ public:
         current = table;
         const bool jump = rate && time.observe(now, count, rate);
         const bool clear = reset.exchange(false) || jump || (was_playing && !playing && !ended);
+        const bool ending = was_playing && ended;
         was_playing = playing;
         if (current) for (auto& route : *current) {
             if (clear) route->cancel();
-            else if (ended && route->cursor.active()) {
+            else if (ending) {
                 // Leave the final timed release in the queue until it reaches the speakers.
                 route->cursor.reset();
                 route->dest.port->cancel(MidiOutbox<>::live_slot(route->dest.slot));
@@ -147,8 +149,9 @@ public:
                 continue;
             }
             route->recall = false;
+            const bool replaced = std::exchange(route->publication, serial) != serial;
             if (!route->cursor.block(route->dest, *part, time, plan.rate, frame, count, offset, delay,
-                                     latency, end, restart, loop_length)) {
+                                     latency, end, restart, loop_length, replaced)) {
                 overload.store(true);
                 route->cursor.reset();
             }
