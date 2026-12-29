@@ -658,6 +658,9 @@ struct InstrumentProvider {
     bool in_place_audio{};
     // Optional: how written MIDI notes map to heard pitch for this effective state and its available bound audio.
     PitchMapping (*pitch_mapping)(const DeviceState&, std::span<const ResolvedAudioAsset>){};
+    // A retained instrument whose notes do not depend on ProcessorEvent::occurrence. Its held notes go on when another
+    // schedule at the same position takes over (ADR-123). Every instrument that is edited in place does this.
+    bool keeps_notes{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,

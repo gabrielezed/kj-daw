@@ -982,6 +982,7 @@ std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolat
         // Transport requests an owner clear at discontinuities. The owner only queues a flag.
         provider.affinity.clear = true;
         provider.isolated_processing = true;
+        provider.keeps_notes = true; // The processor pairs notes by pitch.
     } else {
         provider.create_processor = [definition](const DeviceState& state, ProcessorSetup setup) {
             return std::make_unique<Processor>(definition, state, setup);

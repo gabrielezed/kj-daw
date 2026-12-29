@@ -128,7 +128,7 @@ Recordings are never copied by a variant, so versions of a mix of large multitra
 
 ## Song variants without a new session
 
-On the desktop the switch is a change inside the session ([ADR-120](../decisions/0120-song-switch-in-the-open-session.md)). A live client still opens a new session. The second schedule below works with native devices ([ADR-122](../decisions/0122-a-version-takes-over-while-it-plays.md)). The complete contract:
+On the desktop the switch is a change inside the session ([ADR-120](../decisions/0120-song-switch-in-the-open-session.md)). A live client still opens a new session. The second schedule below works ([ADR-122](../decisions/0122-a-version-takes-over-while-it-plays.md)), with limits for plug-ins ([ADR-123](../decisions/0123-plug-ins-keep-held-notes.md)). The complete contract:
 
 - One transaction replaces the music with the other variant. Undo returns to the music and to the variant that was active.
 - ID watermarks are shared by all variants of a project, so entities made in two variants never get the same ID.

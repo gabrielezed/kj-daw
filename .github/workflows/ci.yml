@@ -230,6 +230,10 @@ jobs:
               Get-Content .local/reports/isolation.tsv
             }
           }
+          if ($env:SHARD -eq 'vst3-editor') {
+            Get-Content .local/build/msvc-debug/vst3-verification/vst3-run*/result.txt -ErrorAction SilentlyContinue |
+              Select-String '^(Switch,|FAIL)' | ForEach-Object Line
+          }
           if ($env:SHARD -eq 'desktop' -and !$code) {
             Copy-Item .local/build/msvc-debug/desktop-verification/workflow.txt .local/reports/desktop-workflow.txt
           }

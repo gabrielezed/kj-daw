@@ -131,9 +131,11 @@ struct ProcessorLane : ProcessorLease {
     std::uint64_t primed_events{};       // The schedule whose control values or notes the device last received.
     bool note_input{};
     std::bitset<130> sent_controls{};    // Controls the device has received since it started.
-    // ADR-065: the notes an in-place instrument holds, under numbers that outlive one schedule. Audio thread only.
+    // ADR-065, ADR-123: the notes an instrument that keeps them holds, under numbers that outlive one schedule. Audio thread only.
     struct HeldNote { std::uint64_t token, occurrence, begin; unsigned pitch, velocity; };
     bool in_place{};
+    bool keeps_notes{};
+    std::chrono::microseconds startup{}; // How long the device took to start (ADR-123).
     std::array<HeldNote, playback_max_simultaneous> held{};
     std::size_t held_count{};
     std::uint64_t tokens{};

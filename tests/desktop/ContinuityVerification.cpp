@@ -20,6 +20,7 @@ constexpr std::size_t block = 200; // Eight ticks at 120 BPM, so an edit can fal
 constexpr TrackId track{1};
 constexpr ClipId clip{2};
 constexpr std::string_view instrument = "kj.wave-synth";
+constexpr std::string_view remote = "test.isolated-synth"; // Wave Synth, hosted like a plug-in in a process of its own.
 
 struct Live {
     const DeviceCatalog& catalog;
@@ -29,11 +30,11 @@ struct Live {
     std::array<float, block> left{}, right{};
     std::vector<float> stream;
 
-    Live(const DeviceCatalog& devices, std::vector<Command> setup)
+    Live(const DeviceCatalog& devices, std::vector<Command> setup, std::string_view type = instrument)
         : catalog(devices),
           session(Project{"Continuity", 120'000, 4, {{{1}, "Synth", {{{2}, "Part", {}, {9'600}, {1}}}}}, {{{1}, "Part", {9'600}, {}}}, 2}, devices),
           transport(devices) {
-        setup.insert(setup.begin(), AssignInstrument{track, std::string(instrument)});
+        setup.insert(setup.begin(), AssignInstrument{track, std::string(type)});
         state = session.commit(0, setup).state;
         transport.verify_device(rate, block);
         settle();
@@ -44,7 +45,7 @@ struct Live {
         for (int i = 0; i < 2'000 && !transport.drained(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     void settle() {
-        for (int i = 0; i < 5'000; ++i) {
+        for (int i = 0; i < 20'000; ++i) {
             transport.update(state.project);
             if (transport.plan_ready()) return;
             std::this_thread::sleep_for(std::chrono::microseconds(200));
@@ -252,6 +253,72 @@ void verify_warm_switch(const DeviceCatalog& catalog) {
     live.settle();
     live.run(20);
     require(live.transport.running() && !live.transport.playback_failed(), "An edit during the change stopped playback");
+}
+
+// ADR-123: a plug-in keeps its held notes across an edit and across another version.
+void verify_plugin_notes(const DeviceCatalog& native) {
+    DeviceCatalog catalog(native);
+    static int started;
+    static bool slow;
+    started = 0;
+    slow = false;
+    auto provider = std::make_shared<InstrumentProvider>(*native.find(instrument));
+    provider->id = remote;
+    provider->in_place_changes = provider->timed_parameters = false;
+    provider->isolated_processing = provider->keeps_notes = provider->affinity.clear = true;
+    provider->create_processor = [make = provider->create_processor](const DeviceState& state, ProcessorSetup setup) {
+        ++started;
+        if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(2'100));
+        return make(state, setup);
+    };
+    catalog.admit(provider);
+
+    constexpr int at = 100, blocks = 500;
+    const auto held = note(0, 6'000, 48);
+    const auto quietest = [&](const std::vector<float>& stream) {
+        float result = 1;
+        for (std::size_t i = at * block; i + 1'000 <= stream.size(); i += 1'000) {
+            float peak = 0;
+            for (const auto v : std::span(stream).subspan(i, 1'000)) peak = std::max(peak, std::abs(v));
+            result = std::min(result, peak);
+        }
+        return result;
+    };
+    const auto run = [&](const Script& script) {
+        Live live(catalog, with({}, {held}), remote);
+        live.run(1);
+        live.settle(); // The owner clears a plug-in at the start.
+        live.run(at - 1);
+        script(live);
+        live.run(blocks - at);
+        require(live.transport.running() && !live.transport.playback_failed(), "Playback stopped");
+        return std::move(live.stream);
+    };
+    const auto change = [&](Live& live, unsigned milli_bpm) {
+        auto music = *live.state.project;
+        music.tempos.front().milli_bpm = milli_bpm;
+        music.sources.front().notes.push_back({{50}, note(9'000, 100, 60)});
+        music.next_id = 100;
+        live.transport.expect_version();
+        live.state = live.session.replace(live.state.revision, std::move(music), {"Main", {}, {}}, "Variant: Heavy").state;
+        live.settle();
+    };
+    const auto alone = run([](Live&) {});
+    require(quietest(alone) > 0.01f && started == 1, "The hosted note is silent");
+    same(alone, run([](Live& live) { live.edit({AddNote{clip, note(9'000, 100, 60)}}); }), "An edit cut the held note of a plug-in");
+    same(alone, run([&](Live& live) { change(live, 120'000); }), "A version with the same clock cut the held note of a plug-in");
+    require(started == 3, "The same clock started a second plug-in");
+    require(quietest(run([&](Live& live) { change(live, 140'000); })) > 0.01f, "Another tempo cut the held note of a plug-in");
+    require(started == 5, "Another tempo did not start the plug-in again");
+    // A plug-in that starts slowly is not worth the wait. The version is there at once, without the held note.
+    slow = true;
+    require(run([&](Live& live) {
+        const auto began = std::chrono::steady_clock::now();
+        change(live, 140'000);
+        require(std::chrono::steady_clock::now() - began < std::chrono::seconds(1), "A slow plug-in delayed the version");
+        live.run(1);
+        live.settle();
+    }).size() == static_cast<std::size_t>(blocks + 1) * block && started == 6, "A slow plug-in was started again");
 }
 
 void verify_parameter_edits(const DeviceCatalog& catalog) {
@@ -593,6 +660,7 @@ int verify_continuity() {
     check("note edits", verify_note_edits);
     check("song switch", verify_song_switch);
     check("warm song switch", verify_warm_switch);
+    check("plug-in notes", verify_plugin_notes);
     check("parameter edits", verify_parameter_edits);
     check("effect edits", verify_effect_edits);
     check("chain switch", verify_chain_switch);

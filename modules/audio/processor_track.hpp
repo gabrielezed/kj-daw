@@ -42,6 +42,7 @@ std::shared_ptr<ProcessorLane> activate_lane(std::uint64_t owner, SlotId slot,
     lane->migrate_automation = provider.migrate_automation;
     lane->migrate_parameter = provider.migrate_parameter;
     lane->in_place = provider.in_place_changes;
+    lane->keeps_notes = provider.in_place_changes || provider.keeps_notes;
     lane->note_input = provider.note_input;
     for (const auto& audio : setup.audio) lane->audio.push_back(audio.owner);
     if (provider.timed_parameters)
@@ -57,7 +58,9 @@ std::shared_ptr<ProcessorLane> activate_lane(std::uint64_t owner, SlotId slot,
     }
     if (!lane->monitor || lane->monitor->fault.load() == ProcessorFault::none) {
         try {
+            const auto began = std::chrono::steady_clock::now();
             timing = lane->acquire(provider, state, setup, domain, stop);
+            lane->startup = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began);
         } catch (const Error& error) {
             // Capacity and validation failures still reject the complete preparation.
             if (!lane->monitor || error.code != ErrorCode::io) throw;
@@ -449,7 +452,7 @@ void check_combined_polyphony(const PlaybackPlan& plan, std::stop_token stop) {
     }
 }
 
-// ADR-065: gives a note of an in-place instrument a number that stays the same when the schedule changes.
+// ADR-065: gives a held note a number that stays the same when the schedule changes.
 // False for the end of a note that the instrument does not hold.
 bool hold_note(ProcessorLane& lane, const ProcessorTrack::Event& event, ProcessorEvent& message) noexcept {
     if (message.on) {
@@ -521,7 +524,7 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::s
             auto n = std::exchange(chased, 0);
             for (; event != track.events.end() && event->frame < frame + count; ++event) {
                 work.events[n] = event->message;
-                if (lane.in_place && event->message.kind == ProcessorEventKind::note &&
+                if (lane.keeps_notes && event->message.kind == ProcessorEventKind::note &&
                     !hold_note(lane, *event, work.events[n])) continue;
                 if (event->message.kind != ProcessorEventKind::note) lane.sent_controls.set(control_of(event->message));
                 work.events[n++].offset = static_cast<unsigned>(event->frame - frame);
@@ -570,7 +573,7 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::s
     }
     if (lane.primed_events != track.serial) {
         // The same device at the same position with another schedule: keep the notes both have.
-        if (lane.in_place) chased = carry_notes(lane, track, first + lane.latency, work.events);
+        if (lane.keeps_notes) chased = carry_notes(lane, track, first + lane.latency, work.events);
         chase(first + lane.latency);
     }
     run(first + lane.latency, left, right);
