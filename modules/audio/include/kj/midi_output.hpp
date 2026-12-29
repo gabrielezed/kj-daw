@@ -2,6 +2,9 @@
 
 #include <kj/devices.hpp>
 #include <array>
+#include <memory>
+#include <span>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -17,11 +20,13 @@ namespace kj {
 class MidiPresentationTime {
     double start{}, next{}, period{};
 public:
-    void observe(std::uint64_t arrival, unsigned frames, unsigned rate) noexcept {
+    bool observe(std::uint64_t arrival, unsigned frames, unsigned rate) noexcept {
         period = 1'000'000.0 / rate;
         const double now = static_cast<double>(arrival);
-        start = next == 0 ? now : next + (now - next) / 16;
+        const bool jump = next != 0 && std::abs(now - next) > std::max(2000.0, frames * period);
+        start = next == 0 || jump ? now : next + (now - next) / 16;
         next = start + frames * period;
+        return jump;
     }
 
     std::int64_t deadline(std::int64_t relative_frame, unsigned compensation,
@@ -60,7 +65,8 @@ template<std::size_t Capacity = 4096>
 class MidiOutbox {
     static_assert(Capacity > 0 && std::atomic<std::uint64_t>::is_always_lock_free);
     struct Entry {
-        std::uint64_t generation;
+        std::uint64_t generation, epoch;
+        unsigned slot;
         std::int64_t due;
         MidiPacket packet;
     };
@@ -86,21 +92,35 @@ class MidiOutbox {
         bool touched{};
         std::array<unsigned, 128> held{};
     };
-    std::array<Channel, 16> channels{};
+    struct TrackState {
+        std::atomic<std::uint64_t> epoch{};
+        std::uint64_t observed{};
+        std::array<Channel, 16> channels{};
+    };
+    // Stable routing slots assigned outside the callback. Cancel before reuse.
+    std::unique_ptr<TrackState[]> storage{new TrackState[64]{}};
+    std::span<TrackState> tracks{storage.get(), 64};
+    std::atomic<bool> changed{};
 
     template<class Send>
-    void release(Send& send) {
+    void release(TrackState& track, Send& send) {
+        auto& channels = track.channels;
         for (unsigned index = 0; index < channels.size(); ++index) {
             auto& channel = channels[index];
             if (!channel.touched) continue;
             const auto controller = static_cast<std::uint8_t>(0xb0 + index);
-            send(MidiPacket{controller, 64, 0});
-            send(MidiPacket{controller, 66, 0});
+            const bool shared = std::ranges::any_of(tracks, [&](const auto& other) {
+                return &other != &track && other.channels[index].touched;
+            });
+            if (!shared) {
+                send(MidiPacket{controller, 64, 0});
+                send(MidiPacket{controller, 66, 0});
+            }
             for (unsigned key = 0; key < channel.held.size(); ++key) {
                 for (auto count = channel.held[key]; count; --count)
                     send(MidiPacket{static_cast<std::uint8_t>(0x80 + index), static_cast<std::uint8_t>(key), 0});
             }
-            send(MidiPacket{static_cast<std::uint8_t>(0xe0 + index), 0, 64});
+            if (!shared) send(MidiPacket{static_cast<std::uint8_t>(0xe0 + index), 0, 64});
             channel = {};
         }
     }
@@ -108,9 +128,15 @@ class MidiOutbox {
 public:
     // Producer stops the current batch on false. Cancellation needs no queue slot.
     void cancel() noexcept { generation.fetch_add(1, std::memory_order_release); }
-    bool enqueue(MidiPacket packet, std::optional<std::int64_t> due = {}) noexcept {
-        if ((due ? scheduled : live).push({generation.load(), due.value_or(0), packet})) return true;
-        cancel();
+    void cancel(unsigned slot) noexcept {
+        if (slot >= tracks.size()) return;
+        tracks[slot].epoch.fetch_add(1, std::memory_order_release);
+        changed.store(true, std::memory_order_release);
+    }
+    bool enqueue(MidiPacket packet, std::optional<std::int64_t> due = {}, unsigned slot = 0) noexcept {
+        if (slot >= tracks.size()) return false;
+        if ((due ? scheduled : live).push({generation.load(), tracks[slot].epoch.load(), slot, due.value_or(0), packet})) return true;
+        cancel(slot);
         return false;
     }
 
@@ -118,8 +144,12 @@ public:
     template<class Send>
     bool dispatch(std::int64_t now, Send&& send) {
         const auto current = generation.load(std::memory_order_acquire);
-        if (active != current) {
-            release(send);
+        if (active != current || changed.exchange(false, std::memory_order_acquire)) {
+            for (auto& track : tracks) {
+                const auto epoch = track.epoch.load(std::memory_order_acquire);
+                if (active != current || epoch != track.observed) release(track, send);
+                track.observed = epoch;
+            }
             active = current;
             return true;
         }
@@ -130,10 +160,16 @@ public:
             if (generation.load() == active) queue.pop();
             return true;
         }
+        auto& track = tracks[entry->slot];
+        if (entry->epoch != track.epoch.load()) {
+            queue.pop();
+            return true;
+        }
+        if (entry->epoch != track.observed) return true;
         if (entry->due > now) return false;
         const auto packet = entry->packet;
         queue.pop();
-        auto& channel = channels[packet.status & 15u];
+        auto& channel = track.channels[packet.status & 15u];
         const auto kind = packet.status >> 4;
         if (kind < 8 || kind > 14 || packet.first > 127 || packet.second > 127) return true;
         auto& held = channel.held[packet.first];

@@ -86,3 +86,36 @@ TEST_CASE("A stalled MIDI driver does not delay a second endpoint", "[unit][midi
     CHECK(wait(delivered));
     resume = true;
 }
+
+TEST_CASE("A dropout reanchors deadlines on the first returning block", "[unit][midi-output]") {
+    kj::MidiPresentationTime time;
+    CHECK_FALSE(time.observe(1000000, 512, 48000));
+    CHECK(time.observe(1210667, 512, 48000));
+    for (int i = 0; i <= 20; ++i) {
+        const auto now = 1210667 + std::llround(i * 512000.0 / 48);
+        if (i) CHECK_FALSE(time.observe(static_cast<std::uint64_t>(now), 512, 48000));
+        CHECK(std::abs(time.deadline(0, 0, 480, 0) - now - 10000) <= 1);
+    }
+}
+
+TEST_CASE("Cancelling one track preserves its neighbour on the same channel", "[unit][midi-output]") {
+    kj::MidiOutbox<8> port;
+    std::vector<kj::MidiPacket> sent;
+    auto drain = [&](int now) {
+        while (port.dispatch(now, [&](auto packet) { sent.push_back(packet); })) {}
+    };
+    const kj::MidiPacket on{0x92, 60, 90}, off{0x82, 60, 0};
+    REQUIRE(port.enqueue(on, 1, 3));
+    REQUIRE(port.enqueue(on, 1, 4));
+    REQUIRE(port.enqueue(on, 2, 3));
+    REQUIRE(port.enqueue(off, 3, 4));
+    drain(1);
+    port.cancel(3);
+    drain(2);
+    CHECK(sent == std::vector<kj::MidiPacket>{on, on, off});
+    drain(3);
+    CHECK(sent == std::vector<kj::MidiPacket>{on, on, off, off});
+    port.cancel(4);
+    drain(4);
+    CHECK(sent.back() == kj::MidiPacket{0xe2, 0, 64});
+}
