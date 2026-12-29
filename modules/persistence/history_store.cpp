@@ -365,14 +365,15 @@ void HistoryStore::tidy() try {
 void HistoryStore::add_checkpoint(const std::string& id, std::string_view document, const VersionHistory& moved) {
     prepare();
     // A crash after the first checkpoint must find the variants that it belongs to.
-    if (!regular_file_exists(variants_)) {
+    const bool first = !regular_file_exists(variants_);
+    if (first) {
         auto empty = moved;
         for (auto& variant : empty.variants) variant.head.clear();
         put(variants_, variants_record(empty));
     }
     const auto added = std::ranges::find(moved.checkpoints, id, &Checkpoint::id);
     if (added == moved.checkpoints.end()) throw Error(ErrorCode::missing, "Checkpoint does not exist");
-    change([&](HistoryPack& pack) {
+    try { change([&](HistoryPack& pack) {
         std::vector<std::string> bases;
         for (const auto& parent : added->parents)
             if (const auto found = records_.find(parent); found != records_.end()) bases.push_back(found->second.snapshot);
@@ -388,7 +389,12 @@ void HistoryStore::add_checkpoint(const std::string& id, std::string_view docume
         storage_checkpoint("history-before-head");
         put(variants_, variants_record(moved));
         records_.emplace(id, *added);
-    });
+    }); } catch (...) {
+        try {
+            if (first) remove_file(variants_);
+        } catch (const std::exception&) {} // Report why the checkpoint failed.
+        throw;
+    }
 }
 
 void HistoryStore::write_variants(const VersionHistory& history) {

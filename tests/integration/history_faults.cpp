@@ -151,8 +151,7 @@ void survive(const fs::path& start, const Action& action, std::size_t least_step
         const auto same = music(storage);
         REQUIRE(same == music(storage));
         if (!failed) REQUIRE(same.size() == after.size());
-        else for (const auto& [id, value] : same) // No checkpoint without its variant.
-            REQUIRE((before.contains(id) || (before.empty() && value == " current")));
+        else REQUIRE(same == before);
         for (const auto& [id, value] : before) if (!id.starts_with("variant ")) REQUIRE(same.at(id) == value);
         if (failed) action(storage);
         REQUIRE(music(storage).size() == after.size());
