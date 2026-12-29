@@ -69,6 +69,23 @@ struct stat file_info(int file) {
 }
 #endif
 
+void write_all(const NativeFile& file, std::span<const std::uint8_t> bytes) {
+    while (!bytes.empty()) {
+        const auto chunk = std::min<std::size_t>(bytes.size(), 64 * 1024);
+#ifdef _WIN32
+        DWORD count{};
+        if (!WriteFile(file.value, bytes.data(), static_cast<DWORD>(chunk), &count, nullptr))
+            io_failure("Cannot write file", static_cast<int>(GetLastError()));
+#else
+        const auto count = write(file.value, bytes.data(), chunk);
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) io_failure("Cannot write file", errno);
+#endif
+        if (count == 0) throw Error(ErrorCode::io, "Incomplete file write");
+        bytes = bytes.subspan(static_cast<std::size_t>(count));
+    }
+}
+
 } // namespace
 
 bool regular_file_exists(const fs::path& path) {
@@ -424,20 +441,37 @@ void write_new_local_file(const fs::path& path, std::span<const std::uint8_t> by
     NativeFile file{open(path.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_CREAT | O_EXCL, 0600)};
     if (file.value < 0) io_failure("Cannot reserve staged audio object", errno);
 #endif
-    while (!bytes.empty()) {
-        const auto chunk = std::min<std::size_t>(bytes.size(), 64 * 1024);
+    write_all(file, bytes);
+}
+
+void append_local_file(const fs::path& path, std::uint64_t keep, std::span<const std::uint8_t> bytes) {
 #ifdef _WIN32
-        DWORD count{};
-        if (!WriteFile(file.value, bytes.data(), static_cast<DWORD>(chunk), &count, nullptr))
-            io_failure("Cannot write staged audio object", static_cast<int>(GetLastError()));
+    NativeFile file{CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    if (file.value == INVALID_HANDLE_VALUE) io_failure("Cannot open file to append", static_cast<int>(GetLastError()));
+    const auto info = file_info(file.value);
+    const auto size = (std::uint64_t{info.nFileSizeHigh} << 32) | info.nFileSizeLow;
 #else
-        const auto count = write(file.value, bytes.data(), chunk);
-        if (count < 0 && errno == EINTR) continue;
-        if (count < 0) io_failure("Cannot write staged audio object", errno);
+    NativeFile file{open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+    if (file.value < 0) io_failure("Cannot open file to append", errno);
+    const auto size = static_cast<std::uint64_t>(file_info(file.value).st_size);
 #endif
-        if (count == 0) throw Error(ErrorCode::io, "Incomplete staged audio write");
-        bytes = bytes.subspan(static_cast<std::size_t>(count));
-    }
+    if (size < keep) throw Error(ErrorCode::conflict, "The file became shorter on disk");
+#ifdef _WIN32
+    LARGE_INTEGER end{};
+    end.QuadPart = static_cast<LONGLONG>(keep);
+    if (!SetFilePointerEx(file.value, end, nullptr, FILE_BEGIN) || !SetEndOfFile(file.value))
+        io_failure("Cannot prepare file to append", static_cast<int>(GetLastError()));
+#else
+    if (ftruncate(file.value, static_cast<off_t>(keep)) != 0 || lseek(file.value, static_cast<off_t>(keep), SEEK_SET) < 0)
+        io_failure("Cannot prepare file to append", errno);
+#endif
+    write_all(file, bytes);
+#ifdef _WIN32
+    if (!FlushFileBuffers(file.value)) io_failure("Cannot flush appended file", static_cast<int>(GetLastError()));
+#else
+    if (fsync(file.value) != 0) io_failure("Cannot flush appended file", errno);
+#endif
 }
 
 struct ProjectWriterLock::Impl {

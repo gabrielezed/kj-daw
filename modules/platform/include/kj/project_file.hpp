@@ -77,6 +77,8 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// Keeps the first `keep` bytes of an existing file, writes these after them and flushes.
+void append_local_file(const std::filesystem::path&, std::uint64_t keep, std::span<const std::uint8_t>);
 void flush_project_file(const std::filesystem::path& path);
 void flush_project_directory(const std::filesystem::path& path);
 void publish_project_file(const std::filesystem::path& staged, const std::filesystem::path& target,
