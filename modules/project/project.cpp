@@ -175,7 +175,10 @@ bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
     const auto chain = [&](const std::vector<Insert>& inserts) {
         return std::ranges::any_of(inserts, [&](const Insert& insert) { return bound(insert.state); });
     };
-    return chain(project.master_inserts) || std::ranges::any_of(project.groups, [&](const Group& group) { return chain(group.inserts); }) ||
+    return std::ranges::any_of(project.parts, [&](const Part& part) {
+               return std::ranges::any_of(part.versions, [&](const PartVersion& version) {
+                   return std::ranges::find(version.content.regions, id, &AudioRegion::asset) != version.content.regions.end(); });
+           }) || chain(project.master_inserts) || std::ranges::any_of(project.groups, [&](const Group& group) { return chain(group.inserts); }) ||
            std::ranges::any_of(project.tracks, [&](const Track& track) {
                return std::ranges::find(track.regions, id, &AudioRegion::asset) != track.regions.end() || bound(track.instrument) || chain(track.inserts);
            });
@@ -214,6 +217,10 @@ std::size_t source_uses(const Project& project, SourceId id) {
         uses += static_cast<std::size_t>(std::ranges::count(track.clips, id, &MidiClip::source));
     for (const auto& pattern : project.patterns)
         uses += static_cast<std::size_t>(std::ranges::count(pattern.lanes, id, &PatternLane::source));
+    for (const auto& part : project.parts)
+        for (const auto& version : part.versions)
+            if (!std::ranges::binary_search(version.content.sources, id, {}, &MidiSource::id))
+                uses += static_cast<std::size_t>(std::ranges::count(version.content.clips, id, &MidiClip::source));
     return uses;
 }
 
@@ -472,16 +479,15 @@ void validate(const Project& project) {
         require(id.value > 0 && id.value < project.next_id, "Entity ID outside allocator range");
         require(ids.insert(id.value).second, "Duplicate entity ID");
     };
-    SourceId prior{};
     std::size_t control_points{};
-    for (const auto& source : project.sources) {
+    const auto check_source = [&](const MidiSource& source, SourceId& prior, const auto& claim) {
         require(source.id > prior && source.id.value < project.next_source_id,
                 "Source IDs must be unique, ordered and below the source allocator");
         prior = source.id;
         require(valid_name(source.name), "Invalid MIDI source name");
         require(valid_range({}, source.length, max_tick), "Invalid MIDI source length");
         for (const auto& note : source.notes) {
-            check_id(note.id);
+            claim(note.id);
             require(valid_range(note.data.start, note.data.duration, source.length.value),
                     "Note must fit in its MIDI source");
             require(note.data.pitch <= 127 && note.data.velocity > 0 &&
@@ -503,7 +509,9 @@ void validate(const Project& project) {
                 last = point.at;
             }
         }
-    }
+    };
+    SourceId prior{};
+    for (const auto& source : project.sources) check_source(source, prior, check_id);
     if (project.groups.size() > max_groups) throw Error(ErrorCode::limit, "Group limit exceeded");
     const auto tagged = [](const DeviceTags& tags) {
         for (const auto* tag : {&tags.label, &tags.preset})
@@ -544,6 +552,41 @@ void validate(const Project& project) {
     std::unordered_set<std::uint64_t> track_ids;
     std::vector<TrackId> ancestry;
     std::size_t audio_regions{};
+    const auto check_clip = [&](const MidiClip& clip, const MidiSource* source, const auto& claim) {
+        claim(clip.id);
+        require(valid_name(clip.name), "Invalid clip name");
+        require(valid_range(clip.start, clip.length, max_tick), "Invalid clip range");
+        require(source != nullptr, "MIDI placement references a missing source");
+        require(clip.length == source->length, "MIDI placement must cover its complete source");
+    };
+    const auto check_region = [&](const AudioRegion& region, const auto& claim) {
+        claim(region.id);
+        const auto* asset = find_asset(project, region.asset);
+        require(asset != nullptr, "Track audio is absent from the manifest");
+        require(region.start.value >= 0 && region.start.value < max_tick, "Invalid audio start");
+        require(region.frames > 0 && region.offset < asset->metadata.frames &&
+                region.frames <= asset->metadata.frames - region.offset, "Audio region exceeds its asset");
+        require(region.stretch >= min_stretch && region.stretch <= max_stretch && region.pitch >= -max_region_pitch &&
+                region.pitch <= max_region_pitch, "Invalid audio region stretch or pitch");
+        require(region.snap < region.frames, "The snap point is outside the audio region");
+        const auto played = played_frames(region);
+        if (played > max_audio_asset_samples / asset->metadata.channels)
+            throw Error(ErrorCode::limit, "Stretched audio exceeds the asset size limit");
+        require(region.fade_in <= played && region.fade_out <= played - region.fade_in,
+                "Audio region fades exceed the region");
+        require(region.gain >= silent_gain && region.gain <= max_gain && region.colour <= 0xffffff,
+                "Invalid audio region gain or colour");
+        require(region.take_gain >= silent_gain && region.take_gain <= max_take_gain, "Invalid audio take gain");
+        require(region.takes.size() < max_audio_takes && region.take <= region.takes.size(), "Too many audio takes");
+        for (const auto& take : region.takes) {
+            const auto* media = find_asset(project, take.asset);
+            require(media != nullptr, "Take audio is absent from the manifest");
+            require(media->metadata.rate == asset->metadata.rate, "Takes of one item must share a sample rate");
+            require(take.offset < media->metadata.frames && region.frames <= media->metadata.frames - take.offset,
+                    "Audio take exceeds its asset");
+            require(take.gain >= silent_gain && take.gain <= max_take_gain, "Invalid audio take gain");
+        }
+    };
     for (const auto& track : project.tracks) {
         check_id(track.id);
         track_ids.insert(track.id.value);
@@ -553,34 +596,7 @@ void validate(const Project& project) {
         ancestry.push_back(track.id);
         audio_regions += track.regions.size();
         if (audio_regions > max_audio_regions) throw Error(ErrorCode::limit, "Too many audio regions");
-        for (const auto& region : track.regions) {
-            check_id(region.id);
-            const auto* asset = find_asset(project, region.asset);
-            require(asset != nullptr, "Track audio is absent from the manifest");
-            require(region.start.value >= 0 && region.start.value < max_tick, "Invalid audio start");
-            require(region.frames > 0 && region.offset < asset->metadata.frames &&
-                    region.frames <= asset->metadata.frames - region.offset, "Audio region exceeds its asset");
-            require(region.stretch >= min_stretch && region.stretch <= max_stretch && region.pitch >= -max_region_pitch &&
-                    region.pitch <= max_region_pitch, "Invalid audio region stretch or pitch");
-            require(region.snap < region.frames, "The snap point is outside the audio region");
-            const auto played = played_frames(region);
-            if (played > max_audio_asset_samples / asset->metadata.channels)
-                throw Error(ErrorCode::limit, "Stretched audio exceeds the asset size limit");
-            require(region.fade_in <= played && region.fade_out <= played - region.fade_in,
-                    "Audio region fades exceed the region");
-            require(region.gain >= silent_gain && region.gain <= max_gain && region.colour <= 0xffffff,
-                    "Invalid audio region gain or colour");
-            require(region.take_gain >= silent_gain && region.take_gain <= max_take_gain, "Invalid audio take gain");
-            require(region.takes.size() < max_audio_takes && region.take <= region.takes.size(), "Too many audio takes");
-            for (const auto& take : region.takes) {
-                const auto* media = find_asset(project, take.asset);
-                require(media != nullptr, "Take audio is absent from the manifest");
-                require(media->metadata.rate == asset->metadata.rate, "Takes of one item must share a sample rate");
-                require(take.offset < media->metadata.frames && region.frames <= media->metadata.frames - take.offset,
-                        "Audio take exceeds its asset");
-                require(take.gain >= silent_gain && take.gain <= max_take_gain, "Invalid audio take gain");
-            }
-        }
+        for (const auto& region : track.regions) check_region(region, check_id);
         const auto& route = track.midi;
         require(route.channel <= 16 && ((route.input.empty() && route.name.empty()) ||
                 (valid_name(route.input) && valid_name(route.name))), "Invalid MIDI input or channel (0 to 16)");
@@ -613,14 +629,7 @@ void validate(const Project& project) {
             require(find_asset(project, entry.asset) != nullptr, "Device references an absent audio asset");
         }
         if (device_bytes > max_project_device_bytes) throw Error(ErrorCode::limit, "Project device state exceeds its limit");
-        for (const auto& clip : track.clips) {
-            check_id(clip.id);
-            require(valid_name(clip.name), "Invalid clip name");
-            require(valid_range(clip.start, clip.length, max_tick), "Invalid clip range");
-            const auto* source = find_source(project, clip.source);
-            require(source != nullptr, "MIDI placement references a missing source");
-            require(clip.length == source->length, "MIDI placement must cover its complete source");
-        }
+        for (const auto& clip : track.clips) check_clip(clip, find_source(project, clip.source), check_id);
     }
     PatternId prior_pattern{};
     for (const auto& pattern : project.patterns) {
@@ -705,6 +714,69 @@ void validate(const Project& project) {
         require(!prior_relation || prior_relation->id < relation.id, "Relations must be ordered by ID");
         prior_relation = &relation;
     }
+    if (project.part_variants.size() > max_part_variants) throw Error(ErrorCode::limit, "Too many variants (1,024)");
+    std::map<VariantId, bool> variants; // Whether a part has it.
+    VariantId prior_variant{};
+    for (const auto& variant : project.part_variants) {
+        check_id(variant.id);
+        require(variant.id > prior_variant, "Variants must be ordered by ID");
+        prior_variant = variant.id;
+        require(valid_name(variant.name) && variant.colour <= 0xffffff, "Invalid variant name or colour");
+        variants.emplace(variant.id, false);
+    }
+    const Part* prior_part{};
+    std::size_t waiting{};
+    for (const auto& part : project.parts) {
+        check_id(part.id);
+        require(track_ids.contains(part.track.value), "A part needs a track of the project");
+        require(valid_range(part.start, part.length, max_tick), "Invalid part range");
+        require(!prior_part || prior_part->track < part.track || (prior_part->track == part.track && prior_part->end() <= part.start),
+                "Parts must be ordered and must not overlap");
+        prior_part = &part;
+        const auto known = [&](VariantId id) {
+            if (!id.value) return true;
+            const auto found = variants.find(id);
+            if (found == variants.end()) return false;
+            return found->second = true;
+        };
+        if (part.versions.size() >= max_part_versions) throw Error(ErrorCode::limit, "A part has at most 32 versions");
+        require(known(part.active) && !part.versions.empty() && (!part.active.value || !part.versions.front().variant.value),
+                "A part has Original and at least one variant");
+        const PartVersion* prior_version{};
+        for (const auto& version : part.versions) {
+            require(known(version.variant) && version.variant != part.active &&
+                    (!prior_version || prior_version->variant < version.variant), "The versions of a part must be ordered and different");
+            prior_version = &version;
+            ++waiting;
+            std::unordered_set<std::uint64_t> own;
+            const auto check_own = [&](auto id) {
+                if (++waiting > max_waiting_entities)
+                    throw Error(ErrorCode::limit, "The versions that are not playing hold more than 100,000 notes and items");
+                require(id.value > 0 && id.value < project.next_id, "Entity ID outside allocator range");
+                require(own.insert(id.value).second, "Duplicate entity ID in a version");
+            };
+            const auto inside = [&](Tick start) { return start >= part.start && start < part.end(); };
+            SourceId prior_source{};
+            for (const auto& source : version.content.sources) check_source(source, prior_source, check_own);
+            for (const auto& clip : version.content.clips) {
+                const auto found = std::ranges::lower_bound(version.content.sources, clip.source, {}, &MidiSource::id);
+                const bool stored = found != version.content.sources.end() && found->id == clip.source;
+                check_clip(clip, stored ? &*found : find_source(project, clip.source), check_own);
+                require(inside(clip.start), "A clip of a version starts outside its part");
+            }
+            audio_regions += version.content.regions.size();
+            if (audio_regions > max_audio_regions) throw Error(ErrorCode::limit, "Too many audio regions");
+            for (const auto& region : version.content.regions) {
+                check_region(region, check_own);
+                require(inside(region.start), "An audio item of a version starts outside its part");
+            }
+            automated(version.content.automation, {}, true);
+            for (const auto& lane : version.content.automation)
+                require(!instrument_parameter(lane).empty() && inside(lane.points.front().at) && inside(lane.points.back().at),
+                        "A version holds instrument automation inside its part");
+        }
+    }
+    require(std::ranges::all_of(variants, [](const auto& entry) { return entry.second; }), "A variant belongs to at least one part");
 }
 
 std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& chain, bool track, const Automation& lane) {

@@ -17,7 +17,7 @@ EXEMPT = {
 }
 
 PAGED = ("assets", "tempos", "meters", "sources", "resources", "routing", "patterns", "pattern_placements", "automation",
-         "markers", "relations")
+         "markers", "relations", "variants", "variant_parts")
 
 
 async def collect(tool, base, status):
@@ -39,6 +39,7 @@ async def collect(tool, base, status):
     reads["source_controls"] = {row["id"]: await pages("source_controls", row["id"]) for row in reads["sources"]}
     reads["ordinary_clips"] = {row["id"]: await pages("ordinary_clips", row["id"]) for row in reads["resources"]}
     reads["pattern_lanes"] = {row["id"]: await pages("pattern_lanes", row["id"]) for row in reads["patterns"]}
+    reads["variant_content"] = {row["id"]: await pages("variant_content", row["id"]) for row in reads["variant_parts"]}
     return reads
 
 
@@ -62,6 +63,8 @@ def compare(text, reads):
     channels = {(row["kind"], str(row["id"])): row for row in reads["routing"]}
     placements, markers, relations = by_id(reads["pattern_placements"]), by_id(reads["markers"]), by_id(reads["relations"])
     lanes = {(str(row["channelId"]), str(row["slotId"]), row["parameter"]): row for row in reads["automation"]}
+    variants, parts = by_id(reads["variants"]), by_id(reads["variant_parts"])
+    source_notes, source_controls, clips = reads["source_notes"], reads["source_controls"], reads["ordinary_clips"]
     counts = {}
 
     def check(where, stored, read):
@@ -74,13 +77,14 @@ def compare(text, reads):
             return False
         return True
 
-    source = channel = device = lane = pattern = tagged = None
-    bypassed = set()
+    source = channel = device = lane = pattern = tagged = part = version = None
+    bypassed, seen_parts = set(), 0
     for line in text.splitlines():
         if not line or line.startswith("KJ-PROJECT"):
             continue
         record, *fields = shlex.split(line, posix=True)
-        counts[record] = counts.get(record, 0) + 1
+        if version is None:
+            counts[record] = counts.get(record, 0) + 1
         where = f"{record} {' '.join(fields[:1])}"
         if record == "project" and arity(fields, 5, record):
             check(where + " name", fields[0], reads["status"]["storedName"])
@@ -135,12 +139,12 @@ def compare(text, reads):
             check(where + " name", fields[1], row.get("name"))
             check(where + " length", int(fields[2]), row.get("length"))
         elif record == "note" and arity(fields, 5, record):
-            row = by_id(reads["source_notes"].get(source, [])).get(fields[0], {})
+            row = by_id(source_notes.get(source, [])).get(fields[0], {})
             for key, value in zip(("start", "duration", "pitch", "velocity"), map(int, fields[1:])):
                 check(f"{where} {key}", value, row.get(key))
         elif record == "control" and arity(fields, 1, record):
             check(where + " listed", True, fields[0] in sources.get(source, {}).get("controls", []))
-            lane = {"points": iter([row for row in reads["source_controls"].get(source, []) if row["control"] == fields[0]])}
+            lane = {"points": iter([row for row in source_controls.get(source, []) if row["control"] == fields[0]])}
         elif record == "track" and arity(fields, 11 if len(fields) > 10 else 10, record):
             channel = ("track", fields[0])
             row = resources.get(fields[0], {})
@@ -218,7 +222,7 @@ def compare(text, reads):
             # EXEMPT["tag.marks"]: zero marks are never current.
             check(where + " current", True, tag.get("current") in ((False,) if fields[1:] == ["0", "0"] else (True, False)))
         elif record == "clip" and arity(fields, 5, record):
-            row = by_id(reads["ordinary_clips"].get(channel[1] if channel else "", [])).get(fields[0], {})
+            row = by_id(clips.get(channel[1] if channel else "", [])).get(fields[0], {})
             check(where + " name", fields[1], row.get("name"))
             check(where + " start", int(fields[2]), row.get("start"))
             check(where + " length", int(fields[3]), row.get("length"))
@@ -254,18 +258,45 @@ def compare(text, reads):
             row = placements.get(fields[0], {})
             check(where + " pattern", fields[1], row.get("patternId"))
             check(where + " start", int(fields[2]), row.get("start"))
+        elif record == "part-variant" and arity(fields, 4, record):
+            row = variants.get(fields[0], {})
+            for key, value in zip(("name", "colour", "away"), (fields[1], int(fields[2]), fields[3] == "1")):
+                check(f"{where} {key}", value, row.get(key))
+        elif record == "part" and arity(fields, 5, record):
+            part, version = fields[0], None
+            seen_parts += 1
+            row = parts.get(part, {})
+            for key, value in zip(("trackId", "start", "length", "playing"), (fields[1], int(fields[2]), int(fields[3]), fields[4])):
+                check(f"{where} {key}", value, row.get(key))
+        elif record == "part-version" and arity(fields, 1, record):
+            # The records of a version that waits read like those of a track, from the content rows of its part.
+            version = fields[0]
+            rows = [row for row in reads["variant_content"].get(part, []) if row["variant"] == version]
+            check(where + " listed", True, version in [row["variant"] for row in parts.get(part, {}).get("versions", [])])
+            of = lambda kind: [row for row in rows if row["kind"] == kind]
+            owned = lambda kind: {row["id"]: [item for item in of(kind) if item["sourceId"] == row["id"]] for row in of("source")}
+            source_notes, source_controls = owned("note"), owned("control")
+            sources = {row["id"]: {**row, "controls": [item["control"] for item in source_controls[row["id"]]]} for row in of("source")}
+            channel = ("track", "version")
+            clips = {"version": of("clip")}
+            channels = {**channels, channel: {"regions": of("audioItem"), "effectsBypass": False}}
+            lanes = {("version", "0", row["parameter"]): {"parameter": row["parameter"], "points": [
+                item for item in of("automation") if item["parameter"] == row["parameter"]]} for row in of("automation")}
         elif record == "end":
             break
         elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "input", "midi-input", "source", "note", "control", "track",
                             "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device", "insert-audio", "effects-bypass",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
-                            "pattern-placement"):
+                            "pattern-placement", "part-variant", "part", "part-version"):
             problems.append(f"persistent record {record!r} has no public-read mapping")
     for key, row in channels.items():
         check(f"{' '.join(key)} effects bypass", key in bypassed, row.get("effectsBypass"))
     # Every stored entity is read, and the reads hold no entity the file lacks.
-    for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("marker", markers), ("relation", relations), ("source", sources),
-                         ("track", resources), ("pattern", patterns), ("pattern-placement", placements)):
+    for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("marker", markers), ("relation", relations), ("source", by_id(reads["sources"])),
+                         ("track", resources), ("pattern", patterns), ("pattern-placement", placements),
+                         ("part-variant", variants)):
         if counts.get(record, 0) != len(rows):
             problems.append(f"{counts.get(record, 0)} {record} records but {len(rows)} public rows")
+    if seen_parts != len(parts):
+        problems.append(f"{seen_parts} part records but {len(parts)} public rows")
     return problems

@@ -47,7 +47,7 @@ struct AutomationPoint {
 
 inline constexpr std::size_t max_control_points = 262'144; // In all sources of a project.
 // ADR-058: MIDI controls of a source. Numbers 0 to 119 are controllers.
-inline constexpr unsigned control_pitch_bend = 128, control_pressure = 129, max_controller = 119;
+inline constexpr unsigned control_pitch_bend = 128, control_pressure = 129, max_controller = 119, control_sustain = 64;
 inline constexpr int pitch_bend_limit = 8192;
 // "pitch-bend", "pressure" or "cc0" to "cc119".
 std::string control_name(unsigned control);
@@ -366,6 +366,45 @@ struct Track {
     bool operator==(const Track&) const = default;
 };
 
+// VARIANT-001 (ADR-118): versions of what a track plays. The project holds only what sounds. The other versions wait here.
+inline constexpr std::size_t max_part_variants = 1024, max_part_versions = 32;
+inline constexpr std::size_t max_waiting_entities = 100'000;
+
+// A name for one alternative, on every part that it covers. ID zero is Original: what was there before the first variant.
+struct PartVariant {
+    VariantId id;
+    std::string name;
+    std::uint32_t colour{}; // 0xRRGGBB, zero for none.
+    bool away{};            // Put away: kept, but not offered.
+    bool operator==(const PartVariant&) const = default;
+};
+
+// What a part plays: the clips and items that start in its range, and the instrument automation inside it. A MIDI source
+// is here when only this version uses it. Otherwise the clip names a source of the project. IDs are unique inside a
+// version and can equal those of other versions and of the project.
+struct PartContent {
+    std::vector<MidiSource> sources{}; // Ordered by ID.
+    std::vector<MidiClip> clips{};
+    std::vector<AudioRegion> regions{};
+    std::vector<Automation> automation{};
+    bool operator==(const PartContent&) const = default;
+};
+struct PartVersion {
+    VariantId variant;
+    PartContent content{};
+    bool operator==(const PartVersion&) const = default;
+};
+// One track over [start, start + length). The parts of a track never overlap.
+struct Part {
+    PartId id;
+    TrackId track;
+    Tick start, length;
+    VariantId active{};                  // The version that sounds. Its content is in the track.
+    std::vector<PartVersion> versions{}; // The others, ordered by variant. Original is one of them or active.
+    Tick end() const noexcept { return {start.value + length.value}; }
+    bool operator==(const Part&) const = default;
+};
+
 struct Project {
     std::string name;
     std::uint64_t next_id{1};
@@ -389,6 +428,8 @@ struct Project {
     // Ordered by start, then ID.
     std::vector<Marker> markers{};
     std::vector<Relation> relations{}; // Ordered by ID.
+    std::vector<PartVariant> part_variants{}; // Ordered by ID. Each one is a version of at least one part.
+    std::vector<Part> parts{};                // Ordered by track, then start.
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
@@ -464,6 +505,7 @@ std::vector<std::uint64_t> key_sources(const Project&, std::uint64_t channel);
 const MidiSource* find_source(const Project&, SourceId);
 MidiSource* find_source(Project&, SourceId);
 const MidiSource& source_of(const Project&, const MidiClip&);
+// Clips, pattern lanes and clips of versions that wait.
 std::size_t source_uses(const Project&, SourceId);
 const Pattern* find_pattern(const Project&, PatternId);
 // The section with exactly this name. Throws missing when there is none, and invalid when the name is

@@ -35,6 +35,13 @@ struct SetRelationState { RelationId relation; RelationState state; };
 struct SetRelationNote { RelationId relation; std::string note; };
 struct MeasureRelation { RelationId relation; };
 struct RemoveRelation { RelationId relation; };
+// VARIANT-001 (ADR-118). A length of zero reaches the end of the song. An empty name becomes "Variant 2" and so on.
+struct TryVariant { std::vector<TrackId> tracks; Tick start, length; std::string name; };
+struct SelectVariant { std::vector<TrackId> tracks; Tick start, length; VariantId variant; }; // ID zero is Original.
+struct RenameVariant { VariantId variant; std::string name; };
+struct SetVariantColour { VariantId variant; std::uint32_t colour; };
+struct PutAwayVariant { VariantId variant; bool away; };
+struct RemoveVariant { VariantId variant; };
 struct AddTrack { std::string name; };
 struct AddChildTrack { TrackId parent; std::string name; };
 struct SetTrackParent { TrackId track, parent; };
@@ -278,7 +285,8 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddInstrumentFromItem,
                              InvokeDeviceOperation, InvokeInsertOperation, ApplyDevicePreset, ApplyInsertPreset, SetDeviceLabel, SetInsertLabel,
                              AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker,
-                             SetMidiInput, SetTrackRole, AddRelation, SetRelationState, SetRelationNote, MeasureRelation, RemoveRelation>;
+                             SetMidiInput, SetTrackRole, AddRelation, SetRelationState, SetRelationNote, MeasureRelation, RemoveRelation,
+                             TryVariant, SelectVariant, RenameVariant, SetVariantColour, PutAwayVariant, RemoveVariant>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

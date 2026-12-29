@@ -535,6 +535,15 @@ constexpr std::array operations{
         "relations.set-note", "relation:relationId note:string"),
     operation<[](Input& r) { return MeasureRelation{entity<RelationId>(r)}; }>("relations.measure", "relation:relationId"),
     operation<[](Input& r) { return RemoveRelation{entity<RelationId>(r)}; }>("relations.remove", "relation:relationId"),
+    operation<[](Input& r) { return TryVariant{id_list<TrackId>(r), tick(r), tick(r), r.name()}; }>(
+        "variants.try", "tracks:trackIds start:tick length:tick name:string", "variant"),
+    operation<[](Input& r) { return SelectVariant{id_list<TrackId>(r), tick(r), tick(r), {r.integer<std::uint64_t>()}}; }>(
+        "variants.select", "tracks:trackIds start:tick length:tick variant:variantId"),
+    operation<[](Input& r) { return RenameVariant{entity<VariantId>(r), r.name()}; }>("variants.rename", "variant:variantId name:string"),
+    operation<[](Input& r) { return SetVariantColour{entity<VariantId>(r), r.integer<std::uint32_t>()}; }>(
+        "variants.set-colour", "variant:variantId colour:u32"),
+    operation<[](Input& r) { return PutAwayVariant{entity<VariantId>(r), flag(r)}; }>("variants.put-away", "variant:variantId away:u32"),
+    operation<[](Input& r) { return RemoveVariant{entity<VariantId>(r)}; }>("variants.remove", "variant:variantId"),
 };
 static_assert([] {
     // Local media handles and editor-owned opaque checkpoints have no wire decoders.
@@ -577,10 +586,12 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"maximum\":" << max_audio_asset_samples;
             if (optional) out << ",\"default\":0,\"meaning\":\"part of the item in frames of its source; without both, the whole item\"";
         } else if (type == "tick") {
+            const bool scope = operation_name == "variants.try" || operation_name == "variants.select";
             const auto unit = (key == "at" || key == "end") ? "project-tick" : key != "start" ? "tick" : operation_name == "sources.add-note" ? "source-tick" :
                               operation_name.starts_with("midi.") ? "clip-tick" : "project-tick";
-            out << ",\"unit\":\"" << unit << "\",\"minimum\":" << (key == "offset" ? -max_tick : key == "start" || placed || operation_name.starts_with("markers.") ? 0 : 1)
+            out << ",\"unit\":\"" << unit << "\",\"minimum\":" << (key == "offset" ? -max_tick : key == "start" || placed || scope || operation_name.starts_with("markers.") ? 0 : 1)
                 << ",\"maximum\":" << max_tick;
+            if (scope && key == "length") out << ",\"meaning\":\"0 reaches the end of the song, so start 0 and length 0 are the whole track\"";
             if (placed) out << ",\"meaning\":\"where the snap point lands, or the start of an item without one\"";
         } else if (operation_name.starts_with("audio-regions.") && key == "pitch") {
             // Items move in cents; the notes below in semitones. A repeat adds them to every copy.
@@ -633,7 +644,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_notes
                 << ",\"maxTransactionNotes\":" << max_bulk_notes << ",\"unit\":\"" << unit << "\""
                 << ",\"example\":\"0,480,60,100;480,480,64,90\"";
-        } else if (type == "noteIds" || type == "audioRegionIds") {
+        } else if (type == "noteIds" || type == "audioRegionIds" || type == "trackIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
         } else if (type == "digest") {
             out << ",\"pattern\":\"^[0-9a-f]{64}$\",\"query\":\"" << (key == "sound" ? "library.list" : "presets.list") << '"';
@@ -649,6 +660,8 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                    "Reads mark the label once the settings change\"";
         } else if (key == "outdated") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0,\"meaning\":\"1 when the settings may have changed since these words were true\"";
+        } else if (operation_name == "variants.try" && key == "name") {
+            out << ",\"maxUtf8Bytes\":160,\"meaning\":\"empty for the next free name, such as Variant 2\"";
         } else if (type == "string") {
             out << ",\"maxUtf8Bytes\":"
                 << (key == "arguments" ? 160 : operation_name.starts_with("devices.") || operation_name.starts_with("inserts.") ? 96 : 160);
@@ -671,16 +684,17 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"unit\":\"millionths of the source length\",\"minimum\":" << min_stretch << ",\"maximum\":" << max_stretch
                 << ",\"default\":" << unit_stretch;
         } else if (key == "colour") {
-            out << ",\"encoding\":\"0xRRGGBB as decimal, 0 for the track colour\",\"minimum\":0,\"maximum\":16777215,\"default\":0";
+            out << ",\"encoding\":\"0xRRGGBB as decimal, 0 for " << (operation_name == "variants.set-colour" ? "none" : "the track colour") << "\",\"minimum\":0,\"maximum\":16777215,\"default\":0";
         } else if (operation_name == "tracks.set-input" && key == "input") {
             out << ",\"minimum\":0,\"maximum\":" << max_recording_input
                 << ",\"default\":0,\"meaning\":\"first input of the audio device, counted from 1. 0 for none\"";
         } else if (operation_name == "tracks.set-input" && key == "channels") {
             out << ",\"minimum\":1,\"maximum\":2,\"default\":1";
         } else if (key == "mute" || key == "solo" || key == "inverted" || key == "armed" || key == "monitor" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||
-                   key == "select" || key == "others" || key == "ramp" || key == "pre" ||
+                   key == "select" || key == "others" || key == "ramp" || key == "pre" || key == "away" ||
                    key == "slices") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
+            if (key == "away") out << ",\"meaning\":\"1 keeps the variant but no longer offers it with the others\"";
             if (key == "slices") out << ",\"meaning\":\"1 gives each hit in the selection its own key\"";
         } else if (key == "enabled") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":1";
@@ -692,10 +706,11 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"minimum\":0,\"maximum\":4294967295,\"default\":0";
         } else {
             const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
-                                     ((operation_name == "routing.output" || operation_name == "routing.send") && key == "destination") || key == "channel" || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "inserts.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
+                                     ((operation_name == "routing.output" || operation_name == "routing.send") && key == "destination") || key == "channel" || (operation_name == "variants.select" && key == "variant") || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "inserts.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
                                      ((operation_name == "pattern-lanes.add" || operation_name == "inserts.set-key" || operation_name == "inserts.set-notes") && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
+            if (operation_name == "variants.select" && key == "variant") out << ",\"accepts\":\"a variant, or 0 for Original\"";
             if (operation_name == "routing.output" && key == "destination") out << ",\"accepts\":\"a group, the parent track, or 0 for the master\"";
         }
         out << '}';
@@ -993,7 +1008,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
-                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-input" || op.name == "tracks.set-midi-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name == "tracks.move" || op.name == "clips.split" ||
+                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-input" || op.name == "tracks.set-midi-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name.starts_with("variants.") || op.name == "tracks.move" || op.name == "clips.split" ||
                          op.name == "assets.add-from-library" || op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" || op.name == "devices.set-label" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
@@ -1035,7 +1050,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
     }
     stream << ",\"queries\":[\"project.snapshot\"";
     if (assets) stream << ",\"assets.list\",\"resources.tracks\"";
-    if (routing) stream << ",\"routing.list\",\"markers.list\",\"relations.list\",\"tracks.connections\"";
+    if (routing) stream << ",\"routing.list\",\"markers.list\",\"relations.list\",\"tracks.connections\",\"variants.list\",\"variants.parts\",\"variants.content\"";
     if (patterns)
         stream << ",\"patterns.list\",\"pattern-lanes.list\",\"pattern-placements.list\",\"clips.list-ordinary\"";
     stream << "],"
@@ -1145,6 +1160,8 @@ void write_short_receipt(std::ostream& out, Revision base, const EditResult& res
     keep("patternPlacements", project.pattern_placements, created);
     keep("markers", project.markers, created);
     keep("relations", project.relations, created);
+    keep("variants", project.part_variants, created);
+    keep("variantParts", project.parts, created);
     keep("tempoPoints", project.tempos, timing);
     keep("meterPoints", project.meters, timing);
     for (const auto& source : project.sources)

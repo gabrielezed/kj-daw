@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 34
+RECORDS = """KJ-PROJECT 35
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40 92308 5 4
@@ -49,6 +49,17 @@ insert-preset "Rooms" 15 16
 pattern 11 "Beat" 3840
 pattern-lane 12 "Kick" 4 1
 pattern-placement 13 11 0
+part-variant 20 "Heavy" 255 0
+part 21 4 0 1920 20
+part-version 0
+source 2 "Old phrase" 1920
+note 3 0 480 48 90
+control cc11
+point 0 64 10
+region 5 1 0 2 30 0 0 0 0 0 0 0 0 0 0
+clip 7 "Phrase" 0 1920 2
+automation 0 "instrument:level"
+point 0 -3000
 end
 """
 
@@ -102,6 +113,19 @@ def reads():
         "patterns": [{"id": "11", "name": "Beat", "length": 3840}],
         "pattern_lanes": {"11": [{"id": "12", "name": "Kick", "trackId": "4", "sourceId": "1"}]},
         "pattern_placements": [{"id": "13", "patternId": "11", "start": 0}],
+        "variants": [{"id": "20", "name": "Heavy", "colour": 255, "away": False, "partCount": 1, "playingPartCount": 1}],
+        "variant_parts": [{"id": "21", "trackId": "4", "start": 0, "length": 1920, "playing": "20",
+                           "versions": [{"variant": "0", "name": "Original"}, {"variant": "20", "name": "Heavy"}]}],
+        "variant_content": {"21": [
+            {"variant": "0", "kind": "clip", "id": "7", "name": "Phrase", "start": 0, "length": 1920, "sourceId": "2"},
+            {"variant": "0", "kind": "source", "id": "2", "name": "Old phrase", "length": 1920, "ofProject": False},
+            {"variant": "0", "kind": "note", "id": "3", "start": 0, "duration": 480, "pitch": 48, "velocity": 90, "sourceId": "2"},
+            {"variant": "0", "kind": "control", "sourceId": "2", "control": "cc11", "tick": 0, "value": 64, "curve": 10},
+            {"variant": "0", "kind": "audioItem", "id": "5", "asset": "1", "start": 0, "offsetFrames": "2", "frames": "30", "fadeIn": 0,
+             "fadeOut": 0, "gain": 0, "muted": False, "reversed": False, "colour": 0, "group": 0, "takeGain": 0, "take": 0,
+             "stretch": 1000000, "pitch": 0, "snapFrames": "0", "takes": []},
+            {"variant": "0", "kind": "automation", "parameter": "instrument:level", "tick": 0, "value": -3000, "curve": 0},
+            {"variant": "20", "kind": "note", "id": "3", "start": 0, "duration": 480, "pitch": 60, "velocity": 100, "sourceId": "1"}]},
     }
 
 
@@ -122,6 +146,15 @@ class FieldCoverageTests(unittest.TestCase):
         changed["routing"][1]["effectsBypass"] = True
         problems = compare(RECORDS, changed)
         self.assertEqual(len(problems), 10, problems)
+
+    def test_versions_that_wait_are_compared(self):
+        changed = reads()
+        content = changed["variant_content"]["21"]
+        content[2]["pitch"] = 60
+        content[4]["frames"] = "29"
+        del content[5]
+        changed["variants"][0]["colour"] = 0
+        self.assertEqual(len(compare(RECORDS, changed)), 5, compare(RECORDS, changed))
 
     def test_older_schemas_are_read_migrated(self):
         older = RECORDS.replace('"kj.sampler" 2 1 0', '"kj.sampler" 1 1 0').replace("parameter level f:-3.5",

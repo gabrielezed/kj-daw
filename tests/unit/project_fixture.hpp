@@ -140,6 +140,9 @@ struct Fixture {
         ids["tempo"] = std::to_string(run("tempo.add-point 3840 90000").created_timing.front());
         ids["meter"] = std::to_string(run("meter.add-point 7680 3 4").created_timing.front());
         run("automation.set {track} 0 \"gain\" 0:0,480:-600");
+        name("idle", "variants.try {twin} 0 0 \"Idle\"");
+        name("variant", "variants.try {twin} 0 0 \"Playing\"");
+        ids["part"] = std::to_string(session.snapshot().project->parts.front().id.value);
     }
 };
 
@@ -292,6 +295,12 @@ inline const std::map<std::string, std::string> samples{
     {"relations.set-note", "{relation} \"Second-pass\""},
     {"relations.measure", "{pair}"},
     {"relations.remove", "{relation}"},
+    {"variants.try", "{track},{other} 0 1920 \"\""},
+    {"variants.select", "{twin} 0 0 0"},
+    {"variants.rename", "{variant} \"New\""},
+    {"variants.set-colour", "{variant} 255"},
+    {"variants.put-away", "{variant} 1"},
+    {"variants.remove", "{idle}"},
 };
 
 // What some operations need first, in the same batch.

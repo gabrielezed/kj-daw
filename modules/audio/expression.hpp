@@ -11,7 +11,7 @@
 namespace kj {
 
 inline constexpr std::size_t max_modulation_cells = 4'194'304; // 64 MiB, about three hours of moving notes at 48 kHz.
-inline constexpr unsigned control_volume = 7, control_expression = 11, control_sustain = 64;
+inline constexpr unsigned control_volume = 7, control_expression = 11;
 
 // A lane in frames, with `origin` added to its ticks.
 inline AutomationCurve resolve_points(const TempoIndex& timing, const std::vector<AutomationPoint>& points, Tick origin = {}) {
