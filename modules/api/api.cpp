@@ -1602,7 +1602,9 @@ void write_binding_types(std::ostream& stream, const InstrumentProvider& provide
         const auto& binding = provider.audio_bindings[i];
         stream << (i ? "," : "") << "{\"id\":" << std::quoted(binding.id) << ",\"label\":" << std::quoted(binding.label)
                << ",\"category\":\"audio-asset\",\"required\":" << (binding.required ? "true" : "false")
-               << ",\"maxChannels\":" << binding.max_channels << ",\"maxItems\":1}";
+               << ",\"maxChannels\":" << binding.max_channels << ",\"maxItems\":1";
+        if (!binding.level.empty()) stream << ",\"level\":" << std::quoted(binding.level);
+        stream << '}';
     }
     stream << ']';
 }

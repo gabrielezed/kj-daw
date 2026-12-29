@@ -32,8 +32,14 @@ public:
     }
     juce::Component* content() const { return scroll.getViewedComponent(); }
 
-    void set_title(const juce::String& text) {
-        if (text == getTitle()) return;
+    // Controls of the content that belong beside its title. The owner keeps the component.
+    void set_tools(juce::Component& component) {
+        tools = &component;
+        addAndMakeVisible(component);
+    }
+    void set_title(const juce::String& text, bool failed = false) {
+        if (text == getTitle() && failed == alarm) return;
+        alarm = failed;
         setTitle(text);
         repaint(0, 0, getWidth(), title_height);
     }
@@ -59,7 +65,9 @@ public:
 
     void resized() override {
         auto area = getLocalBounds();
-        close.setBounds(area.removeFromTop(title_height).removeFromRight(title_height).withSizeKeepingCentre(CloseButton::size, CloseButton::size));
+        auto bar = area.removeFromTop(title_height);
+        close.setBounds(bar.removeFromRight(title_height).withSizeKeepingCentre(CloseButton::size, CloseButton::size));
+        if (tools) tools->setBounds(bar.removeFromRight(bar.getWidth() / 2).reduced(0, 4));
         scroll.setBounds(area.reduced(border, 0).withTrimmedBottom(radius)); // Content stays clear of the corners.
     }
     void paint(juce::Graphics& g) override {
@@ -76,7 +84,8 @@ public:
         g.fillRect(0, 0, 3, title_height);
         g.setColour(colors.line);
         g.drawHorizontalLine(title_height - 1, 0, static_cast<float>(getWidth()));
-        text(g, getTitle(), bar.withTrimmedLeft(14).withTrimmedRight(title_height), colors.ink, 14, true);
+        text(g, getTitle(), bar.withTrimmedLeft(14).withRight(tools ? tools->getX() + tools_start() : getWidth() - title_height),
+             alarm ? colors.danger : colors.ink, 14, true);
     }
     void paintOverChildren(juce::Graphics& g) override {
         g.setColour(theme.colors.muted);
@@ -108,6 +117,15 @@ private:
     };
     Body scroll{theme};
     juce::Point<int> held;
+    juce::Component* tools{};
+    bool alarm{};
+
+    // The title takes the room that the visible tools leave.
+    int tools_start() const {
+        auto first = tools->getWidth();
+        for (const auto* child : tools->getChildren()) if (child->isVisible()) first = std::min(first, child->getX());
+        return first;
+    }
 
     juce::Path outline() const {
         juce::Path shape;

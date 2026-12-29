@@ -259,6 +259,9 @@ struct AudioBindingDescriptor {
     std::string_view id, label;
     bool required{};
     unsigned max_channels{2};
+    // ADR-124: the real parameter that sets how loud this audio is, when its default is silence. Clients that load a sound
+    // for the musician raise it from its minimum.
+    std::string_view level{};
 };
 
 struct ResolvedAudioAsset {

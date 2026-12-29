@@ -116,6 +116,8 @@ TEST_CASE("A folder that is gone or damaged does not stop the others", "[unit][p
     CHECK(folders[1].state == State::found);
     CHECK(folders[2].state == State::incomplete);
     CHECK(folders[2].problem == "1 file could not be read");
+    CHECK(folders[2].unreadable == std::vector<std::string>{"broken.wav"});
+    CHECK_THAT(page(library), ContainsSubstring("\"unreadable\":[\"broken.wav\"]"));
     fs::rename(place.path / "Disk", place.path / "Unplugged");
     library.scan();
     folders = library.folders();
@@ -396,6 +398,9 @@ TEST_CASE("A search asks for tags and counts what it cannot tell", "[unit][persi
     };
     CHECK(found("kind:loop") == "Fall, Rise, 1");
     CHECK(found("kind:one-shot") == "1");
+    CHECK(found("kind:loop unsure:yes") == "Fall, Rise, Mystery, 1"); // The unsure ones last, and still counted.
+    CHECK(found("kind:loop unsure:no") == "Fall, Rise, 1");
+    CHECK(found("kind:one-shot length:1- unsure:yes") == "0"); // What a tag or the length refuses stays out.
     library.set_tag(loop, "class", "voice");
     CHECK(library.find(loop).tags.family == Tag{SoundFamily::tonal}); // Follows from the class
     CHECK(found("class:voice").starts_with("Rise"));
@@ -414,7 +419,7 @@ TEST_CASE("A search asks for tags and counts what it cannot tell", "[unit][persi
     CHECK(found("tempo:179-182") == "Rise, 1");
     CHECK(found("tempo:70-") == "Fall, Rise, 1");
     CHECK(found("RISE confidence:100 tempo:45") == "Rise, 0");
-    for (const auto* wrong : {"colour:red", "kind:drum", "sound:loud", "class:guitar", "key:H", "transpose:7", "tempo:", "tempo:9-1", "length:2", "root:x", "confidence:101", "tempo:-"})
+    for (const auto* wrong : {"colour:red", "kind:drum", "sound:loud", "class:guitar", "key:H", "transpose:7", "tempo:", "tempo:9-1", "length:2", "root:x", "confidence:101", "tempo:-", "unsure:maybe"})
         CHECK(failure([&] { static_cast<void>(library.list({wrong, {}})); }) == ErrorCode::invalid);
 }
 

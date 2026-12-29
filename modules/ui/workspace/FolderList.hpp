@@ -15,6 +15,7 @@ struct SearchedFolder {
     bool standard{}; // An installed location, which cannot be changed or removed here.
     State state{};
     int items{};
+    juce::StringArray unreadable{}; // Files that hold nothing the host can read.
     bool operator==(const SearchedFolder&) const = default;
 };
 
@@ -157,7 +158,7 @@ private:
         void show(SearchedFolder current) {
             if (current == folder) return;
             folder = std::move(current);
-            setTooltip(folder.path);
+            setTooltip(folder.path + (folder.unreadable.isEmpty() ? juce::String() : "\n\nCould not read:\n" + folder.unreadable.joinIntoString("\n")));
             setTitle(folder.path + ", " + detail());
             repaint();
         }
@@ -167,7 +168,9 @@ private:
             if (folder.state == SearchedFolder::State::waiting) return line + "Not searched yet";
             if (folder.state == SearchedFolder::State::missing) return line + folder.problem;
             line << folder.items << " " << (folder.items == 1 ? owner.words.item : owner.words.items);
-            return folder.problem.isEmpty() ? line : line + "  /  " + folder.problem;
+            if (folder.problem.isNotEmpty()) line << "  /  " << folder.problem;
+            if (!folder.unreadable.isEmpty()) line << ": " << folder.unreadable.joinIntoString(", ");
+            return line;
         }
         void resized() override {
             auto area = getLocalBounds().withTrimmedBottom(4).reduced(8, 8);
