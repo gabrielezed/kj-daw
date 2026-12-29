@@ -131,10 +131,17 @@ func (c *Client) List() Object {
 	return Object{"endpoints": endpoints}
 }
 
+// HistoryVersion is the version of the history methods. Since 2, select and open keep the session.
+const HistoryVersion = json.Number("2")
+
 // Protocol 1 has a single version for each implemented extension.
 func Compatible(o Object) bool {
 	for key, value := range o {
-		if (key == "protocol" || strings.HasSuffix(key, "Version")) && value != json.Number("1") {
+		version := json.Number("1")
+		if key == "historyVersion" {
+			version = HistoryVersion
+		}
+		if (key == "protocol" || strings.HasSuffix(key, "Version")) && value != version {
 			return false
 		}
 	}
