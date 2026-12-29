@@ -8,6 +8,7 @@
 #include <map>
 #include <random>
 #include <sstream>
+#include <thread>
 
 namespace {
 std::function<void(std::string_view)> at_step;
@@ -131,6 +132,7 @@ void survive(const fs::path& start, const Action& action, std::size_t least_step
         for (const auto& [id, value] : found) if (!id.starts_with("variant ")) REQUIRE(reopened.at(id) == value);
         REQUIRE(steps(storage) == std::vector{"undo " + text(study(98))});
     }
+    // A failure of the forgetting itself leaves the action done, so what counts is that nothing is lost.
     for (std::size_t fail = 0; fail < names.size(); ++fail) {
         if (names[fail].starts_with("torn")) break;
         CAPTURE(fail, names[fail]);
@@ -164,6 +166,37 @@ const Action keep_undo = [](ProjectStorage& storage) {
     for (int i = 30; i < 36; ++i) undo.push_back(std::make_shared<const Project>(study(i)));
     storage.save_undo({undo, {std::make_shared<const Project>(study(40))}});
 };
+// A project whose name does not compress and differs each time.
+std::shared_ptr<const Project> noise(std::uint32_t seed) {
+    std::mt19937 random(seed);
+    auto project = study(50);
+    const auto model = project.tracks.at(0);
+    for (int i = 0; i < 200; ++i) {
+        auto track = model;
+        track.clips.clear();
+        track.id = {project.next_id++};
+        track.name.clear();
+        for (int n = 0; n < 150; ++n) track.name += static_cast<char>('0' + random() % 75);
+        std::ranges::replace(track.name, '\\', 'x');
+        project.tracks.push_back(track);
+    }
+    return std::make_shared<const Project>(std::move(project));
+}
+// Lists other undo steps and waits until the ones before are forgotten, or the files of a conversion are gone.
+const Action forget = [](ProjectStorage& storage) {
+    storage.save_undo({{std::make_shared<const Project>(study(60))}, {}});
+    const auto observe = std::exchange(at_step, {});
+    at_step = [&](std::string_view step) { if (observe && (step.starts_with("forget") || step.starts_with("kept"))) observe(step); };
+    auto folder = storage.path();
+    folder += ".kj-history";
+    const auto start = std::chrono::steady_clock::now();
+    while ((fs::file_size(folder / "music.pack") > 1'000'000 || fs::exists(folder / "before-conversion")) &&
+           std::chrono::steady_clock::now() - start < std::chrono::seconds(4)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        storage.select_variant(storage.versions().current);
+    }
+    at_step = observe;
+};
 const Action new_variant = [](ProjectStorage& storage) { storage.create_variant("Loud", {}); };
 
 TEST_CASE("The first history of a project survives a crash at each step", "[history]") {
@@ -191,5 +224,60 @@ TEST_CASE("The conversion of an older history survives a crash at each step", "[
     survive(fixture, keep_version, 8);
     survive(fixture, keep_undo, 8);
     survive(fixture, new_variant, 5);
+}
+
+TEST_CASE("Forgetting undo steps survives a crash at each step", "[history]") {
+    Folder folder;
+    const auto work = folder.path / "work", start = folder.path / "start";
+    copy_project(fixture, work);
+    { ProjectStorage(work / name).select_variant("Main"); }
+    {
+        ProjectStorage storage(work / name);
+        std::vector<std::shared_ptr<const Project>> undo, redo;
+        for (std::uint32_t i = 0; i < 32; ++i) {
+            undo.push_back(noise(i));
+            redo.push_back(noise(100 + i));
+        }
+        storage.save_undo({undo, redo});
+        copy_project(work, start);
+    }
+    REQUIRE(fs::file_size(start / history_name / "music.pack") > 1'000'000);
+    REQUIRE(fs::exists(start / history_name / "before-conversion"));
+    survive(start, forget, 6);
+    ProjectStorage storage(start / name);
+    forget(storage);
+    CHECK(fs::file_size(start / history_name / "music.pack") < 10'000);
+    CHECK_FALSE(fs::exists(start / history_name / "before-conversion"));
+    CHECK_FALSE(fs::exists(start / history_name / "music.new"));
+    CHECK(storage.versions().checkpoints.size() == 4);
+    CHECK(steps(storage) == std::vector{"undo " + text(study(60))});
+}
+
+TEST_CASE("Files of a conversion stay while a version is only there", "[history]") {
+    Folder folder;
+    const auto work = folder.path / "work";
+    copy_project(fixture, work);
+    const auto files = work / history_name;
+    std::string damaged;
+    {
+        ProjectStorage storage(work / name);
+        damaged = storage.versions().checkpoints[1].snapshot;
+        fs::resize_file(files / "objects" / damaged, 100);
+        storage.save_undo({});
+    }
+    {
+        ProjectStorage storage(work / name);
+        storage.save_undo({});
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        storage.save_undo({});
+    }
+    CHECK(fs::file_size(files / "before-conversion" / "objects" / damaged) == 100);
+    ProjectStorage storage(work / name);
+    const auto history = storage.versions();
+    REQUIRE(history.checkpoints.size() == 4);
+    for (const auto& checkpoint : history.checkpoints) {
+        if (checkpoint.snapshot == damaged) CHECK_THROWS_AS(storage.open_version(checkpoint.id), Error);
+        else CHECK_NOTHROW(storage.open_version(checkpoint.id));
+    }
 }
 } // namespace

@@ -4,9 +4,11 @@
 
 #include <kj/persistence.hpp>
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <optional>
+#include <thread>
 
 namespace kj {
 
@@ -22,6 +24,9 @@ std::string checkpoint_record(const Checkpoint& checkpoint);
 class HistoryStore {
 public:
     explicit HistoryStore(std::filesystem::path target);
+    ~HistoryStore();
+    HistoryStore(const HistoryStore&) = delete;
+    HistoryStore& operator=(const HistoryStore&) = delete;
 
     VersionHistory versions();
     // The document of a checkpoint.
@@ -58,6 +63,20 @@ private:
     void prepare();
     void convert();
     void tidy();
+
+    // Forgetting. A worker reads the pack and writes `music.new`. This object then puts it in place at its next write.
+    bool leave_kept_{};   // The files of a conversion wait for a later session.
+    bool leave_pack_{};   // Forgetting failed in this session.
+    std::jthread worker_;
+    std::atomic<bool> finished_{};
+    struct Work {
+        bool shorter{};    // `music.new` holds what was needed when the work began.
+        bool all_read{};   // Every version came back from the pack.
+    } work_; // The worker's until `finished_`.
+    std::vector<std::string> needed();
+    void forget();
+    void finish_work();
+    void drop_kept();
     template<class Change> void change(Change&&);
 };
 

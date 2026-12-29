@@ -7,8 +7,10 @@
 
 #include <algorithm>
 #include <iomanip>
+#include <set>
 #include <sstream>
 #include <tuple>
+#include <utility>
 
 namespace kj {
 namespace fs = std::filesystem;
@@ -19,6 +21,7 @@ constexpr std::size_t variants_bytes = (max_variants + 3) * 512;
 constexpr std::size_t undo_record_bytes = 160 * 1024;
 constexpr std::size_t max_undo_entries = 64;
 constexpr std::size_t conversion_step = 32u << 20; // Compressed bytes held before they are written.
+constexpr std::uint64_t least_forgotten = 1u << 20; // A smaller pack is not worth writing again.
 constexpr std::string_view separate_variants = "KJ-VARIANTS 1", packed_variants = "KJ-VARIANTS 2";
 constexpr std::string_view separate_undo = "KJ-UNDO 1", packed_undo = "KJ-UNDO 2";
 
@@ -116,6 +119,13 @@ HistoryStore::HistoryStore(fs::path target) : folder_(std::move(target)) {
     old_objects_ = folder_ / "objects";
     old_checkpoints_ = folder_ / "checkpoints";
     kept_ = folder_ / "before-conversion";
+}
+
+HistoryStore::~HistoryStore() {
+    worker_.request_stop();
+    try {
+        finish_work();
+    } catch (const std::exception&) {} // The pack in use is whole. The next session starts the work again.
 }
 
 std::string HistoryStore::get(const fs::path& file, std::size_t limit) const {
@@ -275,6 +285,11 @@ void HistoryStore::prepare() {
     validate_recovery_directory(folder_);
     remove_file(staging_);
     if (separate_files()) convert();
+    if (finished_) try {
+        finish_work();
+    } catch (const std::exception&) {
+        leave_pack_ = true; // The pack in use is whole, and the present change matters more.
+    }
 }
 
 // Packs the documents and checkpoints of ADR-032. The variants file is the last to change, so until then the old history
@@ -316,6 +331,7 @@ void HistoryStore::convert() {
         storage_checkpoint("conversion-pack");
     }
     put(variants_, variants_record(history));
+    leave_kept_ = true;
     storage_checkpoint("conversion-done");
 }
 
@@ -397,6 +413,146 @@ void HistoryStore::write_undo(const std::string& base, std::span<const UndoStep>
         put(undo_, checked(record.str()));
     });
     tidy();
+    forget();
+}
+
+// The documents of the checkpoints and of the undo steps that the last save lists, in the order of the pack.
+std::vector<std::string> HistoryStore::needed() {
+    std::set<std::string> wanted;
+    for (const auto& [id, checkpoint] : records_) wanted.insert(checkpoint.snapshot);
+    if (has_format(undo_, undo_record_bytes, packed_undo)) {
+        std::istringstream input(without_check(get(undo_, undo_record_bytes)));
+        for (std::string line; std::getline(input, line);)
+            if (line.starts_with("undo ") || line.starts_with("redo ")) wanted.insert(line.substr(5));
+    }
+    std::vector<std::string> ids;
+    for (const auto& entry : pack().entries()) if (wanted.erase(entry.id)) ids.push_back(entry.id);
+    if (!wanted.empty()) ids.clear(); // Something is lost, so nothing is forgotten.
+    return ids;
+}
+
+// Starts the worker when more than half of the pack is not needed any more, or when the files of a conversion in an
+// earlier session wait to be deleted.
+void HistoryStore::forget() {
+    if (worker_.joinable() || leave_pack_) return;
+    auto& held = pack();
+    if (held.damaged() || lost_records_ || separate_files()) return;
+    const auto ids = needed();
+    if (ids.empty()) return;
+    const std::set<std::string> wanted(ids.begin(), ids.end());
+    std::uint64_t used{};
+    for (const auto& entry : held.entries())
+        if (entry.kind == HistoryPack::Kind::checkpoint || wanted.contains(entry.id)) used += entry.stored;
+    const bool shorter = held.bytes() > least_forgotten && 2 * used < held.bytes();
+    const bool kept = !leave_kept_ && fs::is_directory(kept_);
+    if (!shorter && !kept) return;
+    std::map<std::string, std::vector<std::string>> parents; // Documents of the versions before.
+    for (const auto& [id, checkpoint] : records_)
+        for (const auto& parent : checkpoint.parents)
+            if (const auto found = records_.find(parent); found != records_.end())
+                parents[checkpoint.snapshot].push_back(found->second.snapshot);
+    finished_ = false;
+    work_ = {};
+    worker_ = std::jthread([this, ids, parents, shorter](const std::stop_token& stop) {
+        try {
+            const HistoryPack from(pack_file_);
+            if (!shorter) {
+                for (const auto& id : ids) {
+                    if (stop.stop_requested()) return;
+                    (void)from.read(id);
+                }
+                work_.all_read = true;
+            } else {
+                remove_file(fresh_);
+                {
+                    HistoryPack to(fresh_);
+                    std::string last;
+                    for (const auto& id : ids) {
+                        if (stop.stop_requested()) return;
+                        std::vector<std::string> bases;
+                        if (const auto found = parents.find(id); found != parents.end()) bases = found->second;
+                        if (!last.empty()) bases.push_back(last);
+                        last = to.add(HistoryPack::Kind::document, from.read(id), bases);
+                        if (to.prepared() >= conversion_step) to.commit();
+                    }
+                    for (const auto& entry : from.entries())
+                        if (entry.kind == HistoryPack::Kind::checkpoint) (void)to.add(entry.kind, from.read(entry.id));
+                    to.commit();
+                }
+                const HistoryPack written(fresh_);
+                for (const auto& entry : written.entries()) {
+                    if (stop.stop_requested()) return;
+                    (void)written.read(entry.id);
+                }
+                work_.shorter = work_.all_read = true;
+            }
+            finished_ = true;
+        } catch (const std::exception&) {
+            finished_ = true; // The pack stays as it is.
+        }
+    });
+}
+
+void HistoryStore::finish_work() {
+    if (!worker_.joinable()) return;
+    worker_.join();
+    const auto done = std::exchange(work_, {});
+    const bool finished = finished_.exchange(false);
+    leave_pack_ = finished && !done.all_read;
+    if (!finished || !done.shorter) {
+        remove_file(fresh_);
+    } else {
+        // What was added meanwhile follows, then one move replaces the pack.
+        auto& held = pack();
+        HistoryPack fresh(fresh_);
+        const auto ids = needed();
+        if (ids.empty() || held.damaged() || lost_records_) return remove_file(fresh_);
+        const std::set<std::string> wanted(ids.begin(), ids.end());
+        std::string last;
+        for (const auto& entry : fresh.entries()) if (entry.kind == HistoryPack::Kind::document) last = entry.id;
+        for (const auto& entry : held.entries())
+            if (!fresh.contains(entry.id) && (entry.kind == HistoryPack::Kind::checkpoint || wanted.contains(entry.id))) {
+                (void)fresh.add(entry.kind, held.read(entry.id), std::span(&last, 1));
+                if (entry.kind == HistoryPack::Kind::document) last = entry.id;
+            }
+        fresh.commit();
+        storage_checkpoint("forget-written");
+        pack_.reset();
+        publish_project_file(fresh_, pack_file_, true);
+        flush_project_directory(folder_);
+        storage_checkpoint("forget-done");
+    }
+    if (finished && done.all_read) drop_kept();
+}
+
+// Deletes the files of a converted history when the pack holds everything that they do.
+void HistoryStore::drop_kept() try {
+    if (std::exchange(leave_kept_, true) || !fs::is_directory(kept_)) return;
+    validate_recovery_directory(kept_);
+    (void)pack();
+    for (const auto* part : {"checkpoints", "objects"}) {
+        const auto directory = kept_ / part;
+        if (!fs::is_directory(directory)) continue;
+        validate_recovery_directory(directory);
+        if (part == std::string_view("checkpoints")) {
+            for (const auto& entry : fs::directory_iterator(directory)) {
+                const auto found = records_.find(entry.path().filename().string());
+                if (found == records_.end() || !pack_->contains(found->second.snapshot)) return;
+            }
+            continue; // They go after the documents, so an interruption starts again.
+        }
+        for (const auto& entry : fs::directory_iterator(directory))
+            if (valid_version_id(entry.path().filename().string()) && regular_file_exists(entry.path())) fs::remove(entry.path());
+        fs::remove(directory);
+    }
+    storage_checkpoint("kept-documents-deleted");
+    if (const auto directory = kept_ / "checkpoints"; fs::is_directory(directory)) {
+        for (const auto& entry : fs::directory_iterator(directory)) if (regular_file_exists(entry.path())) fs::remove(entry.path());
+        fs::remove(directory);
+    }
+    fs::remove(kept_);
+} catch (const fs::filesystem_error&) {
+    // Another program holds one of the files. A later session tries again.
 }
 
 bool HistoryStore::read_undo(const std::string& base,
