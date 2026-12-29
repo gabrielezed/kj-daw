@@ -118,7 +118,8 @@
 | [ADR-122](0122-a-version-takes-over-while-it-plays.md) | A worker catches up with the song, then a short fade starts the new version | Implemented on the desktop, HISTORY-006 |
 | [ADR-123](0123-plug-ins-keep-held-notes.md) | VST3 instruments keep held notes across edits and versions, and start again only for another tempo | Implemented, HISTORY-006 |
 | [ADR-124](0124-a-dropped-sound-is-heard.md) | A file dropped on an instrument loads there, and its binding names the level that must be up | Proposed, implemented, #249 |
-| [ADR-125](0125-external-midi-output.md) | Track MIDI output and device timing | Proposed, #170 C |
+| [ADR-125](0125-a-plug-in-edit-needs-a-cause.md) | A plug-in state is an edit only after input, a gesture or Apply | Proposed, implemented, #244 |
+| [ADR-126](0126-external-midi-output.md) | Track MIDI output and device timing | Proposed, #170 C |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

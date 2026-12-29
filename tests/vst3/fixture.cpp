@@ -149,6 +149,10 @@ private:
                 fixture.level->renamed = true;
                 fixture.updateHostDisplay(ChangeDetails{}.withParameterInfoChanged(true));
             }
+            if (action == 11) { // What a plug-in does when it opens: its own data changes and it asks for a save.
+                fixture.trim = 0.6f;
+                fixture.updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+            }
             if (action == 9) fixture.setLatencySamples(32);
             if (action == 5) {
                 kj::test::editor_fault(L"preview");

@@ -1,6 +1,6 @@
 # MIDI-IO-001 C and D verification
 
-[Decision](../decisions/0125-external-midi-output.md) and [operating guide](../design/interaction-model.md).
+[Decision](../decisions/0126-external-midi-output.md) and [operating guide](../design/interaction-model.md).
 
 ## Evidence and limits
 

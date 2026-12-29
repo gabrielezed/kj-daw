@@ -56,6 +56,7 @@ struct Bridge {
     std::function<void(const Command&)> begin;
     std::function<void()> tick;
     std::function<bool()> pending;
+    std::function<void()> touch; // The musician used the window.
     Capture* capture{};
     U64 epoch{1};
 };

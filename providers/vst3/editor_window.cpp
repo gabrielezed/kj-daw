@@ -37,6 +37,59 @@ void follow(HWND main, HWND editor) {
     }
 }
 
+// Watches whether the musician uses the plug-in. The title bar does not count: moving or closing the window is no edit.
+class Input {
+    inline static thread_local Input* active{};
+    HWND editor;
+    std::function<void()> touch;
+    HHOOK hook{};
+    static bool is_input(const MSG& message) {
+        switch (message.message) {
+        case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK:
+        case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK:
+        case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: case WM_POINTERDOWN: case WM_POINTERWHEEL: case WM_TOUCH:
+        case WM_KEYDOWN: return true;
+        case WM_SYSKEYDOWN: return message.wParam != VK_MENU && message.wParam != VK_F4 && message.wParam != VK_TAB;
+        default: return false;
+        }
+    }
+    // Sees the menus and dialogs of the plug-in too, which run message loops of their own.
+    static LRESULT CALLBACK inspect(int code, WPARAM removed, LPARAM data) noexcept {
+        if (active && code == HC_ACTION && removed == PM_REMOVE && is_input(*reinterpret_cast<const MSG*>(data)))
+            active->touch();
+        return CallNextHookEx(nullptr, code, removed, data);
+    }
+public:
+    Input(HWND window, std::function<void()> action) : editor(window), touch(std::move(action)),
+        hook(SetWindowsHookExW(WH_GETMESSAGE, inspect, nullptr, GetCurrentThreadId())) {
+        active = this;
+        if (!hook) touch(); // Nobody can tell, so every change counts.
+    }
+    Input(const Input&) = delete;
+    ~Input() {
+        active = nullptr;
+        if (hook) UnhookWindowsHookEx(hook);
+    }
+    // What the hook cannot see: a file dragged in from another application, and views that live in another thread or
+    // process, such as a web view. For those every change counts.
+    void look() {
+        if (!IsWindowVisible(editor)) return;
+        bool foreign{};
+        EnumChildWindows(editor, [](HWND child, LPARAM result) -> BOOL {
+            if (GetWindowThreadProcessId(child, nullptr) == GetCurrentThreadId()) return TRUE;
+            *reinterpret_cast<bool*>(result) = true;
+            return FALSE;
+        }, reinterpret_cast<LPARAM>(&foreign));
+        const auto held = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
+        POINT at{};
+        RECT area{};
+        const bool pressed = (held(VK_LBUTTON) || held(VK_RBUTTON)) && GetCursorPos(&at) &&
+            GetAncestor(WindowFromPoint(at), GA_ROOT) == editor && ScreenToClient(editor, &at) &&
+            GetClientRect(editor, &area) && PtInRect(&area, at);
+        if (foreign || pressed) touch();
+    }
+};
+
 // The outer pump wakes on the request event. A window timer also dispatches
 // in nested native menus and modal loops. Never enter a vendor call recursively.
 class Pump {
@@ -107,6 +160,7 @@ int run_window(Host& host, const juce::String& name, const DeviceState& state, c
 
     U64 serial{};
     bool shown{};
+    std::optional<Input> input(std::in_place, hwnd, bridge.touch);
     Pump pump;
     pump.request = request;
     pump.dispatch = [&] {
@@ -114,6 +168,7 @@ int run_window(Host& host, const juce::String& name, const DeviceState& state, c
         const auto action = action_of(command, bridge.epoch, ++serial);
         auto& result = snapshot->reply;
         result = {};
+        input->look();
         bridge.begin(command);
         result.request = command.request;
         result.version = protocol;
@@ -157,6 +212,7 @@ int run_window(Host& host, const juce::String& name, const DeviceState& state, c
         return action == Action::close;
     };
     pump.run(hwnd);
+    input.reset();
     window.clearContentComponent();
     return 0;
 }
