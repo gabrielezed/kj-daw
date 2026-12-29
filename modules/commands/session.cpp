@@ -87,6 +87,7 @@ struct Apply {
     std::size_t creation_limit;
     Trace trace{};
     std::size_t measurements{}, library_sounds{};
+    std::vector<std::string> missing_sounds{};
     static constexpr auto deferred = DeviceCatalog::Check::deferred;
 
     void defer(TrackId track) { defer(track.value, {}); }
@@ -815,14 +816,35 @@ struct Apply {
         current = devices.effective(cmd.state);
     }
     struct AppliedPreset { std::string name; DeviceState state; };
-    AppliedPreset preset_state(std::string_view id, const DeviceState& current, bool effect) const {
+    AppliedPreset preset_state(std::string_view id, const DeviceState& current, bool effect) {
         auto preset = devices.preset(id);
         if (preset.effect != effect || preset.state.type != current.type)
             throw Error(ErrorCode::conflict, "The preset \"" + preset.name + "\" belongs to another device: " + preset.state.type);
         preset.state.audio_bindings = current.audio_bindings;
         const auto* provider = effect ? devices.processor_effect(current.type) : devices.find(current.type);
         if (provider && provider->adopt) preset.state = provider->adopt(preset.state);
+        for (const auto& sound : preset.sounds) {
+            const auto asset = preset_sound(sound);
+            if (!asset.value) continue;
+            bind_audio(preset.state, effect ? devices.effect_audio_binding(preset.state, sound.binding)
+                                            : devices.audio_binding(preset.state, sound.binding), asset);
+        }
         return {std::move(preset.name), std::move(preset.state)};
+    }
+    // ADR-121: the sound as the project holds it, or a copy from the library. A sound that nobody has is reported and
+    // leaves the slot's audio as it was, because the settings are useful without it.
+    AudioAssetId preset_sound(const PresetSound& wanted) {
+        const auto held = std::ranges::find_if(project.assets, [&](const AudioAsset& asset) { return asset.metadata.digest == wanted.sound; });
+        if (held != project.assets.end()) return held->id;
+        LibraryAudio sound;
+        try { sound = read_library(wanted.sound); }
+        catch (const Error& error) {
+            if (error.code == ErrorCode::limit) throw;
+            missing_sounds.push_back(wanted.name);
+            return {};
+        }
+        (*this)(AdmitAudioAsset{wanted.name, std::move(sound.content)});
+        return created_assets.back();
     }
     void operator()(const ApplyDevicePreset& cmd) {
         auto& track = get(project.tracks, cmd.track);
@@ -1319,11 +1341,14 @@ struct Apply {
         project.assets.push_back({id, cmd.name, cmd.content->metadata(), cmd.content});
         created_assets.push_back(id);
     }
-    void operator()(const AddLibrarySound& cmd) {
+    LibraryAudio read_library(const std::string& id) {
         if (!media.library) throw Error(ErrorCode::invalid, "This client has no sample library");
         if (++library_sounds > max_library_sounds)
             throw Error(ErrorCode::limit, "One transaction adds at most " + std::to_string(max_library_sounds) + " sounds of the library");
-        auto sound = media.library(cmd.sound);
+        return media.library(id);
+    }
+    void operator()(const AddLibrarySound& cmd) {
+        auto sound = read_library(cmd.sound);
         (*this)(AdmitAudioAsset{cmd.name.empty() ? std::move(sound.name) : cmd.name, std::move(sound.content)});
     }
     void operator()(const RenameAudioAsset& cmd) { get(project.assets, cmd.asset).name = cmd.name; }
@@ -1729,7 +1754,8 @@ struct Draft {
 
 // Validates a settled project and compares it with its base.
 EditResult conclude(const Snapshot& base, std::shared_ptr<Project> candidate, std::vector<std::uint64_t> created,
-                    std::vector<SourceId> sources, std::vector<std::uint64_t> timing, std::vector<AudioAssetId> assets) {
+                    std::vector<SourceId> sources, std::vector<std::uint64_t> timing, std::vector<AudioAssetId> assets,
+                    std::vector<std::string> missing_sounds = {}) {
     validate(*candidate);
     const bool solo_changed = std::ranges::any_of(candidate->tracks, [&](const Track& track) {
         const auto before = std::ranges::find(base.project->tracks, track.id, &Track::id);
@@ -1737,11 +1763,12 @@ EditResult conclude(const Snapshot& base, std::shared_ptr<Project> candidate, st
     });
     if (same_music(*candidate, *base.project) && std::ranges::equal(candidate->assets, base.project->assets,
         {}, &AudioAsset::content, &AudioAsset::content)) {
-        if (!solo_changed) return {base, {}};
+        if (!solo_changed) return {base, {}, {}, {}, {}, {}, std::move(missing_sounds)};
         // Only what the musician listens to changed: the music is still this revision.
-        return {{base.revision, std::move(candidate)}, {}, {}, {}, {}, true};
+        return {{base.revision, std::move(candidate)}, {}, {}, {}, {}, true, std::move(missing_sounds)};
     }
-    return {{base.revision + 1, std::move(candidate)}, std::move(created), std::move(sources), std::move(timing), std::move(assets), solo_changed};
+    return {{base.revision + 1, std::move(candidate)}, std::move(created), std::move(sources), std::move(timing), std::move(assets), solo_changed,
+            std::move(missing_sounds)};
 }
 } // namespace
 
@@ -1767,7 +1794,8 @@ Candidate::Created Candidate::apply(Command command) {
     if (commands_.size() >= limits_.commands) throw Error(ErrorCode::limit, "Too many operations in one transaction");
     auto& draft = *draft_;
     const auto entities = draft.created.size(), sources = draft.created_sources.size(), timing = draft.created_timing.size(),
-               assets = draft.created_assets.size();
+               assets = draft.created_assets.size(),
+               missing = draft.apply.missing_sounds.size();
     commands_.push_back(std::move(command));
     try {
         draft.run(commands_.size() - 1, commands_.back());
@@ -1786,7 +1814,8 @@ Candidate::Created Candidate::apply(Command command) {
         return ids;
     };
     return {added(draft.created, entities), added(draft.created_sources, sources), added(draft.created_timing, timing),
-            added(draft.created_assets, assets)};
+            added(draft.created_assets, assets),
+            {draft.apply.missing_sounds.begin() + static_cast<std::ptrdiff_t>(missing), draft.apply.missing_sounds.end()}};
 }
 
 const Project& Candidate::project() {
@@ -1805,7 +1834,8 @@ EditResult Candidate::result() const {
     if (commands_.empty()) return {base_, {}};
     auto settled = draft_->settled_copy();
     Draft::check_causes(*settled, draft_->apply.trace);
-    return conclude(base_, std::move(settled), draft_->created, draft_->created_sources, draft_->created_timing, draft_->created_assets);
+    return conclude(base_, std::move(settled), draft_->created, draft_->created_sources, draft_->created_timing, draft_->created_assets,
+                    draft_->apply.missing_sounds);
 }
 
 EditResult Session::prepare(std::span<const Command> commands, BatchLimits limits) const {
@@ -1823,7 +1853,7 @@ EditResult Session::prepare(std::span<const Command> commands, BatchLimits limit
     Draft::settle(draft.apply);
     Draft::check_causes(*draft.project, draft.apply.trace);
     return conclude(state_, std::move(draft.project), std::move(draft.created), std::move(draft.created_sources),
-                    std::move(draft.created_timing), std::move(draft.created_assets));
+                    std::move(draft.created_timing), std::move(draft.created_assets), std::move(draft.apply.missing_sounds));
 }
 
 EditResult Session::preview(Revision base, std::span<const Command> commands, BatchLimits limits) const {

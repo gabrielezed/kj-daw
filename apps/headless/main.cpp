@@ -789,15 +789,17 @@ int run(const std::vector<std::string>& args) {
         write_device_match(std::cout, device, device_parameter_index(*device.provider, args[4]), args[5]);
         std::cout << '\n';
     } else if (op == "list-presets" && size <= 2) {
-        write_preset_page(std::cout, presets->list(), devices, size == 2 ? args[1] : std::string{}, 0, max_presets);
+        write_preset_page(std::cout, presets->list(), devices, size == 2 ? args[1] : std::string{}, 0, max_presets, true);
         std::cout << '\n';
     } else if (op == "save-preset" && size == 5) {
         const auto slot = number(args[3]);
-        const auto device = find_device(load_project(path(args[1])), devices, number(args[2]), slot);
-        write_preset(std::cout, presets->save(args[4], slot != 0, device.effective, device.provider->fingerprint), devices);
+        const auto project = load_project(path(args[1]));
+        const auto device = find_device(project, devices, number(args[2]), slot);
+        write_preset(std::cout, save_device_preset(*presets, application_sample_library(), args[4], slot != 0, project, device.effective,
+                                                   device.provider->fingerprint), devices, true);
         std::cout << '\n';
     } else if (op == "rename-preset" && size == 3) {
-        write_preset(std::cout, presets->rename(args[1], args[2]), devices);
+        write_preset(std::cout, presets->rename(args[1], args[2]), devices, true);
         std::cout << '\n';
     } else if (op == "remove-preset" && size == 2) {
         presets->remove(args[1]);

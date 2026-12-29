@@ -1084,6 +1084,13 @@ bool contains_text(std::string_view text, std::string_view part) {
     return !std::ranges::search(text, part, {}, lower, lower).empty() || part.empty();
 }
 
+static void write_missing_sounds(std::ostream& out, const EditResult& result) {
+    if (result.missing_sounds.empty()) return;
+    out << ",\"missingSounds\":[";
+    for (std::size_t i = 0; i < result.missing_sounds.size(); ++i) out << (i ? "," : "") << json_quote(result.missing_sounds[i]);
+    out << ']';
+}
+
 void write_edit_receipt(std::ostream& out, Revision base, const EditResult& result, bool preview, const BatchNames* names) {
     const auto ids = [&](const auto& values) {
         out << '[';
@@ -1105,6 +1112,7 @@ void write_edit_receipt(std::ostream& out, Revision base, const EditResult& resu
     out << ",\"createdAssets\":";
     ids(result.created_assets);
     if (result.solo_changed) out << ",\"soloChanged\":true";
+    write_missing_sounds(out, result);
     if (names) {
         out << ",\"names\":";
         write_batch_names(out, *names);
@@ -1156,6 +1164,7 @@ void write_short_receipt(std::ostream& out, Revision base, const EditResult& res
     }
     out << "},\"noteCount\":" << notes;
     if (result.solo_changed) out << ",\"soloChanged\":true";
+    write_missing_sounds(out, result);
     if (names) {
         out << ",\"names\":";
         write_batch_names(out, *names);
@@ -1872,24 +1881,33 @@ void write_instrument_state(std::ostream& stream, const DeviceCatalog& catalog, 
     stream << '}';
 }
 
-void write_preset(std::ostream& out, const PresetInfo& preset, const DeviceCatalog& devices) {
+void write_preset(std::ostream& out, const PresetInfo& preset, const DeviceCatalog& devices, bool name_sounds) {
     const auto* provider = preset.effect ? devices.processor_effect(preset.type) : devices.find(preset.type);
     out << "{\"id\":\"" << preset.id << "\",\"name\":" << json_quote(preset.name) << ",\"deviceType\":" << json_quote(preset.type)
         << ",\"kind\":\"" << (preset.effect ? "effect" : "instrument") << "\",\"schema\":" << preset.schema
         << ",\"createdUnixMs\":" << preset.created << ",\"parameters\":" << preset.parameters
         << ",\"opaqueBytes\":" << preset.opaque_bytes
         << ",\"deviceLoaded\":" << (provider ? "true" : "false")
-        << ",\"otherBuild\":" << (provider && provider->fingerprint != preset.build ? "true" : "false") << '}';
+        << ",\"otherBuild\":" << (provider && provider->fingerprint != preset.build ? "true" : "false")
+        << ",\"keepsSound\":" << (preset.sounds.empty() ? "false" : "true");
+    if (name_sounds) {
+        out << ",\"sounds\":[";
+        for (std::size_t i = 0; i < preset.sounds.size(); ++i)
+            out << (i ? "," : "") << "{\"binding\":" << json_quote(preset.sounds[i].binding) << ",\"sound\":\"" << preset.sounds[i].sound
+                << "\",\"name\":" << json_quote(preset.sounds[i].name) << '}';
+        out << ']';
+    }
+    out << '}';
 }
 
-void write_preset_page(std::ostream& out, std::span<const PresetInfo> presets, const DeviceCatalog& devices, std::string_view type, std::uint64_t offset, std::size_t limit) {
+void write_preset_page(std::ostream& out, std::span<const PresetInfo> presets, const DeviceCatalog& devices, std::string_view type, std::uint64_t offset, std::size_t limit, bool name_sounds) {
     std::uint64_t total{}, written{};
     out << "{\"items\":[";
     for (const auto& preset : presets) {
         if (!type.empty() && preset.type != type) continue;
         if (total++ < offset || written == limit) continue;
         if (written++) out << ',';
-        write_preset(out, preset, devices);
+        write_preset(out, preset, devices, name_sounds);
     }
     out << "],\"total\":" << total << ",\"offset\":" << offset << ",\"nextOffset\":";
     if (written && offset + written < total) out << offset + written;

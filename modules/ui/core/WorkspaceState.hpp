@@ -339,6 +339,7 @@ public:
             view = result.state;
             publish();
         }
+        if (!result.missing_sounds.empty()) sounds_missing(result.missing_sounds);
         return result;
     }
     // Adds dependent commands to the latest undo step, such as removals of pieces a split just created.
@@ -431,6 +432,7 @@ public:
     std::function<bool()> history_busy = [] { return false; };
     std::function<void()> history_changed = [] {};
     std::function<void()> changed;
+    std::function<void(const std::vector<std::string>&)> sounds_missing = [](const auto&) {}; // An applied preset named them.
     std::function<void(std::span<const Command>)> check_edit = [](auto) {};
     std::function<std::vector<EditorRecord>()> editors = [] { return std::vector<EditorRecord>{}; };
     std::function<bool()> editor_pending = [] { return false; };

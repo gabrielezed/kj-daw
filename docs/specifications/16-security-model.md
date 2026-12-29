@@ -14,7 +14,7 @@ Accept denial without project state change for wrong project, expired token, uns
 
 API-004 grants `audio.render` and `audio.analyze` independently through exact scoped consent. `project.read` accompanies rendering, and candidate validation additionally requires `project.write`. Job handles are session- and grant-bound. See the [audio ownership and lifecycle contract](../engineering/render-analysis.md).
 
-The `presets.manage` scope lets a client save, rename and remove presets in one fixed folder of the user, by name and ID. It never sends or receives plug-in state bytes, and removed files stay recoverable ([ADR-079](../decisions/0079-device-presets.md)). Importing or exporting a preset file needs the musician's confirmation for that file ([ADR-080](../decisions/0080-preset-files.md)).
+The `presets.manage` scope lets a client save, rename and remove presets in one fixed folder of the user, by name and ID. It never sends or receives plug-in state bytes, and removed files stay recoverable ([ADR-079](../decisions/0079-device-presets.md)). A preset that keeps a sound also needs `library.add` to save and `library.read` to apply. Importing or exporting a preset file needs the musician's confirmation for that file ([ADR-080](../decisions/0080-preset-files.md)).
 
 The `library.read` scope covers every folder of the [sample library](../decisions/0115-sample-library.md), also folders added later. It shows sound and folder names, never absolute paths, and lets a client copy a sound into the project. `library.add` only adds files to KJ's own folder and corrects tags, which KJ keeps outside the sound files. No client can remove or replace a sound or change the folder list. File names are untrusted text.
 

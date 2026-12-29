@@ -12,6 +12,8 @@
 
 namespace kj {
 
+class SampleLibrary;
+
 inline constexpr std::size_t max_presets = 4096;
 inline constexpr std::size_t max_preset_name_bytes = 160;
 
@@ -24,8 +26,9 @@ public:
     std::vector<PresetInfo> list() const; // By device type, then name. Files that are not readable presets are left out.
     PresetInfo info(std::string_view id) const;
     DevicePreset find(std::string_view id) const override;
-    // The state must be complete for its provider. Bindings to project audio are left out.
-    PresetInfo save(const std::string& name, bool effect, const DeviceState&, std::string_view build = {});
+    // The state must be complete for its provider. Bindings to project audio are left out; `sounds` names what they held.
+    PresetInfo save(const std::string& name, bool effect, const DeviceState&, std::string_view build = {}, std::vector<PresetSound> sounds = {});
+    void check_new(const std::string& name, const std::string& type) const; // Throws what `save` would for the name.
     PresetInfo rename(std::string_view id, const std::string& name);
     // Moves the file to the folder `Removed`, where the user can recover it.
     void remove(std::string_view id);
@@ -39,6 +42,11 @@ private:
     mutable std::mutex lock_;
     mutable std::map<std::string, Known, std::less<>> known_;
 };
+
+// ADR-121: saves the state of a device in `project` with the sounds that it plays. KJ's own folder of the sample library
+// keeps one copy of each, also when the sound came from a folder that the user can disconnect.
+PresetInfo save_device_preset(PresetLibrary&, SampleLibrary&, const std::string& name, bool effect, const Project&,
+                              const DeviceState&, std::string_view build);
 
 // ADR-080: preset files that other hosts read too, for device types whose provider supports them.
 // The loaded provider of a device type, or an error that says why it has no preset files.

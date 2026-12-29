@@ -94,7 +94,8 @@ struct AssignInstrument { TrackId track; std::string type; };
 // Leaves the track without an instrument (audio_only_type); assign-instrument restores one.
 struct RemoveInstrument { TrackId track; };
 struct CheckpointDeviceState { TrackId track; DeviceState state; };
-// ADR-079: replaces the device's state with a preset of the same device type, overrides included. Bound audio stays.
+// ADR-079: replaces the device's state with a preset of the same device type, overrides included. The sounds
+// that the preset keeps are bound too, from the project or the library (ADR-121). Other bound audio stays.
 struct ApplyDevicePreset { TrackId track; std::string preset; };
 struct ApplyInsertPreset { std::uint64_t channel; SlotId slot; std::string preset; };
 // A quantity replaces `value` and resolves through the parameter's descriptor when the command applies (ADR-053).
@@ -310,6 +311,7 @@ struct EditResult {
     std::vector<std::uint64_t> created_timing{};
     std::vector<AudioAssetId> created_assets{};
     bool solo_changed{}; // The edit moved a Solo switch, which alone does not change the revision.
+    std::vector<std::string> missing_sounds{}; // Sounds of applied presets that nobody has any more (ADR-121).
 };
 
 // Undo and redo entries, oldest first. The last undo entry is the state before the current one.
@@ -368,6 +370,7 @@ public:
 
     struct Created {
         std::vector<std::uint64_t> entities, sources, timing, assets; // The first of its kind is the main result.
+        std::vector<std::string> missing_sounds{};
     };
     // Applies and records one command. A command that throws leaves the candidate as it was.
     Created apply(Command command);

@@ -50,4 +50,4 @@ Measured on December 26, 2026, x86-64 GCC 13 `-O3`, Xeon at 2.3 GHz, stereo at 4
 
 Preparing a cabinet takes 2 ms and a room of 5 s takes 35 ms, on the worker thread.
 
-Listening by the owner is open, and so are ready-made IRs, presets that carry their audio, true stereo files with four channels and browsing a folder.
+Listening by the owner is open, and so are ready-made IRs, true stereo files with four channels and browsing a folder.

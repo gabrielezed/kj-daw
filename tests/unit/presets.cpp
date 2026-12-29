@@ -2,7 +2,9 @@
 #include <kj/api.hpp>
 #include <kj/composition.hpp>
 #include <kj/persistence.hpp>
+#include <kj/asset_media.hpp>
 #include <kj/preset_library.hpp>
+#include <kj/sample_library.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -96,6 +98,97 @@ TEST_CASE("A preset replaces every override and keeps the bound audio", "[unit]"
     CHECK(library->find(saved.id).state.audio_bindings.empty());
 }
 
+TEST_CASE("A preset keeps its sound and brings it into another project in one step", "[unit][contract][persistence]") {
+    const Folder folder;
+    auto devices = make_application_devices();
+    const auto presets = std::make_shared<PresetLibrary>(folder.path / "Presets");
+    devices.use_presets(presets);
+    fs::create_directories(folder.path);
+    SampleLibrary sounds(fs::canonical(folder.path) / "Samples", fs::canonical(folder.path) / "Data");
+    MediaServices media;
+    media.library = [&](std::string_view id) {
+        auto loaded = sounds.load(id);
+        return LibraryAudio{std::move(loaded.name), std::move(loaded.content)};
+    };
+    const auto noise = [](float level) { return AssetMedia::create(48000, 1, std::vector<float>(4800, level)); };
+    const std::array imports{Command{AdmitAudioAsset{"Hall", noise(0.1f)}}, Command{AdmitAudioAsset{"Snare", noise(0.2f)}}};
+
+    Session first(Project{"First", 120'000, 1, {}}, devices, media);
+    auto state = first.commit(0, imports).state;
+    state = first.commit(state.revision, edit("tracks.add \"Hit\"\n")).state;
+    const auto track = std::to_string(state.project->tracks[0].id.value);
+    const auto assets = std::pair{std::to_string(state.project->assets[0].id.value), std::to_string(state.project->assets[1].id.value)};
+    state = first.commit(state.revision, edit("devices.assign-instrument " + track + " \"kj.drum\"\ndevices.bind-audio " + track + " \"sample\" " + assets.second +
+                                              "\ninserts.add " + track + " \"kj.convolver\" 0\n")).state;
+    const auto slot = std::to_string(state.project->tracks[0].inserts[0].id.value);
+    state = first.commit(state.revision, edit("inserts.bind-audio " + track + ' ' + slot + " \"ir-b\" " + assets.first + '\n')).state;
+    const auto& source = state.project->tracks[0];
+    const auto drum = save_device_preset(*presets, sounds, "Snare", false, *state.project, devices.effective(source.instrument), {});
+    const auto room = save_device_preset(*presets, sounds, "Hall", true, *state.project, devices.effective_effect(source.inserts[0].state), {});
+    const auto snare = state.project->assets[1].metadata.digest;
+    CHECK(drum.sounds == std::vector<PresetSound>{{"sample", snare, "Snare"}});
+    CHECK(presets->list().size() == 2);
+    CHECK(presets->info(drum.id) == drum);
+    CHECK(presets->rename(drum.id, "Snap").sounds == drum.sounds);
+    CHECK(sounds.list().size() == 2);
+    // A refused name copies no audio.
+    const std::array other{Command{AdmitAudioAsset{"Other", noise(0.3f)}}, Command{BindDeviceAudio{source.id, "sample", {3}}}};
+    const auto changed = first.preview(state.revision, other).state;
+    CHECK(failure([&] { save_device_preset(*presets, sounds, "Snap", false, *changed.project, devices.effective(changed.project->tracks[0].instrument), {}); }) == ErrorCode::conflict);
+    CHECK(sounds.list().size() == 2);
+
+    const auto fresh = [&] { return Session(Project{"Second", 120'000, 1, {}}, devices, media); };
+    const std::string devices_first = "tracks.add \"Other\"\ndevices.assign-instrument 1 \"kj.drum\"\ninserts.add 1 \"kj.convolver\" 0\n";
+    const auto recall = [&](const Project& project) {
+        const auto at = std::to_string(project.tracks[0].inserts[0].id.value);
+        return edit("devices.apply-preset 1 " + drum.id + "\ninserts.apply-preset 1 " + at + ' ' + room.id + "\ndevices.apply-preset 1 " + drum.id + '\n');
+    };
+    auto second = fresh();
+    const auto empty = second.commit(0, edit(devices_first)).state;
+    auto applied = second.commit(empty.revision, recall(*empty.project));
+    CHECK(applied.missing_sounds.empty());
+    CHECK(applied.created_assets.size() == 2); // The second use takes the asset that the first one added.
+    const auto& played = applied.state.project->tracks[0];
+    const auto held = find_asset(*applied.state.project, played.instrument.audio_bindings.at(0).asset);
+    REQUIRE(held);
+    CHECK((held->name == "Snare" && held->metadata.digest == snare && held->content));
+    CHECK(played.inserts[0].state.audio_bindings.at(0).id == "ir-b");
+    const auto undone = second.undo(applied.state.revision).project;
+    CHECK(undone->tracks == empty.project->tracks);
+    CHECK(undone->assets.empty());
+
+    // The settings are useful without the sound, so they apply and the result names it. The slot keeps its own audio.
+    MediaServices none;
+    Session third(Project{"Third", 120'000, 1, {}}, devices, none);
+    const std::array own{Command{AdmitAudioAsset{"Kick", noise(0.4f)}}};
+    state = third.commit(0, own).state;
+    state = third.commit(state.revision, edit(devices_first + "devices.bind-audio 1 \"sample\" " + std::to_string(state.project->assets[0].id.value) + '\n')).state;
+    applied = third.commit(state.revision, recall(*state.project));
+    CHECK(applied.missing_sounds == std::vector<std::string>{"Snare", "Hall", "Snare"});
+    CHECK(applied.state.project->assets.size() == 1);
+    CHECK(applied.state.project->tracks[0].instrument.audio_bindings.at(0).asset == state.project->assets[0].id);
+    std::ostringstream receipt;
+    write_edit_receipt(receipt, state.revision, applied, false, nullptr);
+    CHECK_THAT(receipt.str(), ContainsSubstring("\"missingSounds\":[\"Snare\",\"Hall\",\"Snare\"]"));
+
+    // Only a client that may read the library sees which sounds it holds.
+    std::ostringstream named, plain;
+    write_preset(named, drum, devices, true);
+    write_preset(plain, drum, devices, false);
+    CHECK_THAT(named.str(), ContainsSubstring("\"keepsSound\":true,\"sounds\":[{\"binding\":\"sample\",\"sound\":\"" + snare));
+    CHECK_THAT(plain.str(), ContainsSubstring("\"keepsSound\":true}") && !ContainsSubstring("Snare\"}"));
+    // A preset without a sound stays readable for the versions of KJ before this one.
+    const auto silent = presets->save("Silent", false, devices.defaults("kj.drum"));
+    const auto first_line = [&](const std::string& id) {
+        std::ifstream file(folder.path / "Presets" / (id + ".kjpreset"));
+        std::string line;
+        std::getline(file, line);
+        return line;
+    };
+    CHECK(first_line(silent.id) == "KJ-PRESET 1");
+    CHECK(first_line(drum.id) == "KJ-PRESET 2");
+}
+
 TEST_CASE("A preset from another build of a device is marked and adopted, a project state is not", "[unit][contract]") {
     const Folder folder;
     InstrumentProvider provider{"test.hosted", "Hosted", 1, {}, nullptr};
@@ -119,7 +212,7 @@ TEST_CASE("A preset from another build of a device is marked and adopted, a proj
     const auto old = library->save("Old", true, {"test.hosted", 1, {}, {1, 7}}, "build-1");
     const auto broken = library->save("Broken", true, {"test.hosted", 1, {}, {1}}, "build-1");
     std::ostringstream page;
-    write_preset(page, old, devices);
+    write_preset(page, old, devices, false);
     CHECK_THAT(page.str(), ContainsSubstring("\"deviceLoaded\":true,\"otherBuild\":true"));
 
     Session session(Project{"Builds", 120'000, 1, {}}, devices);
@@ -171,7 +264,7 @@ TEST_CASE("The preset library refuses unusable names, copies and files", "[unit]
     CHECK(failure([&] { library.find(one.id); }) == ErrorCode::limit);
     CHECK(library.list().size() == 1); // The damaged file does not hide the other preset.
     std::ostringstream page;
-    write_preset_page(page, library.list(), empty_device_catalog, "test.synth", 0, 1);
+    write_preset_page(page, library.list(), empty_device_catalog, "test.synth", 0, 1, false);
     CHECK_THAT(page.str(), ContainsSubstring("\"name\":\"Three\"") && ContainsSubstring("\"total\":1,\"offset\":0,\"nextOffset\":null"));
 }
 
