@@ -31,7 +31,13 @@ public:
     };
 
     explicit Transport(const DeviceCatalog& catalog, bool verify_silently = false)
-        : devices(catalog), silent(verify_silently) { manager.addAudioCallback(this); }
+        : devices(catalog), silent(verify_silently) {
+        midi.inputs.context = &midi.outputs;
+        midi.inputs.forward = [](void* context, TrackId id, ProcessorEvent event) noexcept {
+            static_cast<MidiOutputs*>(context)->live(id, event);
+        };
+        manager.addAudioCallback(this);
+    }
     ~Transport() override {
         begin_shutdown();
         pending.reset(); // Its worker reads the cursor.
@@ -59,8 +65,10 @@ public:
     void service_midi(const std::shared_ptr<const Project>& project, TrackId selected) {
         if (closing) return;
         const auto found = std::ranges::find(project->tracks, selected, &Track::id);
-        const auto valid = found != project->tracks.end() && !audio_only(found->instrument);
+        const auto valid = found != project->tracks.end() && (!audio_only(found->instrument) || !found->midi_output.device.empty());
         const auto& route = found != project->tracks.end() ? found->midi : MidiRoute{};
+        const bool sending = midi.outputs.sync(project);
+        if (sending && !has_output() && !attempted) open();
         const auto enabled = midi.sync(route);
         if (!enabled && !typing_active && !live_monitor) return;
         if ((enabled || typing_active) && !has_output() && !attempted) open();
@@ -318,8 +326,8 @@ public:
     void record_midi(const std::shared_ptr<const Project>& project, TrackId selected) {
         if (closing || recording()) return;
         const auto track = std::ranges::find(project->tracks, selected, &Track::id);
-        if (track == project->tracks.end() || audio_only(track->instrument))
-            throw Error(ErrorCode::invalid, "Select a track with a playable instrument to record MIDI");
+        if (track == project->tracks.end() || (audio_only(track->instrument) && track->midi_output.device.empty()))
+            throw Error(ErrorCode::invalid, "Choose an instrument or MIDI output to record MIDI");
         if (!open()) throw Error(ErrorCode::io, "No audio output for MIDI recording");
         pause();
         cancel_audition();
@@ -789,6 +797,7 @@ public:
         const auto* pattern = find_pattern(*project, preview_pattern);
         if (!pattern && preview_pattern.value != 0) stop();
         if (observed_project != project) {
+            if (version_expected) midi.outputs.reopen(plan_id.load());
             ++requested;
             if (observed_project && (preview_job || queued_preview || (current_preview && current_preview->schedule)))
                 cancel_audition();
@@ -830,7 +839,8 @@ public:
                 (take.current() || prepared_substitute == substitute) &&
                 std::ranges::equal(prepared->tracks, project->tracks, [&](const Track& a, const Track& b) {
                     // Automation of the instrument shapes prepared notes, so it belongs to the schedule.
-                    return a.id == b.id && a.clips == b.clips && a.parent == b.parent && plays_into_parent(a) == plays_into_parent(b) &&
+                    return a.id == b.id && a.midi_output.device.empty() == b.midi_output.device.empty() &&
+                           a.clips == b.clips && a.parent == b.parent && plays_into_parent(a) == plays_into_parent(b) &&
                            hosts.settled(*project, b.id.value, {}, *current->schedule).value_or(a.instrument == b.instrument) &&
                            a.regions == b.regions && same_instrument_automation(a, b, devices);
                 }) && prepared->tempos == project->tempos && prepared->meters == project->meters &&
@@ -1045,6 +1055,7 @@ public:
     }
 
     void pause() {
+        midi.outputs.cancel();
         end_input();
         cancel_intent();
         if (recording_request) drop_request();
@@ -1052,6 +1063,7 @@ public:
     }
 
     void stop() {
+        midi.outputs.cancel();
         end_input();
         cancel_intent();
         if (recording_request) drop_request();
@@ -1157,6 +1169,7 @@ public:
     }
 
     void seek(Tick position) {
+        midi.outputs.cancel();
         if (recording()) return;
         const auto target = Tick{std::clamp(position.value, std::int64_t{}, extent.value)};
         cursor.control([&](auto& p) {
@@ -1597,7 +1610,7 @@ private:
         auto* job = offered_live_monitor.load();
         live_monitor_hazard.store(job);
         if (job && offered_live_monitor.load() == job && job->epoch == device_epoch.load()) {
-            if (schedule) {
+            if (schedule && !job->result->external_only()) {
                 const auto found = std::ranges::find(schedule->tracks, job->result->target());
                 if (found == schedule->tracks.end() || left.size() > mixer->live_l.size()) {
                     live_monitor_hazard.store(nullptr);
@@ -2025,6 +2038,9 @@ private:
     }
 
     void audioDeviceStopped() override {
+        midi.outputs.cancel();
+        midi.outputs.begin(midi_time(), 0, 0, false);
+        midi.outputs.finish();
         // JUCE serializes this with the last I/O callback, including on removal.
         // Consume a final panic before invalidating the old rate and instance.
         auto* job = offered_live_monitor.load();
@@ -2083,6 +2099,8 @@ private:
             if (silent) std::ranges::fill(output, 0.0f);
             return;
         }
+        midi.outputs.begin(midi_time(started), static_cast<unsigned>(count), callback_rate,
+                           position.mode == TransportMode::playing, position.mode == TransportMode::ended);
         if (position.mode == TransportMode::playing) {
             // The hazard protects the plan once it is still offered afterwards. Each new attempt means a new publication.
             const auto* plan = offered.load();
@@ -2142,6 +2160,7 @@ private:
             } else render_midi(now, callback_rate, output, right);
             writing.release();
         }
+        midi.outputs.finish();
         capture_take(inputs, heard, frames);
         render_monitor(inputs, heard, output, right);
         render_audition(output, right);
@@ -2366,6 +2385,8 @@ private:
             if (live.loop_frames && next_frame >= loop_end) next_frame = live.loop_start;
             auto count = std::min(playback_block, output.size() - offset);
             if (live.loop_frames) count = static_cast<std::size_t>(std::min<std::uint64_t>(count, loop_end - next_frame));
+            midi.outputs.render(plan, next_frame, count, live_offset + offset, latency, output_delay.load(),
+                                live.loop_frames ? loop_end : plan.frames, discontinuous && offset == 0, live.loop_frames, serial);
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
             if (work.shared_input) {
@@ -2425,6 +2446,7 @@ private:
             : std::max(origin, next_frame - std::min(next_frame, latency));
         if (!live.loop_frames && next_frame == end) midi.inputs.reset();
         if (!cursor.publish(position, playback_tick(plan, presented), !live.loop_frames && next_frame == end)) {
+            midi.outputs.cancel();
             // A stale block is silent, but retained DSP already consumed its input.
             // A seek or schedule change explicitly resets the cursor on the next block.
             if (!plan.processors.empty() || !plan.effect_lanes.empty()) frame = next_frame;

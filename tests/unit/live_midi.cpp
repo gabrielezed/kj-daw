@@ -1,3 +1,6 @@
+#include <kj/midi_routing.hpp>
+#include <kj/midi_schedule.hpp>
+#include <kj/track_export.hpp>
 #include <complex>
 #include <numbers>
 #include <kj/live_midi.hpp>
@@ -156,7 +159,7 @@ TEST_CASE("MIDI routing is a project edit even without a connected device", "[co
     write_project(file, *routed.project);
     CHECK(read_project(file) == *routed.project);
     auto older = file.str();
-    older.replace(older.find("KJ-PROJECT 34"), 13, "KJ-PROJECT 32");
+    older.replace(older.find("KJ-PROJECT 35"), 13, "KJ-PROJECT 32");
     std::istringstream refused(older);
     CHECK_THROWS_AS(read_project(refused), Error); // Format 33 introduced the record.
     const auto plan = plan_project(*base.project, R"({"tracks":[{"name":"Keys","midiInput":"x","midiName":"y","midiChannel":16}]})", catalog);
@@ -329,4 +332,228 @@ TEST_CASE("Live voices enter the scheduled channel before polarity, mute and rou
         scratch->live_left = {};
         scratch->live_right = {};
     }
+}
+
+TEST_CASE("External MIDI routes survive edits, merge and reload", "[contract][midi-output]") {
+    const auto catalog = make_application_devices();
+    Session session{Project{"Monitor", 120000, 1, {}}, catalog};
+    const auto base = session.commit(0, std::array<Command, 1>{AddTrack{"Keys"}}).state;
+    const auto id = base.project->tracks.front().id;
+    const auto op = "tracks.set-midi-output " + std::to_string(id.value) + " \"x\" \"y\" 16 127 128 0";
+    std::istringstream input("KJ-EDIT 1\n" + op + "\n");
+    const auto routed = session.commit(base.revision, read_batch(input)).state;
+    CHECK(routed.project->tracks.front().midi_output == MidiOutputRoute{"x", "y", 16, 127, 128, 0});
+    std::stringstream file;
+    write_project(file, *routed.project);
+    CHECK(read_project(file) == *routed.project);
+    const auto plan = plan_project(*base.project, R"({"tracks":[{"name":"Keys","midiOutput":"x","midiOutputName":"y","midiOutputChannel":16,"bankMsb":127,"program":0}]})", catalog);
+    REQUIRE(plan.steps.size() == 1);
+    const auto combined = combine_projects(*base.project, *base.project, *routed.project, {}, catalog);
+    REQUIRE(combined.steps.size() == 1);
+    CHECK(combined.steps.front().record == op);
+    CHECK(*session.undo(routed.revision).project == *base.project);
+}
+
+TEST_CASE("An external-only part records, plays and warns until explicitly muted", "[audio][midi-output]") {
+    const auto catalog = make_application_devices();
+    Project song{"Play", 120000, 4, {{{1}, "Keys", {{{2}, "Rest first", {}, {1920}, {1}}}}},
+                 {{{1}, "Line", {1920}, {{{3}, {{960}, {480}, 68, 96}}}}}, 2};
+    auto& track = song.tracks.front();
+    track.midi_output = {"x", "y", 1};
+    REQUIRE(external_midi_warnings(song).size() == 1);
+    CHECK(std::string(external_midi_warnings(song).front().reason) == "externalPartMissing");
+    track.instrument = audio_only_device;
+    REQUIRE(external_midi_warnings(song).size() == 1);
+    CHECK(std::string(external_midi_warnings(song).front().reason) == "externalOnly");
+    const auto plan = prepare_playback(song, 48000, catalog);
+    REQUIRE(plan.external.size() == 1);
+    REQUIRE(plan.external.front().sequence.events.size() == 2);
+    CHECK(plan.external.front().sequence.events.front().frame == 24000);
+    LiveMonitor monitor(song, track.id, 48000, catalog, nullptr);
+    auto bus = std::make_unique<LiveInputs>();
+    auto scratch = std::make_unique<MixScratch>();
+    MidiCapture capture(64);
+    struct Counts { unsigned attacks{}, pedal{}; } forwarded;
+    bus->context = &forwarded;
+    bus->forward = [](void* data, TrackId, ProcessorEvent event) noexcept {
+        auto& counts = *static_cast<Counts*>(data);
+        if (event.on) ++counts.attacks;
+        if (event.kind == ProcessorEventKind::controller && event.pitch == 64 && event.velocity == 127)
+            ++counts.pedal;
+    };
+    for (bool recording : {false, true}) {
+        bus->capture = recording ? &capture : nullptr;
+        capture.advance(4800);
+        std::array<float, 512> left{}, right{};
+        REQUIRE(bus->queues[1].push(message({0x90, 60, 110})));
+        REQUIRE(bus->queues[1].push(message({0xb0, 64, 127})));
+        REQUIRE(bus->queues[1].push(message({0x80, 60, 0})));
+        REQUIRE(bus->queues[1].push(message({0xb0, 64, 0})));
+        begin_allocation_count();
+        capture.begin(100000, 48000, 0);
+        monitor.render(*bus, 100000, *scratch, left, right, false, recording);
+        capture.advance(512);
+        const auto allocations = end_allocation_count();
+        CHECK(allocations == 0);
+        CHECK(std::ranges::all_of(left, [](float sample) { return sample == 0; }));
+    }
+    CHECK(forwarded.attacks == 2);
+    CHECK(forwarded.pedal == 2);
+    CHECK_FALSE(capture.events().empty());
+    track.mix.mute = true;
+    CHECK(external_midi_warnings(song).empty());
+}
+
+TEST_CASE("Scheduled MIDI chases controls and aligns deadlines across a tempo ramp", "[audio][midi-output]") {
+    const std::array<TempoPoint, 3> tempo{{{{1}, {}, 120000, true}, {{2}, {1920}, 90000}, {{3}, {3840}, 135000}}};
+    for (unsigned rate : {44100u, 48000u}) for (unsigned frames : {128u, 512u}) for (int offset : {-50, 25}) {
+        const TempoIndex timing(tempo, rate);
+        const auto attack = timing.frame({960}).value;
+        const auto end = timing.frame({4800}).value;
+        PlaybackPlan::ExternalPart part{};
+        part.sequence.events = {{0, {0, 1, 76, 0, false, ProcessorEventKind::controller}},
+                                {attack, {0, 60, 100, 1, true}}, {end, {0, 60, 0, 1, false}}};
+        part.sequence.controls = {{1, {0}}};
+        MidiOutbox<> port;
+        const MidiOutputTarget target{&port, 0, 2, 1, 2, 3, offset};
+        MidiSchedule cursor;
+        MidiPresentationTime time;
+        std::vector<MidiPacket> sent;
+        const auto drain = [&](std::int64_t now) {
+            while (port.dispatch(now, [&](auto packet) { sent.push_back(packet); })) {}
+        };
+        const auto due = [&](std::uint64_t at) {
+            return 1000000 + std::llround(static_cast<double>(at+384) * 1000000 / rate) + offset * 1000;
+        };
+        bool ok = true;
+        begin_allocation_count();
+        for (std::uint64_t at = 0; at <= end; at += frames) {
+            time.observe(1000000 + static_cast<std::uint64_t>(std::llround(static_cast<double>(at)*1000000/rate)), frames, rate);
+            ok &= cursor.block(target, part, time, rate, at, frames, 0, 256, 128, end+frames, false);
+        }
+        const auto allocations = end_allocation_count();
+        REQUIRE(ok);
+        CHECK(allocations == 0);
+        drain(due(attack)-2);
+        CHECK(sent == std::vector<MidiPacket>{{0xb1, 0, 1}, {0xb1, 32, 2}, {0xc1, 3, 0}, {0xb1, 1, 76}});
+        drain(due(attack)+2);
+        REQUIRE(sent.size() == 5);
+        CHECK(sent.back() == MidiPacket{0x91, 60, 100});
+        drain(due(end)-2);
+        CHECK(sent.size() == 5);
+        drain(due(end)+2);
+        CHECK(sent.back() == MidiPacket{0x81, 60, 0});
+        sent.clear();
+        REQUIRE(cursor.block(target, part, time, rate, attack, frames, 0, 256, 128, end+frames, true));
+        drain(due(end+rate));
+        REQUIRE(sent.size() >= 2);
+        CHECK(sent[sent.size()-2] == MidiPacket{0xb1, 1, 76});
+        CHECK(sent.back() == MidiPacket{0x91, 60, 100});
+    }
+}
+
+TEST_CASE("Negative offsets read through a loop seam and reapply pressure before the attack", "[audio][midi-output]") {
+    MidiOutbox<> port;
+    const MidiOutputTarget target{&port, 4, 1, 128, 128, 128, -10};
+    PlaybackPlan::ExternalPart part{};
+    part.sequence.events = {{0, {0, 0, 50, 0, false, ProcessorEventKind::pressure}},
+                            {1000, {0, 64, 80, 1, true}}, {3000, {0, 64, 0, 1, false}}};
+    part.sequence.controls = {{control_pressure, {0}}};
+    MidiPresentationTime time;
+    MidiSchedule cursor;
+    std::vector<MidiPacket> sent;
+    const auto drain = [&](int now) {
+        while (port.dispatch(now, [&](auto packet) { sent.push_back(packet); })) {}
+    };
+    for (unsigned i = 0; i < 4; ++i) {
+        time.observe(1000000 + 5000*i, 240, 48000);
+        REQUIRE(cursor.block(target, part, time, 48000, 1000 + 240*i, 240, 0, 0, 0, 1960, false, 960));
+        drain(1000000 + 5000 * static_cast<int>(i));
+    }
+    const MidiPacket pressure{0xd0, 50, 0}, on{0x90, 64, 80}, off{0x80, 64, 0};
+    REQUIRE(sent.size() >= 4);
+    CHECK(std::count(sent.begin(), sent.end(), on) == 2);
+    CHECK(std::count(sent.begin(), sent.end(), off) == 1);
+    CHECK(sent[sent.size()-2] == pressure);
+    CHECK(sent.back() == on);
+    port.cancel(target.slot);
+    drain(2000000);
+    CHECK(std::count(sent.begin(), sent.end(), off) == 2);
+}
+
+TEST_CASE("Editing or undoing one held part preserves another part on its output", "[audio][midi-output]") {
+    const auto catalog = make_application_devices();
+    Project song{"Play", 120000, 7,
+        {{{1}, "A", {{{2}, "Phrase", {}, {1920}, {1}}}, audio_only_device},
+         {{4}, "B", {{{5}, "Phrase", {}, {1920}, {2}}}, audio_only_device}},
+        {{{1}, "One", {1920}, {{{3}, {{0}, {1440}, 68, 96}}}},
+         {{2}, "Two", {1920}, {{{6}, {{0}, {1440}, 70, 96}}}}}, 3};
+    for (auto& track : song.tracks) track.midi_output = {"x", "y", 1};
+    const auto original = prepare_playback(song, 48000, catalog);
+    auto port = std::make_shared<MidiOutbox<>>();
+    MidiRouting routing;
+    auto table = routing.prepare(song, {{"x", {port, 0}}}, nullptr);
+    std::vector<MidiPacket> sent;
+    const auto block = [&](const PlaybackPlan& plan, unsigned frame) {
+        begin_allocation_count();
+        routing.begin(table.get(), 1000000 + (frame / 480) * 10000, 480, 48000, true);
+        // Replacing a schedule can also restart the compensated audio graph.
+        routing.render(plan, frame, 480, 0, 0, 0, plan.frames, true, 0, 1 + frame / 480);
+        routing.finish();
+        const auto allocations = end_allocation_count();
+        CHECK(allocations == 0);
+        while (port->dispatch(2000000, [&](auto packet) { sent.push_back(packet); })) {}
+    };
+    block(original, 0);
+    REQUIRE(sent.size() == 2);
+    song.sources[0].notes[0].data.pitch = 69;
+    const auto edited = prepare_playback(song, 48000, catalog);
+    block(edited, 480);
+    REQUIRE(sent.size() == 3);
+    CHECK(sent.back() == MidiPacket{0x80, 68, 0});
+    block(original, 960);
+    CHECK(sent.size() == 3);
+    routing.cancel();
+    block(original, 1440);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x80, 70, 0}) == 1);
+}
+
+TEST_CASE("A warm song switch cannot replay the departing schedule into the new route", "[audio][midi-output]") {
+    const auto catalog = make_application_devices();
+    Project song{"Play", 120000, 4, {{{1}, "A", {{{2}, "Phrase", {}, {1920}, {1}}}, audio_only_device}},
+        {{{1}, "One", {1920}, {{{3}, {{0}, {1440}, 68, 96}}}}}, 2};
+    song.tracks.front().midi_output = {"x", "y", 1};
+    const auto old = prepare_playback(song, 48000, catalog);
+    auto port = std::make_shared<MidiOutbox<>>();
+    const MidiRouting::Connections ports{{"x", {port, 0}}};
+    MidiRouting routing;
+    auto table = routing.prepare(song, ports, nullptr);
+    std::vector<MidiPacket> sent;
+    const auto drain = [&](int now) {
+        while (port->dispatch(now, [&](auto packet) { sent.push_back(packet); })) {}
+    };
+    routing.begin(table.get(), 1000000, 480, 48000, true);
+    routing.render(old, 0, 480, 0, 0, 0, old.frames, true, 0, 12);
+    routing.finish();
+    drain(1000000);
+    REQUIRE(sent == std::vector<MidiPacket>{{0x90, 68, 96}});
+    routing.change_song(12);
+    song.sources[0].notes[0].data.pitch = 70;
+    const auto next = prepare_playback(song, 48000, catalog);
+    table = routing.prepare(song, ports, table.get(), true);
+    routing.begin(table.get(), 1010000, 480, 48000, true);
+    routing.render(old, 0, 240, 0, 0, 0, old.frames, true, 0, 12);
+    routing.render(next, 0, 240, 240, 0, 0, next.frames, false, 0, 13);
+    routing.finish();
+    drain(1014999);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x80, 68, 0}) == 1);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x90, 68, 96}) == 1);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x90, 70, 96}) == 0);
+    drain(1015000);
+    CHECK(sent.back() == MidiPacket{0x90, 70, 96});
+    routing.cancel();
+    routing.begin(table.get(), 1020000, 480, 48000, false);
+    routing.finish();
+    drain(1020000);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x80, 70, 0}) == 1);
 }

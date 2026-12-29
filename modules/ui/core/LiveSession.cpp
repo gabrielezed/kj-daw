@@ -1153,6 +1153,7 @@ struct LiveSession::PendingFile {
     std::shared_ptr<const Project> project; // An export writes the revision the client observed.
     RenderConfig config;
     TrackExportOptions options;
+    juce::var external{};
     std::string preset; // The library preset to export.
     const InstrumentProvider* provider{}; // Of a preset file. Registrations live as long as the catalog.
     std::shared_ptr<LocalMediaFile> file; // Pinned until the import ends.
@@ -1535,7 +1536,7 @@ void LiveSession::decide_file(const std::string& id, bool allow, const std::file
                                                 request->options.wave);
             }
             if (!task) throw LiveError{"busy", "Another export is running"};
-            running_export = RunningExport{id, request->owner, request->base, std::move(task),
+            running_export = RunningExport{id, request->owner, request->base, std::move(task), request->external,
                 request->info.editors.empty() ? var{} : describe_editors(request->info.editors)};
             started();
             return;
@@ -1622,6 +1623,7 @@ void LiveSession::advance_export() {
     }
     auto result = file_receipt("completed", finished.id, task.path, finished.base);
     auto& out = *result.getDynamicObject();
+    if (!finished.external.isVoid()) out.setProperty("externalMidiWarnings", finished.external);
     if (!finished.left_out.isVoid()) out.setProperty("pendingEditors", finished.left_out);
     if (task.tracks) {
         describe_tracks(out, *task.tracks);
@@ -2134,6 +2136,14 @@ juce::var LiveSession::dispatch(Request& r) {
     if (r.method == runtime_discover)
         return reply(object({{"runtimeVersion", 1}, {"methods", methods_for(grant.scopes, runtime_discover, audio_discover)}}));
     if (r.method == transport_status) return reply(runtime_status(transport, state, session_id));
+    if (r.method == midi_outputs) {
+        juce::Array<var> ports;
+        for (const auto& port : transport.midi.outputs.rows)
+            ports.add(object({{"id", juce::String(port.id)}, {"name", juce::String(port.name)},
+                {"connected", port.connected}, {"enabled", port.enabled}, {"opened", port.opened},
+                {"active", port.active}, {"offsetMs", port.offset}}));
+        return reply(object({{"session", juce::String(session_id)}, {"version", 1}, {"outputs", ports}}));
+    }
     if (r.method == midi_inputs) {
         juce::Array<var> inputs;
         for (const auto& port : transport.midi.rows)
@@ -2657,6 +2667,15 @@ Revision LiveSession::commit_script(const script::Run& run, std::span<const Comm
     }
 }
 
+static juce::Array<juce::var> midi_warnings(const Project& project, bool solo = false,
+                                             std::span<const TrackId> only = {},
+                                             std::span<const std::uint64_t> channels = {}) {
+    juce::Array<juce::var> warnings;
+    for (const auto& item : external_midi_warnings(project, solo, only, channels))
+        warnings.add(object({{"trackId", number(item.channel)}, {"reason", std::string(item.reason).c_str()}}));
+    return warnings;
+}
+
 juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
     const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
     const auto& owner = grant.client.ticket;
@@ -2669,6 +2688,8 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
             constexpr std::array stages{"preparing", "rendering", "finalizing"};
             const auto& task = *running_export->task;
             auto result = file_receipt("running", r.audio_id, task.path, running_export->base);
+            if (!running_export->external.isVoid())
+                result.getDynamicObject()->setProperty("externalMidiWarnings", running_export->external);
             auto& out = *result.getDynamicObject();
             out.setProperty("stage", stages[static_cast<std::size_t>(task.stage.load(std::memory_order_acquire))]);
             out.setProperty("completedFrames", number(task.completed.load(std::memory_order_relaxed)));
@@ -2699,6 +2720,15 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
 
     const auto ask = [&](std::unique_ptr<PendingFile> request) {
         auto result = file_receipt("pending", request->info.id, request->info.path, state.view.revision);
+        if (request->project) {
+            const auto warnings = midi_warnings(*request->project, request->options.wave.solo, request->config.tracks,
+                                                request->options.channels);
+            if (!warnings.isEmpty()) {
+                request->external = warnings;
+                result.getDynamicObject()->setProperty("externalMidiWarnings", warnings);
+                request->info.content += ". External MIDI will not be heard in this file.";
+            }
+        }
         result.getDynamicObject()->setProperty("approvalSeconds", static_cast<int>(std::chrono::seconds(approval_window).count()));
         if (!request->info.editors.empty()) result.getDynamicObject()->setProperty("pendingEditors", describe_editors(request->info.editors));
         // Nobody has seen where a project without a folder goes, so the first file is always asked about.
@@ -2853,7 +2883,10 @@ juce::var LiveSession::dispatch_bounce(Request& r, Grant& grant) {
             else {
                 bounces.push_back({platform::LocalPipe::random_id(), owner, r.base, std::move(task)});
                 if (bounces.size() > 16) bounces.pop_front();
-                grant.audio_response = reply(describe(bounces.back()));
+                auto accepted = describe(bounces.back());
+                const auto external = midi_warnings(*state.view.project);
+                if (!external.isEmpty()) accepted.getDynamicObject()->setProperty("externalMidiWarnings", external);
+                grant.audio_response = reply(accepted);
             }
         } catch (const LiveError& error) {
             grant.audio_response = failure(r.id, error.code, error.message.c_str(), error.reason, error.details);
@@ -2916,6 +2949,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
             return state.preview(r.commands, r.base, creation_limit).state.project;
         };
         try {
+            juce::Array<var> external;
             AudioJobInfo admitted;
             // A committed revision does not change with an open plug-in window. The reply names what it leaves out (#245).
             const auto pending = r.method == analysis_submit ? std::vector<EditorRecord>{} : state.pending_editors();
@@ -2952,6 +2986,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 auto config = r.render_config;
                 config.domain = &transport.domain();
                 if (r.section) config.range = section_range(*source.project, *r.section);
+                external = midi_warnings(*source.project, false, config.tracks);
                 admitted = audio.submit_render(owner, platform::LocalPipe::random_id(), std::move(source), config);
             } else if (r.method == analysis_tracks) {
                 if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
@@ -3014,6 +3049,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                                                  std::move(listening));
             }
             auto accepted = describe_job(admitted);
+            if (!external.isEmpty()) accepted.getDynamicObject()->setProperty("externalMidiWarnings", external);
             if (!pending.empty()) accepted.getDynamicObject()->setProperty("pendingEditors", describe_editors(pending));
             grant.audio_response = reply(accepted);
         } catch (const LiveError& error) {

@@ -581,6 +581,11 @@ void validate(const Project& project) {
                 require(take.gain >= silent_gain && take.gain <= max_take_gain, "Invalid audio take gain");
             }
         }
+        const auto& external = track.midi_output;
+        require(external == MidiOutputRoute{} ||
+                (valid_name(external.device) && valid_name(external.name) && external.channel >= 1 &&
+                 external.channel <= 16 && external.msb <= 128 && external.lsb <= 128 && external.program <= 128),
+                "Invalid MIDI output, channel or patch");
         const auto& route = track.midi;
         require(route.channel <= 16 && ((route.input.empty() && route.name.empty()) ||
                 (valid_name(route.input) && valid_name(route.name))), "Invalid MIDI input or channel (0 to 16)");

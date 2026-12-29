@@ -1083,6 +1083,14 @@ private:
             if (use({"gain"})) step(key, "tracks.set-gain", {number("track", *id), number("gain", value("gain"))});
             if (use({"pan"})) step(key, "tracks.set-pan", {number("track", *id), number("pan", value("pan"))});
             if (use({"mute"})) step(key, "tracks.set-mute", {number("track", *id), flag("mute", value("mute"))});
+            if (use({"midiOutput", "midiOutputName", "midiOutputChannel", "bankMsb", "bankLsb", "program"}))
+                step(key, "tracks.set-midi-output", {number("track", *id),
+                    text("midiOutput", value("midiOutput")),
+                    text("midiOutputName", value("midiOutputName")),
+                    number("midiOutputChannel", value("midiOutputChannel")),
+                    number("bankMsb", value("bankMsb")),
+                    number("bankLsb", value("bankLsb")),
+                    number("program", value("program"))});
             if (use({"midiInput", "midiName", "midiChannel"}))
                 step(key, "tracks.set-midi-input", {number("track", *id), text("midiInput", value("midiInput")),
                     text("midiName", value("midiName")), number("midiChannel", value("midiChannel"))});

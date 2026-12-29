@@ -1,0 +1,163 @@
+#pragma once
+
+#include "LiveInput.hpp"
+#include <kj/midi_routing.hpp>
+#include <juce_audio_devices/juce_audio_devices.h>
+#include <juce_data_structures/juce_data_structures.h>
+#include <map>
+#include <mutex>
+
+namespace kj::ui {
+
+class MidiOutputs : public MidiRouting {
+public:
+    struct Row {
+        std::string id, name;
+        bool enabled{}, connected{}, opened{}, active{};
+        int offset{};
+        bool operator==(const Row&) const = default;
+    };
+    std::vector<Row> rows;
+private:
+    using Clock = std::chrono::steady_clock;
+    static std::uint64_t micros() noexcept {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count());
+    }
+    MidiEchoFilter echo;
+    struct Sink {
+        std::unique_ptr<juce::MidiOutput> device;
+        MidiEchoFilter* echo;
+        std::atomic<std::uint64_t>* last;
+        void operator()(MidiPacket packet) {
+            const auto time = micros();
+            last->store(time);
+            echo->remember(packet, time);
+            const juce::uint8 bytes[]{packet.status, packet.first, packet.second};
+            device->sendMessageNow(juce::MidiMessage(bytes, static_cast<int>(packet.size())));
+        }
+    };
+    struct Endpoint {
+        std::atomic<std::uint64_t> last{};
+        MidiSender<Sink> sender;
+        Endpoint(std::unique_ptr<juce::MidiOutput> device, MidiEchoFilter& history)
+            : sender(Sink{std::move(device), &history, &last}) {}
+    };
+    using EndpointHandle = std::shared_ptr<Endpoint>;
+    juce::PropertiesFile* preferences{};
+    std::mutex lock;
+    std::map<std::string, Row> choices;
+    std::map<std::string, EndpointHandle> available;
+    std::vector<Row> inventory;
+    std::uint64_t revision{}, seen{};
+    std::weak_ptr<const Project> previous;
+    std::jthread worker;
+    Handover<Table> routes;
+    bool replacing{};
+    void poll(std::stop_token stop) {
+        std::map<std::string, EndpointHandle> opened;
+        std::vector<EndpointHandle> retiring;
+        while (!stop.stop_requested()) {
+            std::map<std::string, Row> list;
+            {
+                std::scoped_lock guard(lock);
+                list = choices;
+            }
+            for (const auto& device : juce::MidiOutput::getAvailableDevices()) {
+                auto& row = list[device.identifier.toStdString()];
+                row.id = device.identifier.toStdString();
+                row.name = device.name.toStdString();
+                row.connected = true;
+            }
+            for (auto it = opened.begin(); it != opened.end();) {
+                const auto found = list.find(it->first);
+                if (found != list.end() && found->second.enabled && found->second.connected) { ++it; continue; }
+                it->second->sender.producer().cancel();
+                retiring.push_back(std::move(it->second));
+                it = opened.erase(it);
+            }
+            std::vector<Row> next;
+            for (auto& [id, row] : list) {
+                if (row.connected && row.enabled && !opened.contains(id)) {
+                    if (auto device = juce::MidiOutput::openDevice(juce::String(id)))
+                        opened[id] = std::make_shared<Endpoint>(std::move(device), echo);
+                }
+                if (const auto it = opened.find(id); it != opened.end()) {
+                    row.opened = true;
+                    row.active = micros() - it->second->last.load() < 250000;
+                }
+                next.push_back(row);
+            }
+            {
+                std::scoped_lock guard(lock);
+                if (available != opened || inventory != next) ++revision;
+                available = opened;
+                inventory = std::move(next);
+            }
+            std::erase_if(retiring, [](const auto& item) { return item.use_count() == 1; });
+            std::this_thread::sleep_for(std::chrono::milliseconds(125));
+        }
+    }
+public:
+    void start(juce::PropertiesFile* store) {
+        preferences = store;
+        if (store) if (auto xml = store->getXmlValue("midiOutputs"))
+            for (auto* item : xml->getChildIterator()) {
+                const auto id = item->getStringAttribute("id").toStdString();
+                choices[id] = {id, item->getStringAttribute("name").toStdString(), item->getBoolAttribute("enabled"),
+                               false, false, false, std::clamp(item->getIntAttribute("offset"), -250, 250)};
+            }
+        worker = std::jthread([this](std::stop_token stop) { poll(stop); });
+    }
+    void configure(const Row& row, bool on, int offset) {
+        std::scoped_lock guard(lock);
+        choices[row.id] = {row.id, row.name, on, false, false, false, offset};
+        juce::XmlElement xml("outputs");
+        for (const auto& [id, choice] : choices) {
+            auto* item = xml.createNewChildElement("port");
+            item->setAttribute("id", juce::String(id));
+            item->setAttribute("name", juce::String(choice.name));
+            item->setAttribute("enabled", choice.enabled);
+            item->setAttribute("offset", choice.offset);
+        }
+        if (preferences) preferences->setValue("midiOutputs", &xml);
+    }
+    bool echoed(MidiInputEchoGuard& guard, const juce::MidiMessage& data) const noexcept {
+        const auto size = data.getRawDataSize();
+        if (size != 2 && size != 3) return false;
+        const auto* bytes = data.getRawData();
+        return guard.echoed(echo, {bytes[0], bytes[1], static_cast<std::uint8_t>(size == 3 ? bytes[2] : 0)}, micros());
+    }
+    void reopen(std::uint64_t through = 0) noexcept {
+        previous.reset();
+        replacing = true;
+        if (through) change_song(through);
+        else cancel();
+    }
+    bool sync(const std::shared_ptr<const Project>& project) {
+        routes.collect();
+        std::unique_lock guard(lock);
+        if (seen == revision && previous.lock() == project) return !available.empty();
+        seen = revision;
+        previous = project;
+        rows = inventory;
+        auto ports = available;
+        guard.unlock();
+        Connections connected;
+        for (const auto& row : rows) if (const auto it = ports.find(row.id); it != ports.end()) {
+            auto* producer = &it->second->sender.producer();
+            connected.emplace(row.id, Connection{{it->second, producer}, row.offset});
+        }
+        const auto old = routes.current();
+        auto next = prepare(*project, connected, old, std::exchange(replacing, false));
+        if (!old || *old != *next) routes.publish(std::move(next));
+        return !ports.empty();
+    }
+    void begin(std::uint64_t now, unsigned count, unsigned rate, bool playing, bool ended = false) noexcept {
+        MidiRouting::begin(routes.acquire(), now, count, rate, playing, ended);
+    }
+    void finish() noexcept {
+        MidiRouting::finish();
+        routes.release();
+    }
+};
+}

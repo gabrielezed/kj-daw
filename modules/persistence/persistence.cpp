@@ -309,6 +309,10 @@ Project read_records(std::istream& stream, unsigned format) {
                                      record.integer<unsigned>(), record.integer<unsigned>(), record.integer<std::uint64_t>(),
                                      record.integer<std::uint64_t>(), record.integer<unsigned>()};
             project.relations.push_back(std::move(relation));
+        } else if (format >= 35 && kind == "midi-output" && track && track->clips.empty() && track->midi_output == MidiOutputRoute{}) {
+            track->midi_output = {record.name(), record.name(), record.integer<unsigned>(), record.integer<unsigned>(),
+                                  record.integer<unsigned>(), record.integer<unsigned>()};
+            if (track->midi_output.device.empty()) throw Error(ErrorCode::format, "Missing MIDI output");
         } else if (format >= 33 && kind == "midi-input" && track && track->clips.empty() && track->midi == MidiRoute{}) {
             track->midi = {record.name(), record.name(), record.integer<unsigned>()};
         } else if (format >= 28 && kind == "role" && track && track->clips.empty()) {
@@ -517,6 +521,9 @@ void write_project(std::ostream& stream, const Project& project) {
         for (const auto& binding : device.audio_bindings)
             emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
         write_tags("instrument", track.instrument_tags);
+        if (const auto& port = track.midi_output; !port.device.empty())
+            emit([&](auto& line) { line << "midi-output " << std::quoted(port.device) << ' ' << std::quoted(port.name)
+                << ' ' << port.channel << ' ' << port.msb << ' ' << port.lsb << ' ' << port.program << '\n'; });
         if (track.midi != MidiRoute{})
             emit([&](auto& line) { line << "midi-input " << std::quoted(track.midi.input) << ' '
                 << std::quoted(track.midi.name) << ' ' << track.midi.channel << '\n'; });
