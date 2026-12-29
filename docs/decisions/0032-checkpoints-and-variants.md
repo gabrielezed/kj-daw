@@ -1,6 +1,6 @@
 # ADR-032 | Checkpoints and variants beside the project
 
-Status: phases 1 and 2 implemented on `claude/project-thread-olyh7a` for HISTORY-001, pending owner review.
+Status: phases 1 and 2 implemented on `claude/project-thread-olyh7a` for HISTORY-001, pending owner review. [ADR-119](0119-compact-history.md) replaces the files described here; KJ still reads and converts them.
 
 **Owner direction.** On December 19, 2026 the owner asked to start the git-like musical versioning from the [Project Vision](../reference/DAW_Project_Vision.md) (section 7, "Git senza Git") and asked how it relates to a cache of performed operations.
 

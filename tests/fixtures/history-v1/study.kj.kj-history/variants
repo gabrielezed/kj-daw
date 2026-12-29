@@ -1,0 +1,5 @@
+KJ-VARIANTS 1
+current "Main"
+variant "Main" 41e5f779bddd8409a9b06f207a06ed2d6b61ed7d3668e0e176491ea2a1dde87a
+variant "Quiet" 5ce5c04f6f6ecaaeaf51038b5886bfd03be0dffb2c1f3ceb0fa15d01c4c9e36d
+check 0244395f50648bc5446fb0cb89c2a3f09e17479bf36a62c6d47f7709b57d4c14

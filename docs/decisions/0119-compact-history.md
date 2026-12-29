@@ -1,6 +1,6 @@
 # ADR-119 | A compact history in one append-only file
 
-Status: in development under HISTORY-005. The pack file exists and is tested on its own; KJ does not write one yet. The owner asked for a light architecture that does not fill the musician's disk. Replaces the object files of [ADR-032](0032-checkpoints-and-variants.md); identities, variants and media rules stay.
+Status: in development under HISTORY-005. KJ writes the pack, converts older histories and forgets unused undo steps. Thinning waits for automatic moments (VARIANT-003). The owner asked for a light architecture that does not fill the musician's disk. Replaces the object files of [ADR-032](0032-checkpoints-and-variants.md); identities, variants and media rules stay.
 
 **Context.** Every checkpoint and every saved undo step is a complete, uncompressed document in its own file. A save can write up to 64 of them and nothing is ever removed. Automatic moments ([specification](../specifications/19-variants-and-history.md#history)) would multiply this.
 
@@ -19,14 +19,14 @@ Reading the 50th state of a series took 2 ms and 22 ms. The random edits are not
 **Decision.**
 
 - **One file, `music.pack`, in the history folder.** It holds documents, checkpoint records and undo steps. Small separate files would each fill at least one disk block: the same patches in 401 files took 1.8 MB.
-- **Append only.** A frame has a kind, the SHA-256 of its uncompressed content, the document it is based on, both sizes and checksums of the stored bytes and of the header. The last frame of a content counts, so storing a damaged document again repairs it and what is based on it. A document is a patch against the state before it, or complete when it is the 50th in a row or the patch would not be smaller than half of a complete copy.
+- **Append only.** A frame has a kind, the SHA-256 of its uncompressed content, the document it is based on, both sizes and checksums of the stored bytes and of the header. The last frame of a content counts, so storing a damaged document again repairs it and what is based on it. A document is a patch against its parent checkpoint or the document stored last, whichever is smaller, or complete when it is the 50th in a row or the patch would not be smaller than half of a complete copy.
 - **Identity does not change.** The SHA-256 of the uncompressed bytes stays the name of a document and of a checkpoint. API, live protocol and MCP see no difference. Every read verifies it.
-- **Order of writing.** Media, frame, flush, then the variants file as today. Opening never writes: a torn last frame after a crash is ignored, and the next save writes over it. A damaged frame in the middle loses only what is based on it, and KJ names what it cannot open.
-- **Forgetting.** Thinning an automatic moment keeps its small record, so ancestry stays whole, and drops its document. Undo steps that no save lists are dropped too. When more than half of the file is unused, KJ writes a new one beside it on a worker, verifies every kept identity and replaces the old one. The limit of 4,096 checkpoints counts moments that still hold music.
+- **Order of writing.** Media, frame, flush, then the variants file as today. The first checkpoint is preceded by variants without heads. When a step fails, KJ cuts off what it appended. Opening never writes: a torn last frame after a crash is ignored, and the next save writes over it. A damaged frame in the middle loses only what is based on it, and KJ names what it cannot open.
+- **Forgetting.** Thinning an automatic moment keeps its small record, so ancestry stays whole, and drops its document. Undo steps that the last save does not list are dropped too. When a file over 1 MB is more than half unused after a save, a worker writes `music.new` beside it and verifies every kept identity. The next change of the history adds what came meanwhile and moves the new file into place. A damaged pack is never rewritten. The limit of 4,096 checkpoints counts moments that still hold music.
 - **Audio stays outside** in `.kj-assets`, one file per recording.
 - **Zstandard** 1.6.0 is built from its release archive, pinned by SHA-256, under its BSD license. `HistoryPack` in `kj_persistence` is the only user.
 
-**Migration.** The first save with this version packs the present objects, verifies each one and replaces the variants file with `KJ-VARIANTS 2`. The old objects move to a folder beside the history, which KJ offers to delete once the new history has been reopened. An earlier KJ refuses the new file and leaves it unchanged. The project file still opens there.
+**Migration.** Reading an older history changes nothing. The first save, checkpoint or change of variant packs its checkpoints with their documents in a new file, reads each one back from the disk against its SHA-256, moves the file into place and replaces the variants file with `KJ-VARIANTS 2`, which is the step that counts. The save also writes the undo steps to the pack and lists them in `KJ-UNDO 2`. Then the old objects and checkpoints move to `before-conversion` in the history folder. In a later session, a save starts a worker that reads every version from the pack again, and only then KJ deletes that folder. When a document was already damaged, the folder stays. A project that had undo steps and no versions keeps no copy, because the save has just replaced them. An earlier KJ refuses the new files and leaves the versions unchanged. The project file still opens there, and undo steps that it saves as separate files stay readable here.
 
 **Alternatives.** Embedding Git brings a tool for text files and repositories inside projects. SQLite gives transactions and one file, but not patches, and is a larger dependency for a store with one writer. Line differences need no library, but are over four times larger with plug-in states. An operation log depends on replay with the same providers.
 
@@ -40,4 +40,8 @@ Reading the 50th state of a series took 2 ms and 22 ms. The random edits are not
 | 121 states of 1.25 MB, 12 plug-ins of 100 kB | 151 MB | 2.8 MB | 17 ms | 10 ms |
 | 55 states of 16.4 MB, 40 plug-ins of 400 kB | 904 MB | 25 MB | 168 ms | 146 ms |
 
-**Evidence to produce.** A crash at every write step of a save, migration of a history with variants and undo, 4,096 moments, and size and time in a real session.
+[History tests](../../tests/integration/history_faults.cpp) keep a copy of the files after each step of a first checkpoint, a later one, a save of undo steps, a new variant, the forgetting of undo steps and the conversion of a [history of the old layout](../../tests/fixtures/history-v1), also with the append cut short, and open each copy: earlier versions are exact and work goes on. They also let each step fail.
+
+With the storage of KJ on Linux and a project of 6.5 kB, 1,000 checkpoints take 0.5 MB on disk instead of 12 MB, and one takes 3 ms instead of 12. Converting them took 1.1 s. At the limit of 4,096 the history takes 1.8 MB, opens in 0.15 s and answers later reads in 6 ms.
+
+**Evidence to produce.** Size and time in a real session with real plug-in states.
