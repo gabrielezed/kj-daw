@@ -7,6 +7,7 @@
 #include "../core/Text.hpp"
 #include "ItemProperties.hpp"
 #include "RepeatPanel.hpp"
+#include "PartVariants.hpp"
 #include "VariantSwitch.hpp"
 
 #include <kj/item_instrument.hpp>
@@ -50,6 +51,11 @@ public:
         scroll_y += std::min(0, y - lane_top()) + std::max(0, y + track_height(index) - getHeight());
         viewport_changed();
     }
+    std::optional<int> index_of(TrackId id) const {
+        const auto& tracks = state.view.project->tracks;
+        const auto it = std::ranges::find(tracks, id, &Track::id);
+        return it == tracks.end() ? std::nullopt : std::optional(static_cast<int>(it - tracks.begin()));
+    }
     // Top of a track's row in component coordinates, after reveal() when it may be scrolled away.
     std::optional<int> row_of(TrackId id) const {
         const auto& tracks = state.view.project->tracks;
@@ -90,6 +96,7 @@ public:
     int lanes_top() const { return lane_top(); }
     std::function<void(Tick)> seek;
     std::function<void(const juce::String&)> report;
+    std::function<void(const juce::String&)> notice; // What was done, without asking for attention.
     std::function<void()> pianoOpened;
     std::function<void()> rackOpened;
     std::function<void(Tick)> placePattern;
@@ -366,11 +373,15 @@ public:
             if (lane_height > compact_height)
                 text(g, track.name, {35 + indent, y + std::min(4, (lane_height - 21) / 2), header_width - 177 - indent, 21}, p.ink,
                      lane_height < 28 ? 12 : 14, true);
+            const auto variants = track_switch(i);
+            const bool covered = variants && variants->getY() < y + 42; // The switch takes the line of the label on a low track.
+            const auto label_width = header_width - 177 - indent - (track_plus(i) ? 18 : 0);
             if (lane_height >= 40 && track.input.first) {
-                text(g, input_label(track.input) + (track.input.monitor ? "  MON" : ""), {35 + indent, y + 25, 76, 17}, p.muted, 12);
+                if (!covered) text(g, input_label(track.input) + (track.input.monitor ? "  MON" : ""), {35 + indent, y + 25, std::min(76, label_width), 17}, p.muted, 12);
                 paint_input(g, track.input, {35 + indent, y + 42, 63, 5});
-            } else if (lane_height >= 40)
-                text(g, !track.regions.empty() && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 177 - indent, 17}, p.muted, 12);
+            } else if (lane_height >= 40 && !covered)
+                text(g, !track.regions.empty() && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, label_width, 17}, p.muted, 12);
+            paint_track_switch(g, p, i);
             g.setColour(p.line);
             g.drawHorizontalLine(y + lane_height - 1, 0, static_cast<float>(getWidth()));
         }
@@ -426,6 +437,7 @@ public:
             if (automation)
                 for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i)
                     paint_automation(g, p, tracks[static_cast<std::size_t>(i)], i);
+            paint_parts(g, p);
             for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
                 const auto& bands = bands_of(i);
                 for (std::size_t band = 0; band < bands.size(); ++band)
@@ -523,27 +535,32 @@ public:
         hover = hit.clip ? hit.clip->id : ClipId{};
         const auto old_switch = switch_hover;
         switch_hover = {};
+        const auto old_variant = std::exchange(variant_hover, variant_switch_at(e.getPosition()));
         bool edge = false;
-        if (hit.clip && state.uses(hit.clip->source) < 2)
+        if (variant_hover) hover = {};
+        else if (hit.clip && state.uses(hit.clip->source) < 2)
             edge = std::abs(e.x - header_width - timeline.x(hit.clip->start.value + hit.clip->length.value)) < 7;
-        if (!hit.clip) {
+        if (!hit.clip && !variant_hover) {
             if (const auto region = hit_region(e.x, e.y); region.region) {
                 switch_hover = {region.region->id, take_part(*region.region, e.getPosition())};
                 edge = switch_hover.second == VariantSwitch::Part::none && region_mode(*region.region, e.x, e.y) != RegionMode::move;
             }
         }
-        const bool pointing = switch_hover.second != VariantSwitch::Part::none;
-        if (!pointing) switch_hover = {};
+        const bool on_take = switch_hover.second != VariantSwitch::Part::none;
+        if (!on_take) switch_hover = {};
+        const bool pointing = on_take || variant_hover;
         setMouseCursor(on_resize_band(e.x, e.y) ? juce::MouseCursor::UpDownResizeCursor
                        : edge ? juce::MouseCursor::LeftRightResizeCursor
                        : pointing ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
-        if (old != hover || old_switch != switch_hover) repaint();
+        if (old != hover || old_switch != switch_hover || old_variant != variant_hover) repaint();
     }
 
-    void mouseExit(const juce::MouseEvent&) override { hover = {}; switch_hover = {}; repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { hover = {}; switch_hover = {}; variant_hover.reset(); repaint(); }
 
     void mouseDown(const juce::MouseEvent& e) override {
         cancel();
+        if (e.y >= lane_top() && !on_resize_band(e.x, e.y) && variant_mouse(e)) return;
+        if (e.y >= lane_top()) chosen_place.reset();
         if (e.x < header_width && e.y >= lane_top() && e.mods.isLeftButtonDown()) {
             const auto index = lane_at(e.y);
             const auto& tracks = state.view.project->tracks;
@@ -1012,6 +1029,7 @@ private:
     struct RulerDrag { std::int64_t anchor; bool moved; };
     std::optional<RulerDrag> ruler_drag;
     void set_time_selection(std::int64_t a, std::int64_t b) {
+        chosen_place.reset();
         if (a == b) time_selection.reset();
         else time_selection = std::pair{Tick{std::min(a, b)}, Tick{std::max(a, b)}};
         repaint();
@@ -1999,6 +2017,23 @@ public:
         if (!commands.empty()) state.commit(commands, state.view.revision);
     }
 
+    // VARIANT-002 (ADR-118): the variants of tracks and parts.
+    struct Listening {
+        VariantPlace place;
+        bool covers(TrackId track) const { return std::ranges::find(place.tracks, track) != place.tracks.end(); }
+    };
+    std::optional<Listening> hearing_original; // While O is held. Set by the owner, which plays it.
+    std::optional<VariantPlace> selected_place() const;
+    std::optional<VariantPlace> version_place() const;
+    std::optional<juce::Rectangle<int>> track_switch(int index) const;
+    std::optional<juce::Rectangle<int>> track_plus(int index) const;
+    std::optional<juce::Rectangle<int>> part_switch(const Part&, int index) const;
+    void try_variant();
+    void try_variant(const VariantPlace&);
+    void choose_variant(const VariantPlace&, VariantId);
+    void step_version(bool backwards);
+    juce::PopupMenu variant_menu(const VariantPlace&);
+
     // Turns the selected items of each track into takes of one item: the earliest, longest item keeps its place
     // and every other item that covers its time span becomes an alternate take aligned to the same position.
     std::size_t implode_takes() {
@@ -2065,6 +2100,23 @@ public:
     }
 
 private:
+    struct SwitchHit {
+        VariantPlace place;
+        VariantSwitch::Part part;
+        bool plus;
+        bool operator==(const SwitchHit&) const = default;
+    };
+    std::optional<SwitchHit> variant_hover;
+    std::optional<VariantPlace> chosen_place; // The last place that was switched, until the user points elsewhere.
+    bool tried{};
+    juce::String variant_label(const VariantChoice&, int room, bool original) const;
+    std::optional<SwitchHit> variant_switch_at(juce::Point<int>) const;
+    void paint_track_switch(juce::Graphics&, const Palette&, int index) const;
+    void paint_parts(juce::Graphics&, const Palette&) const;
+    void step_variant(const VariantPlace&, bool backwards, bool header);
+    juce::PopupMenu away_menu(const VariantPlace&);
+    void rename_variant(VariantId);
+    bool variant_mouse(const juce::MouseEvent&);
     template<class Action> void perform(Action action) {
         try { action(); } catch (const std::exception& e) { if (report) report(error_text(e)); }
     }
@@ -2122,6 +2174,7 @@ private:
         takes.addItem(16, "Crop to Active Take", !item->takes.empty());
         takes.addItem(17, "Implode Items into Takes", state.selection.regions.size() > 1);
         m.addSubMenu("Takes", takes);
+        m.addItem(22, "New Variant    V");
         m.addItem(12, "Normalize Item");
         m.addItem(13, "Reset Take Gain", item->take_gain != 0);
         m.addItem(18, "Render to Audio...", static_cast<bool>(render_audio));
@@ -2163,6 +2216,7 @@ private:
                 else if (result == 20) {
                     if (const auto snap = guard->played_offset(*found, guard->playhead)) w.commit({SetRegionSnap{region, *snap}});
                 } else if (result == 21) w.commit({SetRegionSnap{region, 0}});
+                else if (result == 22) guard->try_variant();
                 else if (result == 9) guard->heal_splits(*owner);
                 else if (result == 10 || result == 11) guard->group_selection(result == 10);
                 else if (result == 12 || result == 13) guard->normalize_selection(result == 13);
@@ -2186,6 +2240,7 @@ private:
             m.addItem(2, "Duplicate Independently");
             m.addItem(6, "Duplicate Linked");
             m.addItem(7, "Make Unique");
+            m.addItem(14, "New Variant    V");
             m.addItem(12, "Render to Audio...", static_cast<bool>(render_audio));
             m.addItem(3, "Delete Clip");
         } else {
@@ -2196,6 +2251,8 @@ private:
             if (item != tracks.end() && !item->regions.empty()) m.addItem(9, "Remove Audio from Track");
             m.addItem(12, "Render to Audio...", static_cast<bool>(render_audio));
             m.addItem(5, "Track Properties...");
+            m.addItem(14, "New Variant    V");
+            if (const auto place = whole_track(track); !choice_at(*state.view.project, place).away.empty()) m.addSubMenu("Variants Put Away", away_menu(place));
             m.addItem(13, "Roles and Relations...    Ctrl+Alt+K");
             m.addItem(4, "Delete Track");
         }
@@ -2230,6 +2287,7 @@ private:
                 else if (result == 7) w.commit({MakeUnique{clip}});
                 else if (result == 11 && guard->split) guard->split();
                 else if (result == 12 && guard->render_audio) guard->render_audio(track, clip.value != 0);
+                else if (result == 14) guard->try_variant();
                 else if (result == 13 && guard->show_relations) {
                     w.selection.choose(track, {}, false);
                     w.publish();

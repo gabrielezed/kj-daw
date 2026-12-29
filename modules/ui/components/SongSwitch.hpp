@@ -72,16 +72,7 @@ public:
             VariantSwitch::paint(g, p, area, shortened(area.getWidth() - 2 * VariantSwitch::arrow), hover, 1.0f);
             return;
         }
-        const auto body = area.toFloat().reduced(0.5f);
-        const auto over = hover != VariantSwitch::Part::none;
-        g.setColour(p.well);
-        g.fillRoundedRectangle(body, 3.0f);
-        g.setColour(over ? p.accent : p.line);
-        g.drawRoundedRectangle(body, 3.0f, 1.0f);
-        g.setColour(over ? p.accent : p.muted);
-        const auto centre = body.getCentre();
-        g.fillRect(juce::Rectangle<float>(9.0f, 1.6f).withCentre(centre));
-        g.fillRect(juce::Rectangle<float>(1.6f, 9.0f).withCentre(centre));
+        VariantSwitch::paint_plus(g, p, area, hover != VariantSwitch::Part::none);
     }
     void mouseMove(const juce::MouseEvent& e) override { point_at(VariantSwitch::part_at(getLocalBounds(), e.getPosition())); }
     void mouseExit(const juce::MouseEvent&) override { point_at(VariantSwitch::Part::none); }

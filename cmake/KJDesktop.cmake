@@ -58,6 +58,7 @@ set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/providers/native/wave_synth/panel/wave_panel.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementPatterns.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
+    "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementVariants.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementSections.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementAutomation.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/core/FloatingWindow.cpp"
@@ -249,6 +250,7 @@ if(BUILD_TESTING)
         target_sources(kj-provider-test-desktop PRIVATE
             "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementPatterns.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementVariants.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementSections.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementAutomation.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/core/FloatingWindow.cpp"

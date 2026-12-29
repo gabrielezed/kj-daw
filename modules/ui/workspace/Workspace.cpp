@@ -314,6 +314,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.show_relations = [this] { show_relations(); };
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
+    arrangement.notice = [this](const juce::String& text) { report(text, false); };
     instrument_editor.midi_inputs = [this] {
         std::vector<MidiRoute> result;
         for (const auto& port : transport.midi.rows)
@@ -939,7 +940,7 @@ void Workspace::refresh() {
     if (!delivered_edit || !transport.acknowledge_edit(checkpoint_source, edited_track, *delivered_edit, state.view.project, state.view.revision)) {
         if (applying_device) transport.cancel_parameter_preview();
         transport.revision(state.view.revision);
-        transport.update(state.view.project);
+        transport.update(sounding());
     }
     update_title();
 }
@@ -1046,8 +1047,9 @@ void Workspace::timerCallback() {
     transport.service_midi(state.view.project, state.selection.track);
     if (transport.midi.inputs.missing.exchange(false)) report("Choose a playable instrument for this track.", false);
     if (transport.midi.inputs.overload.exchange(false)) report("MIDI overload. Live notes released.", false);
+    if (heard_original && (heard_original->base != state.view.project || !juce::KeyPress::isKeyCurrentlyDown(heard_original->key))) stop_original();
     tick_recording();
-    transport.update(state.view.project);
+    transport.update(sounding());
     transport.collect();
     if (chain_panel.isVisible()) fx_chain.refresh_timing();
     if (properties_popup && !properties_popup->isVisible()) properties_popup.reset(); // Escape or a click outside closed it.
@@ -1191,8 +1193,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(ungroup_items, "Remove Items from Group    Ctrl+Shift+G", arranging && !state.selection.regions.empty());
         m.addItem(glue_items, "Glue Items    Alt+G", arranging && !state.selection.regions.empty());
         m.addItem(normalize_items, "Normalize Items", arranging && !state.selection.regions.empty());
-        m.addItem(next_take, "Next Take    T", arranging && !state.selection.regions.empty());
-        m.addItem(previous_take, "Previous Take    Shift+T", arranging && !state.selection.regions.empty());
+        m.addItem(try_part_variant, "New Variant    V", arranging);
+        m.addItem(next_take, "Next Variant or Take    T", arranging);
+        m.addItem(previous_take, "Previous Variant or Take    Shift+T", arranging);
         m.addItem(implode_takes, "Implode Items into Takes", arranging && state.selection.regions.size() > 1);
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
         m.addItem(quantize_notes, roll.typing_keyboard ? "Quantize Note Starts    Ctrl+Q" : "Quantize Note Starts    Q",
@@ -1368,10 +1371,13 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         dispatch(quantize_notes);
         return true;
     }
-    if (!ctrl && !key.getModifiers().isAltDown() && (code == 't' || code == 'T') && !state.selection.piano &&
-        !state.selection.regions.empty()) {
+    if (!ctrl && !key.getModifiers().isAltDown() && (code == 't' || code == 'T') && !state.selection.piano) {
         dispatch(key.getModifiers().isShiftDown() ? previous_take : next_take);
         return true;
+    }
+    if (!key.getModifiers().isAnyModifierKeyDown() && !state.selection.piano) {
+        if (code == 'v' || code == 'V') { dispatch(try_part_variant); return true; }
+        if (code == 'o' || code == 'O') { hear_original(code); return true; }
     }
     if (!key.getModifiers().isAnyModifierKeyDown() && (code == 'r' || code == 'R') && !state.selection.piano) {
         dispatch(record_audio);
@@ -1397,7 +1403,34 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
 
 bool Workspace::keyStateChanged(bool) {
     roll.release_lifted_keys();
+    if (heard_original && !juce::KeyPress::isKeyCurrentlyDown(heard_original->key)) stop_original();
     return false;
+}
+
+void Workspace::hear_original(int key) {
+    if (heard_original || state.opening) return; // The key repeats while it is held.
+    if (transport.recording() || pending_midi) return report("Stop recording before listening to Original");
+    try {
+        const auto place = arrangement.version_place();
+        const auto choice = place ? choice_at(*state.view.project, *place) : VariantChoice{};
+        if (!choice.several()) return report("There is only one version here. V tries a variant.");
+        if (choice.active && !choice.active->value) return report("Original is playing", false);
+        const Command command = SelectVariant{place->tracks, place->start, place->length, {}};
+        heard_original = HeardOriginal{state.view.project, state.preview(std::span(&command, 1), state.view.revision, max_batch).state.project, key};
+        arrangement.hearing_original = Arrangement::Listening{*place};
+        transport.update(sounding());
+        arrangement.repaint();
+        report("Hearing Original  /  Release O to go back", false);
+    } catch (const std::exception& e) { report(error_text(e)); }
+}
+
+void Workspace::stop_original() {
+    if (!heard_original) return;
+    heard_original.reset();
+    arrangement.hearing_original.reset();
+    transport.update(state.view.project);
+    arrangement.repaint();
+    report({}, false);
 }
 
 const Track* Workspace::played_track() const {
@@ -1418,6 +1451,7 @@ juce::String Workspace::build_details() {
 
 void Workspace::dispatch(int action) {
     if (state.opening) return;
+    if (action == record_audio || action == record_midi || action == replace_midi) stop_original(); // A take plays the project as it is.
     try {
 #ifdef _WIN32
         if (action == system_notifications) {
@@ -1517,7 +1551,7 @@ void Workspace::dispatch(int action) {
             state.selection.piano = false;
             state.publish();
         } else if (action == play) {
-            transport.toggle(state.view.project);
+            transport.toggle(sounding());
             timerCallback();
         } else if (action == stop) { transport.stop(); timerCallback(); }
         else if (action == go_start || action == go_end) {
@@ -1577,7 +1611,8 @@ void Workspace::dispatch(int action) {
         else if (action == split_time_selection || action == trim_time_selection || action == delete_time_selection)
             edit_time_selection(action);
         else if (action == glue_items) glue_selection();
-        else if (action == next_take || action == previous_take) arrangement.cycle_takes(state.selection.regions, action == previous_take);
+        else if (action == next_take || action == previous_take) arrangement.step_version(action == previous_take);
+        else if (action == try_part_variant) arrangement.try_variant();
         else if (action == implode_takes) {
             if (const auto count = arrangement.implode_takes())
                 report("Imploded " + juce::String(static_cast<int>(count)) + (count == 1 ? " item" : " items") + " into takes", false);
