@@ -2,8 +2,10 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 #include <string>
 #include <string_view>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -28,8 +30,9 @@ public:
     bool contains(std::string_view id) const { return index_.contains(std::string(id)); }
     // The exact content, always verified. Throws `missing` for an unknown ID and `format` for one that is damaged.
     std::string read(std::string_view id) const;
-    // Prepares the content for the next commit and returns its ID. `base` names a similar document, usually the state before.
-    std::string add(Kind kind, std::string_view content, std::string_view base = {});
+    // Prepares the content for the next commit and returns its ID. `bases` name similar documents, usually the states
+    // before. The one that gives the smallest difference is used.
+    std::string add(Kind kind, std::string_view content, std::span<const std::string> bases = {});
     // Writes and flushes what was added. After a failure the additions stay prepared and the next commit writes them again.
     void commit();
 
@@ -37,6 +40,7 @@ public:
     // Ranges that hold no readable frame. What was stored there cannot be opened, and neither can what is based on it.
     std::size_t damaged() const noexcept { return damaged_; }
     std::uint64_t bytes() const noexcept { return end_ + pending_.size(); }
+    std::size_t prepared() const noexcept { return pending_.size(); }
 
 private:
     std::filesystem::path file_;
@@ -49,9 +53,13 @@ private:
     bool uncertain_{};      // A commit failed, so the file may hold a part of it.
     std::size_t damaged_{};
 
+    // The content used last. A series of documents is then read, or extended, without starting from its complete copy.
+    mutable std::size_t recent_{SIZE_MAX};
+    mutable std::string recent_content_;
+
     void index(Entry entry, std::uint64_t offset);
-    std::string stored(std::size_t entry) const;
-    std::string content(std::size_t entry) const;
+    std::string stored(std::size_t entry, std::ifstream& input) const;
+    const std::string& content(std::size_t entry) const;
 };
 
 } // namespace kj

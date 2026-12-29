@@ -5,8 +5,16 @@
 
 #include <filesystem>
 #include <span>
+#include <string_view>
 
 namespace kj {
+
+// Where the storage fault tests stop a save, or look at the files that a crash would leave.
+#ifdef KJ_PERSISTENCE_TEST
+void storage_checkpoint(std::string_view);
+#else
+inline void storage_checkpoint(std::string_view) noexcept {}
+#endif
 
 // The largest project document that KJ reads or writes.
 inline constexpr std::size_t max_project_bytes = (2 * max_entities + 2 * max_timing_points + max_audio_assets + 4)

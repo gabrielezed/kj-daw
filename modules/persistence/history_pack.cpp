@@ -209,7 +209,7 @@ void HistoryPack::index(Entry entry, std::uint64_t offset) {
     entries_.push_back(std::move(entry));
 }
 
-std::string HistoryPack::stored(std::size_t entry) const {
+std::string HistoryPack::stored(std::size_t entry, std::ifstream& input) const {
     const auto offset = offsets_[entry];
     const auto size = entries_[entry].stored;
     std::string bytes;
@@ -217,7 +217,7 @@ std::string HistoryPack::stored(std::size_t entry) const {
         const auto from = static_cast<std::size_t>(offset - end_) - header_bytes;
         bytes = pending_.substr(from, header_bytes + static_cast<std::size_t>(size));
     } else {
-        std::ifstream input(file_, std::ios::binary);
+        if (!input.is_open()) input.open(file_, std::ios::binary);
         if (!input) throw Error(ErrorCode::io, "Cannot open the version history");
         bytes = read_range(input, offset - header_bytes, header_bytes + size);
     }
@@ -229,23 +229,33 @@ std::string HistoryPack::stored(std::size_t entry) const {
     return body;
 }
 
-std::string HistoryPack::content(std::size_t entry) const {
-    // From the document back to a complete copy, then forward again. The last frame of a base counts, so a base that was
+const std::string& HistoryPack::content(std::size_t entry) const {
+    if (entry == recent_) return recent_content_;
+    // From the document back to a complete copy or to the content used last, then forward again. The last frame of a base counts, so a base that was
     // damaged and written again also brings back what is based on it.
     std::vector<std::size_t> series{entry};
-    while (!entries_[series.back()].base.empty()) {
+    while (series.back() != recent_ && !entries_[series.back()].base.empty()) {
         const auto base = index_.find(entries_[series.back()].base);
         if (base == index_.end() || series.size() == entries_.size()) cannot_open(entries_[entry].id);
         series.push_back(base->second);
     }
     std::string result;
+    if (series.back() == recent_) {
+        result = std::move(recent_content_);
+        series.pop_back();
+    }
+    recent_ = SIZE_MAX;
+    std::ifstream input;
     for (auto step = series.rbegin(); step != series.rend(); ++step) {
-        auto next = expand(stored(*step), step == series.rbegin() ? std::string_view() : std::string_view(result), entries_[*step].size);
+        const auto base = entries_[*step].base.empty() ? std::string_view() : std::string_view(result);
+        auto next = expand(stored(*step, input), base, entries_[*step].size);
         if (!next) cannot_open(entries_[entry].id);
         result = std::move(*next);
     }
     if (digest(result) != entries_[entry].id) cannot_open(entries_[entry].id);
-    return result;
+    recent_content_ = std::move(result);
+    recent_ = entry;
+    return recent_content_;
 }
 
 std::string HistoryPack::read(std::string_view id) const {
@@ -254,7 +264,7 @@ std::string HistoryPack::read(std::string_view id) const {
     return content(found->second);
 }
 
-std::string HistoryPack::add(Kind kind, std::string_view bytes, std::string_view base) {
+std::string HistoryPack::add(Kind kind, std::string_view bytes, std::span<const std::string> bases) {
     if (bytes.size() > max_project_bytes) throw Error(ErrorCode::limit, "The project is too large for the version history");
     Entry entry{digest(bytes), kind, {}, bytes.size(), 0, 0};
     const auto readable = [&](std::string_view id) -> std::optional<std::string> {
@@ -268,35 +278,38 @@ std::string HistoryPack::add(Kind kind, std::string_view bytes, std::string_view
     };
     // Content that is held already is written again only when it is damaged. The new frame then counts.
     if (readable(entry.id)) return entry.id;
-    std::string data;
-    std::optional<std::string> before;
-    if (kind == Kind::document && !base.empty() && base != entry.id) {
-        const auto found = index_.find(std::string(base));
-        if (found != index_.end() && entries_[found->second].kind == kind && entries_[found->second].depth < longest_series) {
-            before = readable(base);
-            if (before && !before->empty()) {
-                auto patch = compress(bytes, *before);
-                // Half of a complete copy is the limit. The one that the series starts with says how large that is.
-                auto first = found->second;
-                while (!entries_[first].base.empty()) first = index_.at(entries_[first].base);
-                if (2 * patch.size() >= entries_[first].stored) data = compress(bytes, {});
-                if (data.empty() || 2 * patch.size() < data.size()) {
-                    data = std::move(patch);
-                    entry.base = base;
-                    entry.depth = entries_[found->second].depth + 1;
-                }
-            }
-        }
+    std::string data, before;
+    for (std::size_t i = 0; kind == Kind::document && i < bases.size(); ++i) {
+        const auto& base = bases[i];
+        if (std::ranges::any_of(bases.first(i), [&](const auto& tried) { return tried == base; })) continue;
+        const auto found = index_.find(base);
+        if (found == index_.end()) continue;
+        const auto& held = entries_[found->second];
+        if (base == entry.id || held.kind != kind || held.depth >= longest_series) continue;
+        auto text = readable(base);
+        if (!text || text->empty()) continue;
+        auto patch = compress(bytes, *text);
+        // Half of a complete copy is the limit. The one that the series starts with says how large that is.
+        auto first = found->second;
+        while (!entries_[first].base.empty()) first = index_.at(entries_[first].base);
+        if (2 * patch.size() >= entries_[first].stored && 2 * patch.size() >= compress(bytes, {}).size()) continue;
+        if (!data.empty() && data.size() <= patch.size()) continue;
+        data = std::move(patch);
+        before = std::move(*text);
+        entry.base = base;
+        entry.depth = held.depth + 1;
     }
     if (data.empty()) data = compress(bytes, {});
     entry.stored = data.size();
     // A document that cannot be read again must never replace one that can.
-    if (expand(data, entry.base.empty() ? std::string_view() : std::string_view(*before), entry.size) != bytes) throw Error(ErrorCode::io, "Cannot verify a compressed version of the project");
+    if (expand(data, before, entry.size) != bytes) throw Error(ErrorCode::io, "Cannot verify a compressed version of the project");
     pending_ += write_header(entry, entry.base.empty() ? Method::compressed : Method::patch, data);
     const auto offset = end_ + pending_.size();
     pending_ += data;
     auto id = entry.id;
     index(std::move(entry), offset);
+    recent_ = entries_.size() - 1;
+    recent_content_ = bytes;
     return id;
 }
 

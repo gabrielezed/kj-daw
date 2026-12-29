@@ -1,3 +1,4 @@
+#include "history_store.hpp"
 #include "storage_files.hpp"
 
 #include <kj/persistence.hpp>
@@ -17,11 +18,6 @@
 
 namespace kj {
 namespace fs = std::filesystem;
-#ifdef KJ_PERSISTENCE_TEST
-void storage_checkpoint(std::string_view);
-#else
-static void storage_checkpoint(std::string_view) noexcept {}
-#endif
 
 fs::path asset_directory(fs::path project) {
     project += ".kj-assets";
@@ -165,7 +161,7 @@ struct ProjectStorage::Impl {
     explicit Impl(const fs::path& path)
         : target(project_target(path)), folder(recovery_directory(target)), lock(folder / "writer"),
           intent(folder / "intent"), ready(folder / "ready"), pending(folder / "record.tmp"),
-          candidate(folder / "candidate"), media_stage(folder / "asset.tmp") {
+          candidate(folder / "candidate"), media_stage(folder / "asset.tmp"), history(target) {
         auto current = inspect();
         base = digest_of(current.saved);
         proposed = digest_of(current.candidate);
@@ -402,6 +398,7 @@ struct ProjectStorage::Impl {
     fs::path intent, ready, pending, candidate, media_stage;
     std::string base, proposed;
     bool interrupted{};
+    HistoryStore history;
 };
 
 ProjectStorage::ProjectStorage(const fs::path& path) try : impl_(std::make_unique<Impl>(path)) {
@@ -496,19 +493,8 @@ void ProjectStorage::restore_asset(AudioAssetId id, const std::shared_ptr<const 
 }
 
 
-// HISTORY-001 checkpoints and variants. See ADR-032.
+// HISTORY-001 checkpoints and variants. See ADR-032 and, for the files, ADR-119.
 namespace {
-
-constexpr std::size_t checkpoint_bytes = 2048;
-constexpr std::size_t variants_bytes = (max_variants + 3) * 512;
-
-std::string text_digest(std::string_view bytes) {
-    return sha256({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});
-}
-
-bool valid_version_id(std::string_view value) {
-    return value.size() == 64 && std::ranges::all_of(value, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
-}
 
 void check_version_name(const std::string& name, const char* what) {
     if (name.empty() || name.size() > max_version_name_bytes ||
@@ -516,164 +502,9 @@ void check_version_name(const std::string& name, const char* what) {
         throw Error(ErrorCode::invalid, std::string(what) + " names need 1 to 160 bytes without control characters");
 }
 
-[[noreturn]] void damaged_history() {
-    throw Error(ErrorCode::format, "The version history is damaged. Its files were preserved.");
-}
-
-struct HistoryFiles {
-    fs::path folder, objects, checkpoints, variants, staging;
-
-    explicit HistoryFiles(fs::path target) {
-        folder = std::move(target);
-        folder += ".kj-history";
-        objects = folder / "objects";
-        checkpoints = folder / "checkpoints";
-        variants = folder / "variants";
-        staging = folder / "record.tmp";
-    }
-    bool exists() const { return fs::is_directory(folder); }
-    void create() const {
-        for (const auto& directory : {folder, objects, checkpoints}) {
-            fs::create_directory(directory);
-            validate_recovery_directory(directory);
-        }
-        remove_record(staging);
-    }
-    // Writes through a flushed staging file and a same-volume move.
-    void put(const fs::path& file, std::string_view bytes, bool replace) const {
-        remove_record(staging);
-        try {
-            write_new_local_file(staging, {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});
-            flush_project_file(staging);
-            publish_project_file(staging, file, replace);
-            flush_project_directory(file.parent_path());
-            flush_project_directory(folder);
-        } catch (...) {
-            remove_record(staging);
-            throw;
-        }
-    }
-    std::string get(const fs::path& file, std::size_t limit) const {
-        if (!regular_file_exists(file)) damaged_history();
-        const auto bytes = read_local_file(file, limit);
-        return {bytes.begin(), bytes.end()};
-    }
-};
-
-std::string checkpoint_record(const Checkpoint& checkpoint) {
-    std::ostringstream out;
-    out.imbue(std::locale::classic());
-    out << "KJ-CHECKPOINT 1\nsnapshot " << checkpoint.snapshot << '\n';
-    for (const auto& parent : checkpoint.parents) out << "parent " << parent << '\n';
-    out << "created " << checkpoint.created << '\n'
-        << "author " << std::quoted(checkpoint.author) << '\n'
-        << "name " << std::quoted(checkpoint.name) << '\n';
-    return out.str();
-}
-
-Checkpoint parse_checkpoint(const std::string& id, const std::string& bytes) {
-    if (text_digest(bytes) != id) damaged_history();
-    std::istringstream input(bytes);
-    std::string line;
-    Checkpoint result{id, {}, {}, {}, {}, 0};
-    try {
-        if (!read_record(input, line) || line != "KJ-CHECKPOINT 1") damaged_history();
-        while (read_record(input, line)) {
-            Record record(line);
-            const auto key = record.word();
-            if (key == "snapshot") result.snapshot = record.word();
-            else if (key == "parent") result.parents.push_back(record.word());
-            else if (key == "created") result.created = record.integer<std::int64_t>();
-            else if (key == "author") result.author = record.name();
-            else if (key == "name") result.name = record.name();
-            else damaged_history();
-            record.end();
-        }
-    } catch (const Error&) {
-        damaged_history();
-    }
-    if (!valid_version_id(result.snapshot) || result.parents.size() > 2 ||
-        !std::ranges::all_of(result.parents, valid_version_id) || checkpoint_record(result) != bytes)
-        damaged_history();
-    return result;
-}
-
-std::string variants_record(const VersionHistory& history) {
-    std::ostringstream out;
-    out << "KJ-VARIANTS 1\ncurrent " << std::quoted(history.current) << '\n';
-    for (const auto& variant : history.variants)
-        out << "variant " << std::quoted(variant.name) << ' ' << (variant.head.empty() ? "-" : variant.head) << '\n';
-    auto body = out.str();
-    return body + "check " + text_digest(body) + '\n';
-}
-
-VersionHistory read_history(const HistoryFiles& files) {
-    VersionHistory history;
-    if (!files.exists()) return history;
-    validate_recovery_directory(files.folder);
-    validate_recovery_directory(files.checkpoints);
-    std::map<std::string, Checkpoint> found;
-    for (const auto& entry : fs::directory_iterator(files.checkpoints)) {
-        const auto id = entry.path().filename().string();
-        if (!valid_version_id(id)) damaged_history();
-        if (found.size() == max_checkpoints) throw Error(ErrorCode::limit, "The version history has too many checkpoints");
-        found.emplace(id, parse_checkpoint(id, files.get(entry.path(), checkpoint_bytes)));
-    }
-    for (auto& [id, checkpoint] : found) {
-        for (const auto& parent : checkpoint.parents) if (!found.contains(parent)) damaged_history();
-        history.checkpoints.push_back(std::move(checkpoint));
-    }
-    std::ranges::sort(history.checkpoints, [](const Checkpoint& a, const Checkpoint& b) {
-        return std::tie(a.created, a.id) < std::tie(b.created, b.id);
-    });
-    if (!regular_file_exists(files.variants)) {
-        if (!history.checkpoints.empty()) damaged_history();
-        return history;
-    }
-    const auto bytes = files.get(files.variants, variants_bytes);
-    const auto check = bytes.rfind("check ");
-    if (check == bytes.npos || bytes.substr(check) != "check " + text_digest(bytes.substr(0, check)) + "\n") damaged_history();
-    std::istringstream input(bytes.substr(0, check));
-    std::string line;
-    try {
-        if (!read_record(input, line) || line != "KJ-VARIANTS 1" || !read_record(input, line)) damaged_history();
-        Record current(line);
-        if (current.word() != "current") damaged_history();
-        history.current = current.name();
-        current.end();
-        while (read_record(input, line)) {
-            Record record(line);
-            if (record.word() != "variant") damaged_history();
-            Variant variant{record.name(), record.word()};
-            record.end();
-            if (variant.head == "-") variant.head.clear();
-            else if (!found.contains(variant.head)) damaged_history();
-            if (std::ranges::find(history.variants, variant.name, &Variant::name) != history.variants.end()) damaged_history();
-            history.variants.push_back(std::move(variant));
-        }
-    } catch (const Error&) {
-        damaged_history();
-    }
-    if (history.variants.empty() || history.variants.size() > max_variants ||
-        std::ranges::find(history.variants, history.current, &Variant::name) == history.variants.end())
-        damaged_history();
-    return history;
-}
-
-void write_variants(const HistoryFiles& files, const VersionHistory& history) {
-    files.create();
-    const auto bytes = variants_record(history);
-    try {
-        files.put(files.variants, bytes, regular_file_exists(files.variants));
-    } catch (...) {
-        // A directory flush can fail after the atomic move. Keep the workspace aligned with a confirmed publication.
-        if (!regular_file_exists(files.variants) || files.get(files.variants, variants_bytes) != bytes) throw;
-    }
-}
-
 // The history begins with one variant named Main.
-VersionHistory started(const HistoryFiles& files) {
-    auto history = read_history(files);
+VersionHistory started(HistoryStore& files) {
+    auto history = files.versions();
     if (history.variants.empty()) history = {{}, {{"Main", {}}}, "Main"};
     return history;
 }
@@ -687,7 +518,7 @@ Variant& variant_named(VersionHistory& history, const std::string& name) {
 } // namespace
 
 VersionHistory ProjectStorage::versions() const {
-    return read_history(HistoryFiles(impl_->target));
+    return impl_->history.versions();
 }
 
 // A version is music, so it holds no Solo (ADR-073).
@@ -704,12 +535,9 @@ std::string ProjectStorage::history_token(const VersionHistory& history, std::ui
 }
 
 namespace {
-// The document of a checkpoint. Its audio is not resolved.
-Project stored_project(const HistoryFiles& files, const Checkpoint& checkpoint) {
-    validate_recovery_directory(files.objects);
-    const auto bytes = files.get(files.objects / checkpoint.snapshot, project_bytes);
-    if (text_digest(bytes) != checkpoint.snapshot) damaged_history();
-    std::istringstream input(bytes);
+// The project of a checkpoint. Its audio is not resolved.
+Project stored_project(HistoryStore& files, const Checkpoint& checkpoint) {
+    std::istringstream input(files.document(checkpoint.snapshot));
     return read_project(input);
 }
 
@@ -723,8 +551,8 @@ Project with_counters(Project project, const Project& other) {
 } // namespace
 
 bool ProjectStorage::holds(const std::string& id, const Project& project) const {
-    const HistoryFiles files(impl_->target);
-    const auto history = read_history(files);
+    auto& files = impl_->history;
+    const auto history = files.versions();
     const auto found = std::ranges::find(history.checkpoints, id, &Checkpoint::id);
     if (found == history.checkpoints.end()) return false;
     const auto snapshot = snapshot_id(project);
@@ -735,7 +563,7 @@ Checkpoint ProjectStorage::checkpoint(const Project& project, const std::string&
     check_version_name(name, "Checkpoint");
     if (author.size() > max_version_name_bytes) throw Error(ErrorCode::invalid, "Checkpoint author is too long");
     validate(project);
-    const HistoryFiles files(impl_->target);
+    auto& files = impl_->history;
     auto history = started(files);
     const auto current = impl_->unchanged();
     std::ostringstream document;
@@ -747,41 +575,31 @@ Checkpoint ProjectStorage::checkpoint(const Project& project, const std::string&
         const auto head = std::ranges::find(history.checkpoints, line.head, &Checkpoint::id);
         if (head->snapshot == snapshot) return *head;
         // A switch of variant raises the ID counters without changing the music. That needs no new checkpoint.
-        if (regular_file_exists(files.objects / head->snapshot) &&
-            snapshot_id(with_counters(stored_project(files, *head), project)) == snapshot) return *head;
+        try {
+            if (snapshot_id(with_counters(stored_project(files, *head), project)) == snapshot) return *head;
+        } catch (const Error& error) {
+            if (error.code != ErrorCode::format) throw; // The present music matters more than a damaged version.
+        }
     }
     if (history.checkpoints.size() >= max_checkpoints) throw Error(ErrorCode::limit, "The version history is full");
-    // Media first, then the document, the checkpoint and finally the moved head.
+    // Media first, then the document with its checkpoint and finally the moved head.
     impl_->ensure_assets(project, current.saved, true);
-    files.create();
-    const auto object = files.objects / snapshot;
-    if (!regular_file_exists(object)) files.put(object, bytes, false);
-    else if (text_digest(files.get(object, project_bytes)) != snapshot) damaged_history();
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     Checkpoint result{{}, line.head.empty() ? std::vector<std::string>{} : std::vector{line.head}, snapshot, name, author,
                       static_cast<std::int64_t>(now)};
-    const auto record = checkpoint_record(result);
-    result.id = text_digest(record);
-    const auto path = files.checkpoints / result.id;
-    const bool created = !regular_file_exists(path);
+    result.id = text_digest(checkpoint_record(result));
     line.head = result.id;
-    try {
-        if (created) files.put(path, record, false);
-        storage_checkpoint("history-before-head");
-        write_variants(files, history);
-    } catch (...) {
-        // A failed head move must not expose an orphan in versions(), even on the first checkpoint.
-        if (created) remove_record(path);
-        throw;
-    }
+    if (std::ranges::find(history.checkpoints, result.id, &Checkpoint::id) == history.checkpoints.end())
+        history.checkpoints.push_back(result);
+    files.add_checkpoint(result.id, bytes, history);
     return result;
 }
 
 Project ProjectStorage::open_version(const std::string& id) const {
     if (!valid_version_id(id)) throw Error(ErrorCode::invalid, "Invalid checkpoint ID");
-    const HistoryFiles files(impl_->target);
-    const auto history = read_history(files);
+    auto& files = impl_->history;
+    const auto history = files.versions();
     const auto found = std::ranges::find(history.checkpoints, id, &Checkpoint::id);
     if (found == history.checkpoints.end()) throw Error(ErrorCode::missing, "Checkpoint does not exist");
     auto project = stored_project(files, *found);
@@ -792,7 +610,7 @@ Project ProjectStorage::open_version(const std::string& id) const {
 void ProjectStorage::create_variant(const std::string& name, const std::string& from) {
     (void)impl_->unchanged();
     check_version_name(name, "Variant");
-    const HistoryFiles files(impl_->target);
+    auto& files = impl_->history;
     auto history = started(files);
     if (std::ranges::find(history.variants, name, &Variant::name) != history.variants.end())
         throw Error(ErrorCode::conflict, "A variant with this name already exists");
@@ -802,22 +620,22 @@ void ProjectStorage::create_variant(const std::string& name, const std::string& 
         throw Error(ErrorCode::missing, "Checkpoint does not exist");
     history.variants.push_back({name, std::move(head)});
     history.current = name;
-    write_variants(files, history);
+    files.write_variants(history);
 }
 
 void ProjectStorage::select_variant(const std::string& name) {
     (void)impl_->unchanged();
-    const HistoryFiles files(impl_->target);
+    auto& files = impl_->history;
     auto history = started(files);
     variant_named(history, name);
     history.current = name;
-    write_variants(files, history);
+    files.write_variants(history);
 }
 
 void ProjectStorage::rename_variant(const std::string& name, const std::string& to) {
     (void)impl_->unchanged();
     check_version_name(to, "Variant");
-    const HistoryFiles files(impl_->target);
+    auto& files = impl_->history;
     auto history = started(files);
     auto& variant = variant_named(history, name);
     if (name == to) return;
@@ -825,25 +643,23 @@ void ProjectStorage::rename_variant(const std::string& name, const std::string& 
         throw Error(ErrorCode::conflict, "A variant with this name already exists");
     variant.name = to;
     if (history.current == name) history.current = to;
-    write_variants(files, history);
+    files.write_variants(history);
 }
 
 void ProjectStorage::remove_variant(const std::string& name) {
     (void)impl_->unchanged();
-    const HistoryFiles files(impl_->target);
+    auto& files = impl_->history;
     auto history = started(files);
     variant_named(history, name);
     if (history.current == name) throw Error(ErrorCode::conflict, "Switch to another variant before removing this one");
     std::erase_if(history.variants, [&](const Variant& variant) { return variant.name == name; });
-    write_variants(files, history);
+    files.write_variants(history);
 }
 
 
 // HISTORY-001 phase 2: undo entries beside the saved document. See ADR-032.
 namespace {
-constexpr std::size_t undo_record_bytes = 160 * 1024;
-constexpr std::size_t max_undo_entries = 64;
-// Each entry is a complete document, so a save keeps only the steps nearest the working state.
+// A save keeps only the steps nearest the working state.
 constexpr std::size_t saved_undo_entries = 32;
 
 std::string document_text(const Project& project) {
@@ -861,8 +677,7 @@ void ProjectStorage::save_undo(const UndoEntries& session) {
     const UndoEntries entries{nearest(session.undo), nearest(session.redo)};
     const auto current = impl_->unchanged();
     if (!current.saved) throw Error(ErrorCode::missing, "Save the project before keeping its undo history");
-    const HistoryFiles files(impl_->target);
-    files.create();
+    auto& files = impl_->history;
     // Audio that only an undo entry still uses must stay restorable.
     std::map<std::string, const AudioAsset*> media;
     for (const auto* list : {&entries.undo, &entries.redo})
@@ -872,57 +687,30 @@ void ProjectStorage::save_undo(const UndoEntries& session) {
                         return saved.metadata.digest == asset.metadata.digest; }))
                     media.try_emplace(asset.metadata.digest, &asset);
     for (const auto& [digest, asset] : media) impl_->publish_object(asset->metadata, *asset->content, false);
-    std::ostringstream record;
-    record << "KJ-UNDO 1\nbase " << text_digest(read_bytes(impl_->target, project_bytes)) << '\n';
-    const auto store = [&](const char* kind, const std::vector<std::shared_ptr<const Project>>& list) {
-        for (const auto& entry : list) {
+    std::vector<HistoryStore::UndoStep> steps;
+    for (const auto* list : {&entries.undo, &entries.redo})
+        for (const auto& entry : *list) {
             auto& digest = impl_->digests[entry.get()];
             if (digest.first.expired() || digest.first.lock() != entry)
                 digest = {entry, text_digest(document_text(*entry))};
-            const auto object = files.objects / digest.second;
-            if (!regular_file_exists(object)) files.put(object, document_text(*entry), false);
-            record << kind << ' ' << digest.second << '\n';
+            steps.push_back({list == &entries.redo, digest.second, [entry] { return document_text(*entry); }});
         }
-    };
-    store("undo", entries.undo);
-    store("redo", entries.redo);
     std::erase_if(impl_->digests, [](const auto& item) { return item.second.first.expired(); });
-    auto body = record.str();
-    body += "check " + text_digest(body) + '\n';
-    const auto file = files.folder / "undo";
-    files.put(file, body, regular_file_exists(file));
+    files.write_undo(text_digest(read_bytes(impl_->target, project_bytes)), steps);
 }
 
 std::optional<ProjectStorage::UndoEntries> ProjectStorage::load_undo() const {
-    const HistoryFiles files(impl_->target);
-    const auto file = files.folder / "undo";
-    if (!files.exists() || !regular_file_exists(file) || !regular_file_exists(impl_->target)) return {};
-    const auto bytes = files.get(file, undo_record_bytes);
-    const auto check = bytes.rfind("check ");
-    if (check == bytes.npos || bytes.substr(check) != "check " + text_digest(bytes.substr(0, check)) + "\n") damaged_history();
-    std::istringstream input(bytes.substr(0, check));
-    std::string line;
-    if (!read_record(input, line) || line != "KJ-UNDO 1" || !read_record(input, line)) damaged_history();
-    Record base(line);
-    if (base.word() != "base") damaged_history();
-    // Entries belong to one saved document. A file saved elsewhere starts without them.
-    if (base.word() != text_digest(read_bytes(impl_->target, project_bytes))) return {};
+    if (!regular_file_exists(impl_->target)) return {};
     UndoEntries result;
-    while (read_record(input, line)) {
-        Record record(line);
-        const auto kind = record.word();
-        const auto digest = record.word();
-        record.end();
-        if ((kind != "undo" && kind != "redo") || !valid_version_id(digest)) damaged_history();
-        auto& list = kind == "undo" ? result.undo : result.redo;
-        if (list.size() == max_undo_entries) damaged_history();
-        const auto text = files.get(files.objects / digest, project_bytes);
-        if (text_digest(text) != digest) damaged_history();
-        std::istringstream document(text);
+    const auto read = [&](bool redo, const std::string& id, std::string text) {
+        std::istringstream document(std::move(text));
         auto project = read_project(document);
         resolve_assets(project, impl_->target);
-        list.push_back(std::make_shared<const Project>(std::move(project)));
-    }
+        auto entry = std::make_shared<const Project>(std::move(project));
+        impl_->digests[entry.get()] = {entry, id};
+        (redo ? result.redo : result.undo).push_back(std::move(entry));
+    };
+    if (!impl_->history.read_undo(text_digest(read_bytes(impl_->target, project_bytes)), read)) return {};
     return result;
 }
 

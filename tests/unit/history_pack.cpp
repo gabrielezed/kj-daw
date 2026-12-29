@@ -41,10 +41,14 @@ std::string song(std::uint32_t seed, int edits, int lines = 400) {
     return out;
 }
 
+std::string add(HistoryPack& pack, Kind kind, std::string_view content, const std::string& base = {}) {
+    return pack.add(kind, content, std::span(&base, 1));
+}
+
 // Documents 0 to `count` - 1, each based on the one before it.
 std::vector<std::string> fill(HistoryPack& pack, int count) {
     std::vector<std::string> ids;
-    for (int i = 0; i < count; ++i) ids.push_back(pack.add(Kind::document, song(1, i), ids.empty() ? std::string() : ids.back()));
+    for (int i = 0; i < count; ++i) ids.push_back(add(pack, Kind::document, song(1, i), ids.empty() ? std::string() : ids.back()));
     return ids;
 }
 
@@ -67,8 +71,8 @@ TEST_CASE("A history pack keeps every document as a small difference", "[unit][h
         CHECK_FALSE(fs::exists(folder.file));
         pack.commit();
         CHECK(pack.bytes() == fs::file_size(folder.file));
-        const auto record = pack.add(Kind::checkpoint, "KJ-CHECKPOINT 1\n");
-        CHECK(pack.add(Kind::document, song(1, 7)) == ids[7]); // Held already.
+        const auto record = add(pack, Kind::checkpoint, "KJ-CHECKPOINT 1\n");
+        CHECK(add(pack, Kind::document, song(1, 7)) == ids[7]); // Held already.
         pack.commit();
         ids.push_back(record);
     }
@@ -89,17 +93,17 @@ TEST_CASE("A history pack keeps every document as a small difference", "[unit][h
 TEST_CASE("A history pack stores unrelated and unusual documents complete", "[unit][history]") {
     Folder folder;
     HistoryPack pack(folder.file);
-    const auto first = pack.add(Kind::document, song(1, 0));
-    const auto other = pack.add(Kind::document, song(2, 0), first);
-    const auto empty = pack.add(Kind::document, "", first);
-    const auto after = pack.add(Kind::document, song(1, 1), empty);
-    const auto unknown = pack.add(Kind::document, song(1, 2), std::string(64, 'b'));
+    const auto first = add(pack, Kind::document, song(1, 0));
+    const auto other = add(pack, Kind::document, song(2, 0), first);
+    const auto empty = add(pack, Kind::document, "", first);
+    const auto after = add(pack, Kind::document, song(1, 1), empty);
+    const auto unknown = add(pack, Kind::document, song(1, 2), std::string(64, 'b'));
     std::mt19937 random(5);
     std::string noise;
     for (int i = 0; i < 300'000; ++i) noise += static_cast<char>(random());
-    const auto state = pack.add(Kind::document, noise);
+    const auto state = add(pack, Kind::document, noise);
     noise[150'000] = static_cast<char>(noise[150'000] + 1);
-    const auto turned = pack.add(Kind::document, noise, state);
+    const auto turned = add(pack, Kind::document, noise, state);
     pack.commit();
     const HistoryPack again(folder.file);
     for (const auto& entry : again.entries())
@@ -121,8 +125,8 @@ TEST_CASE("A crash at any byte of a write loses only that write", "[unit][histor
         ids = fill(pack, 3);
         pack.commit();
         before = pack.bytes();
-        ids.push_back(pack.add(Kind::document, song(1, 3), ids.back()));
-        ids.push_back(pack.add(Kind::checkpoint, "record"));
+        ids.push_back(add(pack, Kind::document, song(1, 3), ids.back()));
+        ids.push_back(add(pack, Kind::checkpoint, "record"));
         pack.commit();
     }
     const auto whole = bytes_of(folder.file);
@@ -138,7 +142,7 @@ TEST_CASE("A crash at any byte of a write loses only that write", "[unit][histor
             REQUIRE(pack.read(ids[2]) == song(1, 2));
         }
         for (const auto& entry : pack.entries()) REQUIRE(pack.read(entry.id).size() == entry.size);
-        const auto next = pack.add(Kind::document, song(1, 9), ids[2]);
+        const auto next = add(pack, Kind::document, song(1, 9), ids[2]);
         pack.commit();
         const HistoryPack again(folder.file);
         REQUIRE(again.damaged() == 0);
@@ -152,11 +156,11 @@ TEST_CASE("Damage in a history pack never gives wrong music and spares the rest"
     std::vector<std::string> ids;
     {
         HistoryPack pack(folder.file);
-        ids.push_back(pack.add(Kind::document, song(1, 0, 40)));
-        ids.push_back(pack.add(Kind::document, song(1, 1, 40), ids[0]));
-        ids.push_back(pack.add(Kind::document, song(2, 0, 40)));
-        ids.push_back(pack.add(Kind::document, song(2, 1, 40), ids[2]));
-        ids.push_back(pack.add(Kind::checkpoint, "record"));
+        ids.push_back(add(pack, Kind::document, song(1, 0, 40)));
+        ids.push_back(add(pack, Kind::document, song(1, 1, 40), ids[0]));
+        ids.push_back(add(pack, Kind::document, song(2, 0, 40)));
+        ids.push_back(add(pack, Kind::document, song(2, 1, 40), ids[2]));
+        ids.push_back(add(pack, Kind::checkpoint, "record"));
         pack.commit();
     }
     const std::array<std::string, 5> contents{song(1, 0, 40), song(1, 1, 40), song(2, 0, 40), song(2, 1, 40), "record"};
@@ -187,7 +191,7 @@ TEST_CASE("Damage in a history pack never gives wrong music and spares the rest"
     {
         HistoryPack pack(folder.file);
         CHECK(refusal([&] { (void)pack.read(ids[1]); }) == ErrorCode::format);
-        CHECK(pack.add(Kind::document, contents[0], ids[1]) == ids[0]);
+        CHECK(add(pack, Kind::document, contents[0], ids[1]) == ids[0]);
         pack.commit();
     }
     const HistoryPack repaired(folder.file);
@@ -208,7 +212,7 @@ TEST_CASE("A history pack refuses what is not its own", "[unit][history]") {
     // Another program changed the file meanwhile.
     const auto kept = bytes_of(folder.file) + "x";
     write(folder.file, kept);
-    const auto id = pack.add(Kind::document, song(3, 0));
+    const auto id = add(pack, Kind::document, song(3, 0));
     CHECK(refusal([&] { pack.commit(); }) == ErrorCode::conflict);
     CHECK(bytes_of(folder.file) == kept);
     write(folder.file, std::string_view(kept).substr(0, kept.size() - 1));

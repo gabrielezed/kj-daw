@@ -11,6 +11,16 @@ target_sources(kj-tests PRIVATE unit/device_reuse.cpp unit/item_placement.cpp)
 target_sources(kj-tests PRIVATE unit/history_steps.cpp unit/variant_switch.cpp unit/recording.cpp)
 target_sources(kj-tests PRIVATE unit/device_load.cpp)
 target_sources(kj-tests PRIVATE unit/history_pack.cpp)
+# The history with a hook at each step of a write.
+add_executable(kj-history-faults integration/history_faults.cpp
+    ../modules/persistence/persistence.cpp ../modules/persistence/project_storage.cpp
+    ../modules/persistence/history_pack.cpp ../modules/persistence/history_store.cpp)
+kj_configure(kj-history-faults)
+target_compile_definitions(kj-history-faults PRIVATE KJ_PERSISTENCE_TEST=1 KJ_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+target_include_directories(kj-history-faults PRIVATE ../modules/persistence/include)
+target_link_libraries(kj-history-faults PRIVATE Catch2::Catch2WithMain kj_zstd kj_platform kj_media kj_project kj_compatibility)
+add_test(NAME history-faults COMMAND kj-history-faults)
+set_tests_properties(history-faults PROPERTIES LABELS "integration;persistence" TIMEOUT 120)
 target_sources(kj-tests PRIVATE unit/sampler_stereo.cpp unit/sample_attacks.cpp)
 target_sources(kj-tests PRIVATE unit/argument_errors.cpp unit/discovery_ranges.cpp unit/device_values.cpp unit/device_reader.cpp unit/presets.cpp unit/autosave.cpp)
 target_sources(kj-tests PRIVATE unit/transient_validation.cpp)
@@ -160,12 +170,13 @@ if(WIN32)
         # Compile fault checkpoints into this process only. Shipping library entry points remain identical.
         add_executable(kj-storage-faults integration/storage_faults.cpp
             ../modules/persistence/persistence.cpp ../modules/persistence/project_storage.cpp
-            ../modules/persistence/preset_library.cpp)
+            ../modules/persistence/preset_library.cpp
+            ../modules/persistence/history_pack.cpp ../modules/persistence/history_store.cpp)
         kj_configure(kj-storage-faults)
         target_compile_definitions(kj-storage-faults PRIVATE KJ_PERSISTENCE_TEST=1)
         target_include_directories(kj-storage-faults PRIVATE
             ../modules/persistence/include ../modules/ui)
-        target_link_libraries(kj-storage-faults PRIVATE kj_platform kj_media kj_commands kj_compatibility kj_application_devices
+        target_link_libraries(kj-storage-faults PRIVATE kj_zstd kj_platform kj_media kj_commands kj_compatibility kj_application_devices
             kj_media_services)
         add_test(NAME storage-process-recovery COMMAND "${KJ_RECOVERY_PWSH}" -NoProfile -File
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/storage-recovery.ps1"

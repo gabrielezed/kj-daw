@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <fstream>
 #include <random>
 #include <sstream>
@@ -129,13 +130,93 @@ TEST_CASE("Damaged history is reported and preserved", "[unit][history]") {
     storage.save(Project{"Damage", 120'000, 1, {}});
     const auto id = storage.checkpoint(Project{"Damage", 120'000, 1, {}}, "One", "Zed").id;
     CHECK_THROWS_AS(storage.checkpoint(Project{"Damage", 120'000, 1, {}}, "", "Zed"), Error);
-    const auto record = folder.path / "Damage.kj.kj-history" / "checkpoints" / id;
+    // The last byte belongs to the record of the newest checkpoint, which is the head.
+    const auto pack = folder.path / "Damage.kj.kj-history" / "music.pack";
+    const auto size = fs::file_size(pack);
     {
-        std::ofstream out(record, std::ios::app);
-        out << "name \"tampered\"\n";
+        std::fstream file(pack, std::ios::in | std::ios::out | std::ios::binary);
+        file.seekg(-1, std::ios::end);
+        const auto last = static_cast<char>(file.get());
+        file.seekp(-1, std::ios::end);
+        file.put(static_cast<char>(last ^ 1));
     }
+    fs::last_write_time(pack, fs::last_write_time(pack) + std::chrono::seconds(2));
     CHECK_THROWS_AS(storage.versions(), Error);
-    CHECK(fs::exists(record));
+    CHECK_THROWS_AS(storage.checkpoint(with_track({"Damage", 120'000, 1, {}}, "More"), "Two", "Zed"), Error);
+    CHECK(fs::file_size(pack) == size);
+    CHECK_THROWS_AS(storage.open_version(id), Error);
+}
+
+TEST_CASE("One damaged version leaves the others usable", "[unit][history]") {
+    Folder folder;
+    const auto file = folder.path / "Damage.kj";
+    std::vector<std::string> ids;
+    std::uintmax_t second{};
+    const auto pack = folder.path / "Damage.kj.kj-history" / "music.pack";
+    std::vector<Project> music{Project{"Damage", 120'000, 1, {}}};
+    for (const auto* name : {"One", "Two", "Three"}) music.push_back(with_track(music.back(), name));
+    {
+        ProjectStorage storage(file);
+        storage.save(music[0]);
+        for (std::size_t i = 0; i < 4; ++i) {
+            if (i == 1) second = fs::file_size(pack);
+            ids.push_back(storage.checkpoint(music[i], "Version", "Zed").id);
+        }
+    }
+    {
+        std::fstream damage(pack, std::ios::in | std::ios::out | std::ios::binary);
+        damage.seekp(static_cast<std::streamoff>(second) + 104 + 20);
+        damage.put('\x7f');
+    }
+    ProjectStorage storage(file);
+    CHECK(storage.versions().checkpoints.size() == 4);
+    CHECK(text(storage.open_version(ids[0])) == text(music[0]));
+    CHECK_THROWS_AS(storage.open_version(ids[1]), Error);
+    // The same music again brings the lost version back.
+    storage.create_variant("Again", ids[0]);
+    (void)storage.checkpoint(music[1], "Repaired", "Zed");
+    for (std::size_t i = 0; i < 4; ++i) CHECK(text(storage.open_version(ids[i])) == text(music[i]));
+}
+
+TEST_CASE("A history of separate files becomes one compact file", "[unit][history]") {
+    Folder folder;
+    const auto file = folder.path / "study.kj";
+    fs::copy(fs::path(KJ_FIXTURES_DIR) / "history-v1", folder.path, fs::copy_options::recursive);
+    const auto files = folder.path / "study.kj.kj-history";
+    const auto everything = [](const ProjectStorage& storage) {
+        std::string all;
+        for (const auto& checkpoint : storage.versions().checkpoints)
+            all += checkpoint.id + checkpoint.name + text(storage.open_version(checkpoint.id));
+        return all;
+    };
+    ProjectStorage storage(file);
+    const auto before = storage.versions();
+    const auto music = everything(storage);
+    CHECK(before.checkpoints.size() == 4);
+    CHECK(before.current == "Main");
+    const auto undo = storage.load_undo();
+    REQUIRE(undo);
+    CHECK(undo->undo.size() == 3);
+    CHECK(undo->redo.size() == 1);
+    CHECK_FALSE(fs::exists(files / "music.pack")); // Reading changes nothing.
+
+    storage.select_variant("Quiet");
+    CHECK(fs::exists(files / "music.pack"));
+    CHECK(everything(storage) == music);
+    CHECK(storage.versions().variants == before.variants);
+    CHECK(storage.versions().current == "Quiet");
+    REQUIRE(storage.load_undo()); // Still in separate files until the next save.
+    CHECK(fs::exists(files / "objects"));
+    storage.save_undo(*undo);
+    CHECK_FALSE(fs::exists(files / "objects"));
+    CHECK_FALSE(fs::exists(files / "checkpoints"));
+    CHECK(fs::exists(files / "before-conversion" / "checkpoints"));
+    CHECK(everything(storage) == music);
+    const auto again = storage.load_undo();
+    REQUIRE(again);
+    REQUIRE(again->undo.size() == 3);
+    for (std::size_t i = 0; i < 3; ++i) CHECK(text(*again->undo[i]) == text(*undo->undo[i]));
+    CHECK(text(*again->redo[0]) == text(*undo->redo[0]));
 }
 
 TEST_CASE("Undo history survives reopening the saved project", "[unit][history]") {
