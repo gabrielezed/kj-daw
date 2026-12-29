@@ -115,6 +115,25 @@ void cycle(std::ostream& out, const ScanEntry& entry, const DeviceState& state, 
             check(!capture->reply.changed, "fresh editor differs");
             out << " differs_ms=" << 1000.0 * static_cast<double>(now() - time) / static_cast<double>(frequency);
             if (entry.description.isInstrument) {
+                // ADR-125: the plug-in changes its own data, with and without a notice, and nobody used it.
+                for (const UINT_PTR own : {11, 4}) {
+                    check(test::edit_fixture_level(hwnd, own, false), "own change");
+                    exchange(p::Action::service);
+                    check(!child->link.dirty(), "own change is pending");
+                    exchange(p::Action::differs);
+                    check(!capture->reply.changed, "own change differs");
+                    for (int i = 0; i < 40; ++i) exchange(p::Action::service);
+                    exchange(p::Action::checkpoint);
+                    check(!commits, "own change was committed");
+                }
+                check(test::use_fixture(hwnd), "key");
+                exchange(p::Action::differs);
+                check(!capture->reply.changed && !child->link.dirty(), "a key alone committed the own change");
+                check(test::edit_fixture_level(hwnd, 11), "edit after use");
+                exchange(p::Action::checkpoint);
+                exchange(p::Action::differs);
+                check(commits == 1 && !capture->reply.changed && !child->link.dirty(), "edit after use was lost");
+                commits = 0;
                 check(test::edit_fixture_level(hwnd, 10), "fixture modal");
                 HWND dialog{};
                 until([&] {

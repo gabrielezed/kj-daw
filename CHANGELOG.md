@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- #244: opening and closing the window of a **VST3** plug-in no longer counts as a change when you did not use it. Some plug-ins rewrite their own data when they open, and KJ took that for an edit: one more **Ctrl+Z** step and a label lamp that lit by itself. Clicks, keys, gestures and **Apply to track** count as before ([ADR-125](docs/decisions/0125-a-plug-in-edit-needs-a-cause.md)).
 - #249: drop a sound on a track with a **Sampler** or a **Drum**, or on its panel, and it loads there, in one Undo. Before, it became a new audio track. While you drag a file, KJ shows where it will land. The panel of an instrument now moves by its title, like the FX panels, and stays open while you work elsewhere ([ADR-124](docs/decisions/0124-a-dropped-sound-is-heard.md)).
 - #249: the **Library** has an **All** lamp. When a filter hides sounds because KJ is not sure of their tags, a lamp says how many and shows them. A bar shows how many sounds KJ still has to listen to. **Sample Folders** names the files that KJ cannot read, and AIFF files that are named `.wav` can be imported.
 - #254: with the instrument mode on, **Delete** and the function keys work again on Windows. Before, KJ took Delete for the note key `.` and F2 for Q.

@@ -36,6 +36,32 @@ struct FakeWindow {
     }
 };
 
+TEST_CASE("A state change without a cause is the plug-in's own", "[unit][isolation]") {
+    p::Edits edits;
+    const auto project = preset(0);
+    CHECK_FALSE(edits.changed(project, project));
+    CHECK_FALSE(edits.changed(preset(1), project)); // It opened and wrote its own data.
+    SECTION("using it brings along only what changes afterwards") {
+        edits.touch();
+        CHECK_FALSE(edits.changed(preset(1), project));
+        CHECK(edits.changed(preset(2), project));
+        CHECK_FALSE(edits.changed(project, project));
+        CHECK(edits.changed(preset(1), project));
+    }
+    SECTION("an unseen change counts once somebody used the window") {
+        edits.restart(false);
+        edits.touch();
+        CHECK(edits.changed(preset(1), project));
+    }
+    SECTION("a restored state starts over") {
+        edits.touch();
+        edits.saved();
+        CHECK(edits.changed(preset(2), preset(1)));
+        edits.restart(false);
+        CHECK_FALSE(edits.changed(preset(2), preset(1)));
+    }
+}
+
 TEST_CASE("Only the accepted editor snapshot becomes the baseline", "[unit][isolation]") {
     FakeWindow window;
     p::Link link;

@@ -432,24 +432,27 @@ public:
         this->definition->restore(*plugin, state);
         plugin->prepareToPlay(48'000, 256);
         baseline = presentation::Baseline(read_state());
+        edits.restart(!bridge); // Without its own window nobody watches the input.
         if (bridge) {
+            bridge->touch = [this] { edits.touch(); };
             bridge->begin = [this](const presentation::Command& command) {
                 baseline.settle(command.decision);
                 if (command.decision.verdict == static_cast<unsigned>(presentation::Verdict::refuse)) {
                     blocked = true;
                     status.setText("Change refused. Retry Apply or discard the edit.", juce::dontSendNotification);
                 } else if (command.decision.verdict) {
+                    edits.saved();
                     status.setText("Track state saved to the current revision.", juce::dontSendNotification);
                 }
             };
             bridge->pending = [this] {
                 return silent || writers.load() || gestures.load() || (this->bridge->capture->reply.proposal.serial
-                    ? baseline.newer(changes.load()) : baseline.dirty(changes.load()));
+                    ? baseline.newer(changes.load()) : edits.touched() && baseline.dirty(changes.load()));
             };
             bridge->tick = [this] {
                 if (requested) {
                     const auto play = std::exchange(requested, 0) == 2;
-                    synchronize();
+                    synchronize(true);
                     this->bridge->capture->reply.audition = play;
                 } else service([this](std::string_view id, ParameterValue value) {
                     if (id.empty()) this->bridge->capture->reply.cancel = 1;
@@ -522,6 +525,8 @@ public:
             baseline = presentation::Baseline(std::move(restored));
             baseline.unchanged(changes.load());
         }
+        edits.restart(!bridge);
+        looks = 0;
         silent = false;
         requested = 0;
         rollback.reset();
@@ -557,14 +562,17 @@ public:
         processing.store(false);
     }
 
-    bool dirty() const { return writers.load() || baseline.dirty(changes.load()) || gestures.load() != 0; }
+    bool dirty() const {
+        return writers.load() || gestures.load() != 0 || (edits.touched() && baseline.dirty(changes.load()));
+    }
     bool differs() {
         if (dirty()) return true;
-        silent = read_state() != baseline.committed();
+        silent = edits.changed(read_state(), baseline.committed());
         return silent || dirty();
     }
 
-    void synchronize() {
+    // `apply` is the button: the track gets what the editor holds, whoever changed it.
+    void synchronize(bool apply = false) {
         try {
             if (gestures.load()) throw Error(ErrorCode::conflict, "Finish the instrument gesture first");
             const auto serial = changes.load();
@@ -572,10 +580,11 @@ public:
             rollback.reset();
             auto live = incremental(single.exchange(-1));
             auto current = read_state();
-            if (live && current != baseline.committed() && !reproduces(*live, current)) live.reset();
+            const bool changed = edits.changed(current, baseline.committed()) || (apply && current != baseline.committed());
+            if (live && changed && !reproduces(*live, current)) live.reset();
             if (writers.load() || gestures.load() || serial != changes.load())
                 throw Error(ErrorCode::conflict, "Instrument changed during capture. Retry Apply.");
-            if (current != baseline.committed()) {
+            if (changed) {
                 if (bridge) {
                     auto& proposal = *bridge->capture;
                     if (live) send_parameter(live->id, live->value);
@@ -602,6 +611,11 @@ public:
     }
 
     void service(const ParameterSink& send) {
+        // Plug-ins settle after they open or load a state. Look twice, so that the first click does not bring it along.
+        if (looks < 30 && !edits.touched() && (++looks == 5 || looks == 30)) {
+            try { edits.changed(read_state(), baseline.committed()); }
+            catch (const std::exception&) {} // The next boundary reports it.
+        }
         const auto serial = changes.load();
         if (!baseline.dirty(serial) || blocked || writers.load()) return;
         try {
@@ -669,6 +683,7 @@ private:
         ~Notification() { ++owner.changes; --owner.writers; }
     };
     void audioProcessorParameterChangeGestureBegin(juce::AudioProcessor*, int index) override {
+        edits.touch();
         Notification notification(*this);
         if (gestures.fetch_add(1) || index < 0) single.store(-2);
         gesture_index.store(index);
@@ -726,7 +741,7 @@ private:
             return;
         }
         try {
-            synchronize();
+            synchronize(true);
             status.setText("Track state saved to the current revision.", juce::dontSendNotification);
             if (play && audition) audition();
         } catch (const std::exception& e) {
@@ -754,6 +769,8 @@ private:
     bool blocked{}, silent{};
     ParameterSink last_sink;
     presentation::Baseline baseline;
+    presentation::Edits edits;
+    int looks{};
     presentation::Bridge* bridge{};
     int requested{};
     std::optional<DeviceParameter> rollback;

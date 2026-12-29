@@ -1,6 +1,7 @@
 #pragma once
 
 #include "isolation.hpp"
+#include <atomic>
 #include <optional>
 
 // One outstanding exchange per window. The owner sends a tick or a barrier,
@@ -124,6 +125,34 @@ public:
         pending.reset();
         state = std::move(capture);
         unchanged(notifications);
+    }
+};
+
+// Tells the edits of the musician from what a plug-in changes by itself, such as its window state when it opens (ADR-125).
+// An edit needs a cause: input in the window or a parameter gesture. Without one, a new state is remembered as the
+// plug-in's own and the project stays as it is.
+class Edits {
+    std::atomic<bool> cause{};
+    std::optional<DeviceState> own;
+public:
+    void touch() { cause.store(true); } // Any thread
+    bool touched() const { return cause.load(); }
+    // Presentation owner only from here.
+    bool changed(const DeviceState& current, const DeviceState& committed) {
+        if (current == committed) {
+            own.reset();
+            return false;
+        }
+        if (!touched()) {
+            own = current;
+            return false;
+        }
+        return !own || current != *own;
+    }
+    void saved() { own.reset(); }
+    void restart(bool touched) {
+        own.reset();
+        cause.store(touched);
     }
 };
 
