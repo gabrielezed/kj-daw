@@ -923,3 +923,31 @@ TEST_CASE("Switching one clock off stops only that port", "[unit][midi-clock]") 
     CHECK(std::ranges::count(b, MidiPacket{0xfc, 0, 0}) == 0);
     CHECK(std::ranges::count(b, MidiPacket{0xfa, 0, 0}) == 1);
 }
+
+TEST_CASE("Immediate stop withdraws the in-flight clock route", "[unit][midi-clock]") {
+    using namespace kj;
+    Project song{"Clock", 120000, 1, {}};
+    const TempoPoint tempo{{1}, {}, 120000};
+    PlaybackPlan plan{48000, TempoIndex({&tempo, 1}, 48000), {9600}, 240000, {}, {}, {}};
+    auto port = std::make_shared<MidiOutbox<>>();
+    MidiRouting routing;
+    MidiRouting::Connections ports{{"x", {port, 0, true}}};
+    auto table = routing.prepare(song, ports, nullptr);
+    std::vector<MidiPacket> sent;
+    const auto drain = [&] { while (port->dispatch(2000000, [&](auto p) { sent.push_back(p); })) {} };
+    routing.begin(table.get(), 1000000, 128, 48000, true);
+    routing.render(plan, 0, 128, 0, 0, 0, plan.frames, true, 0, 1);
+    routing.finish();
+    drain();
+    routing.stop_clocks(table.get());
+    drain();
+    CHECK(std::ranges::count(sent, MidiPacket{0xfc, 0, 0}) == 1);
+    routing.begin(table.get(), 1002667, 128, 48000, true);
+    routing.render(plan, 1000, 128, 0, 0, 0, plan.frames, false, 0, 1);
+    routing.finish();
+    drain();
+    CHECK(std::ranges::count(sent, MidiPacket{0xf8, 0, 0}) == 1);
+    CHECK(std::ranges::count(sent, MidiPacket{0xfc, 0, 0}) == 1);
+    auto fresh = routing.prepare(song, ports, table.get());
+    CHECK(*fresh != *table);
+}

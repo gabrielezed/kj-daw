@@ -1055,7 +1055,7 @@ public:
     }
 
     void pause() {
-        midi.outputs.cancel();
+        midi.outputs.cancel_now();
         end_input();
         cancel_intent();
         if (recording_request) drop_request();
@@ -1063,7 +1063,7 @@ public:
     }
 
     void stop() {
-        midi.outputs.cancel();
+        midi.outputs.cancel_now();
         end_input();
         cancel_intent();
         if (recording_request) drop_request();
@@ -1170,7 +1170,7 @@ public:
 
     void seek(Tick position) {
         if (recording()) return;
-        midi.outputs.cancel();
+        midi.outputs.cancel_now();
         const auto target = Tick{std::clamp(position.value, std::int64_t{}, extent.value)};
         cursor.control([&](auto& p) {
             if (p.tick == target && p.mode != TransportMode::ended) return;

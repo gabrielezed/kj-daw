@@ -118,7 +118,7 @@ public:
             if (!connection.clock) continue;
             std::shared_ptr<ClockRoute> kept;
             if (old) for (const auto& prior : old->clocks)
-                if (prior->endpoint == connection.port && prior->offset == connection.offset_ms) kept = prior;
+                if (!prior->withdrawn.load() && prior->endpoint == connection.port && prior->offset == connection.offset_ms) kept = prior;
             if (!kept) kept = std::make_shared<ClockRoute>(connection.port, connection.offset_ms);
             next->clocks.push_back(std::move(kept));
         }
@@ -129,6 +129,14 @@ public:
         if (old) for (const auto& prior : *old)
             if (std::ranges::find(*next, prior) == next->end()) prior->withdraw();
         return next;
+    }
+    // Called by the owner as soon as a port's local clock choice changes.
+    void withdraw_clock(Table* table, MidiOutbox<>* port) noexcept {
+        if (table) for (const auto& clock : table->clocks)
+            if (clock->endpoint.get() == port) clock->withdraw();
+    }
+    void stop_clocks(Table* table) noexcept {
+        if (table) for (const auto& clock : table->clocks) clock->withdraw();
     }
     void cancel() noexcept { reset.store(true); clock_reset.store(true); }
 

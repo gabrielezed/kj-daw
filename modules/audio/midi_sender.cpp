@@ -14,8 +14,8 @@ namespace kj {
 void midi_sender_wait() noexcept {
 #ifdef _WIN32
     struct Timer {
-        static constexpr DWORD high_resolution = 0x00000002;
-        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, high_resolution, TIMER_MODIFY_STATE | SYNCHRONIZE);
+        // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, supported by current Windows.
+        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002, TIMER_MODIFY_STATE | SYNCHRONIZE);
         Timer() noexcept { if (!handle) handle = CreateWaitableTimerW(nullptr, FALSE, nullptr); }
         ~Timer() { if (handle) CloseHandle(handle); }
     };

@@ -93,6 +93,13 @@ private:
             }
             {
                 std::scoped_lock guard(lock);
+                // A musician can change a choice while enumeration is in flight.
+                // Publish the current choice rather than the earlier snapshot.
+                for (auto& row : next) if (const auto selected = choices.find(row.id); selected != choices.end()) {
+                    row.enabled = selected->second.enabled;
+                    row.offset = selected->second.offset;
+                    row.clock = selected->second.clock;
+                }
                 if (available != opened || inventory != next) ++revision;
                 available = opened;
                 inventory = std::move(next);
@@ -115,7 +122,19 @@ public:
     }
     void configure(const Row& row, bool on, int offset, bool clock) {
         std::scoped_lock guard(lock);
+        const auto prior = choices.find(row.id);
+        if (prior != choices.end() && prior->second.clock &&
+            (!on || !clock || prior->second.offset != offset)) {
+            if (const auto port = available.find(row.id); port != available.end())
+                withdraw_clock(routes.current(), &port->second->sender.producer());
+        }
         choices[row.id] = {row.id, row.name, on, false, false, false, offset, clock};
+        for (auto& item : inventory) if (item.id == row.id) {
+            item.enabled = on;
+            item.offset = offset;
+            item.clock = clock;
+        }
+        ++revision;
         juce::XmlElement xml("outputs");
         for (const auto& [id, choice] : choices) {
             auto* item = xml.createNewChildElement("port");
@@ -133,11 +152,21 @@ public:
         const auto* bytes = data.getRawData();
         return guard.echoed(echo, {bytes[0], bytes[1], static_cast<std::uint8_t>(size == 3 ? bytes[2] : 0)}, micros());
     }
+    // Owner-thread transport commands stop the receiver without waiting for
+    // another audio callback. The callback still resets its own cursors.
+    void cancel_now() noexcept {
+        {
+            std::scoped_lock guard(lock);
+            stop_clocks(routes.current());
+            ++revision;
+        }
+        MidiRouting::cancel();
+    }
     void reopen(std::uint64_t through = 0) noexcept {
         previous.reset();
         replacing = true;
         if (through) change_song(through);
-        else cancel();
+        else cancel_now();
     }
     bool sync(const std::shared_ptr<const Project>& project) {
         routes.collect();
@@ -149,7 +178,7 @@ public:
         auto ports = available;
         guard.unlock();
         Connections connected;
-        for (const auto& row : rows) if (const auto it = ports.find(row.id); it != ports.end()) {
+        for (const auto& row : rows) if (const auto it = ports.find(row.id); row.enabled && it != ports.end()) {
             auto* producer = &it->second->sender.producer();
             connected.emplace(row.id, Connection{{it->second, producer}, row.offset, row.clock});
         }
