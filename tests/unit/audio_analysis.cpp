@@ -127,7 +127,8 @@ TEST_CASE("Reference excerpts preserve overlap, phase, envelopes and saturation"
     CHECK(cut.over_range_samples > 0);
     CHECK(analyze_signal(cut.audio).saturation_samples >= cut.over_range_samples);
     CHECK(analyze_signal({48'000, {-32767, 32767}}).saturation_samples == 2);
-    CHECK_THROWS_AS(render_signal(project, {48'000, TickRange{{4099}, {4101}}}, kj::test::devices()), Error);
+    CHECK_THROWS_AS(render_signal(project, {48'000, TickRange{{4100}, {4200}}}, kj::test::devices()), Error);
+    CHECK_THROWS_AS(render_signal(project, {48'000, TickRange{{4099}, {render_extent(project).value + 1}}}, kj::test::devices()), Error);
     auto long_score = score();
     long_score.tracks.front().clips.front().length = {kj::max_tick - 100};
     long_score.sources.front().length = {kj::max_tick - 100};
@@ -252,16 +253,17 @@ TEST_CASE("Failed audio jobs keep the reason and the exceeded limit", "[audio]")
     CHECK(failed.error_maximum == "256000000");
     CHECK(failed.error_message == "noteFrames " + failed.error_actual + " > 256000000");
 
-    // A range past the project is refused at submission and names both ticks.
+    // A range past the allowed render extent is refused at submission and names both ticks.
+    const auto allowed = render_extent(*source);
     try {
         jobs.submit_render("owner", "late", {source, "session", 1, {}},
-                           {48'000, TickRange{{length - 960}, {length + 960}}});
+                           {48'000, TickRange{{length - 960}, {allowed.value + 960}}});
         FAIL("Expected a range error");
     } catch (const Error& error) {
         CHECK(error.code == ErrorCode::invalid);
         const std::string message(error.what());
-        CHECK(message.find(std::to_string(length + 960)) != std::string::npos);
-        CHECK(message.find("extent at tick " + std::to_string(length)) != std::string::npos);
+        CHECK(message.find(std::to_string(allowed.value + 960)) != std::string::npos);
+        CHECK(message.find("extent at tick " + std::to_string(allowed.value)) != std::string::npos);
     }
     CHECK(jobs.list("owner", AudioJobKind::render).size() == 1);
 }

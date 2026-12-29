@@ -73,7 +73,7 @@ enum Method {
     runtime_discover, transport_status, device_status, midi_inputs,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
-    analysis_submit, analysis_tracks, analysis_asset, analysis_fit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release,
+    analysis_submit, analysis_tracks, analysis_asset, analysis_fit, analysis_fit_candidates, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release,
     bounce_submit, bounce_list, bounce_status, bounce_cancel
 };
 
@@ -176,10 +176,10 @@ inline constexpr struct MethodInfo {
     // ADR-051: the client proposes a file name. KJ picks the folder and asks the musician.
     {"project.save", "project.save", "baseRevision"},
     {"project.save-as", "project.save", "baseRevision \"name\""},
-    // ADR-061: the choices of the Render window, in this order and each optional.
-    {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [solo]"},
-    // ADR-074: separate files of tracks and groups in one new folder.
-    {"export.tracks", "audio.export", "baseRevision \"folder name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] before|after|both [trackOrGroupId,...] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim]"},
+    // ADR-061, ADR-111: the choices of the Render window, in this order and each optional.
+    {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [solo] [wav|flac|ogg|mp3] [quality|bitrateKbps]"},
+    // ADR-074, ADR-111: separate files of tracks and groups in one new folder.
+    {"export.tracks", "audio.export", "baseRevision \"folder name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] before|after|both [trackOrGroupId,...] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [wav|flac|ogg|mp3] [quality|bitrateKbps]"},
     {"files.status", "authorized", "requestId"},
     {"files.cancel", "authorized", "requestId"},
     {"presets.save", "presets.manage", "baseRevision channelId slotId \"name\""},
@@ -216,7 +216,7 @@ inline constexpr struct MethodInfo {
     {"transport.meters", "transport.read", "revision offset limit", "meters_live"},
     {"transport.latency", "transport.read", ""},
     {"audio.discover", "authorized", ""},
-    {"render.submit", "audio.render", "[checkpoint-](revision|candidate)[-stereo]|run[-stereo] baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] [checkpointId|runId] [+ KJ-EDIT batch for candidate]"},
+    {"render.submit", "audio.render", "[checkpoint-](revision|candidate)[-stereo]|run[-stereo] baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] [checkpointId|runId] [tracks trackId,...] [+ KJ-EDIT batch for candidate]"},
     {"render.list", "audio.render", ""},
     {"render.status", "audio.render", "jobId"},
     {"render.describe", "audio.render", "jobId"},
@@ -226,6 +226,7 @@ inline constexpr struct MethodInfo {
     {"analysis.tracks", "audio.analyze", "baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] barsPerSection all|ID,... [mixOnly | trackId,...] [+ KJ-EDIT batch for candidate]"},
     {"analysis.asset", "audio.analyze", "baseRevision assetId full|frames [startFrame endFrame] [summary [phraseOffset]] [cuts [cutOffset]]"},
     {"analysis.fit", "audio.analyze", "baseRevision regionId milliBpm|0 [trackId,...]"},
+    {"analysis.fit-candidates", "audio.analyze", "baseRevision positionTicks milliBpm|0 assetId,... [trackId,...]"},
     {"analysis.list", "audio.analyze", ""},
     {"analysis.status", "audio.analyze", "jobId"},
     {"analysis.result", "audio.analyze", "jobId"},
@@ -408,10 +409,17 @@ inline juce::Array<var> method_fields(Method method) {
         name.getDynamicObject()->setProperty("maxUtf8Bytes", int(max_output_name_bytes));
         if (method == project_save_as) return {base, name};
         auto samples = choices("sampleFormat", {"pcm16", "pcm24", "float32"}), tail = choices("tail", {"auto", "full", "trim", "cut"});
+        auto file_format = choices("fileFormat", {"wav", "flac", "ogg", "mp3"});
         auto silence = field("silenceDb", "integer", true);
-        for (auto* option : {&samples, &tail}) option->getDynamicObject()->setProperty("optional", true);
+        auto quality = field("quality", "integer", true);
+        auto bitrate = field("bitrateKbps", "integer", true);
+        for (auto* option : {&samples, &tail, &file_format}) option->getDynamicObject()->setProperty("optional", true);
         silence.getDynamicObject()->setProperty("minimum", wave_silence_min_db);
         silence.getDynamicObject()->setProperty("maximum", wave_silence_max_db);
+        quality.getDynamicObject()->setProperty("minimum", vorbis_quality_min);
+        quality.getDynamicObject()->setProperty("maximum", vorbis_quality_max);
+        bitrate.getDynamicObject()->setProperty("minimum", int(mp3_bitrates_kbps.front()));
+        bitrate.getDynamicObject()->setProperty("maximum", int(mp3_bitrates_kbps.back()));
         juce::Array<var> fields{base, name, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
             field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true)};
         if (method == export_tracks) {
@@ -423,6 +431,7 @@ inline juce::Array<var> method_fields(Method method) {
         }
         fields.addArray({samples, field("dither", "flag", true), tail, silence});
         if (method == export_wav) fields.add(field("solo", "flag", true));
+        fields.addArray({file_format, quality, bitrate});
         return fields;
     }
     case script_run: {
@@ -454,7 +463,7 @@ inline juce::Array<var> method_fields(Method method) {
             "checkpoint-revision", "checkpoint-candidate", "checkpoint-revision-stereo", "checkpoint-candidate-stereo", "run", "run-stereo"}),
         base, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
         field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true), field("checkpointId", "digest", true),
-        field("runId", "digest", true),
+        field("runId", "digest", true), field("tracks", "ids", true),
         named_batch(true)};
     case analysis_submit: return {field("renderId", "digest"), field("waveformBins", "integer"),
         choices("range", {"full", "frames", "section"}), field("startFrame", "integer", true), field("endFrame", "integer", true),
@@ -486,6 +495,15 @@ inline juce::Array<var> method_fields(Method method) {
         tempo.getDynamicObject()->setProperty("maximum", int(max_tempo));
         return {base, field("regionId", "id"), tempo, field("tracks", "ids", true)};
     }
+    case analysis_fit_candidates: {
+        auto tempo = field("milliBpm", "integer");
+        tempo.getDynamicObject()->setProperty("default", 0);
+        tempo.getDynamicObject()->setProperty("minimum", 0);
+        tempo.getDynamicObject()->setProperty("maximum", int(max_tempo));
+        auto assets = field("assets", "ids");
+        assets.getDynamicObject()->setProperty("maxItems", int(fit_max_candidates));
+        return {base, field("positionTicks", "tick"), tempo, assets, field("tracks", "ids", true)};
+    }
     case bounce_submit: {
         // An empty name follows the name of the channel.
         auto name = field("name", "string");
@@ -514,7 +532,7 @@ inline var methods_for(unsigned scopes, std::size_t first, std::size_t end = std
         if (method.query_kind) entry.getDynamicObject()->setProperty("queryKind", method.query_kind);
         if ((index >= commit && index <= redo) || index == script_run || index == script_commit) entry.getDynamicObject()->setProperty("sequence", "write");
         if (index >= transport_play && index <= transport_restart_instrument) entry.getDynamicObject()->setProperty("sequence", "runtime");
-        if (index == render_submit || index == analysis_submit || index == analysis_tracks || index == analysis_asset || index == analysis_fit || index == bounce_submit) entry.getDynamicObject()->setProperty("sequence", "audio");
+        if (index == render_submit || index == analysis_submit || index == analysis_tracks || index == analysis_asset || index == analysis_fit || index == analysis_fit_candidates || index == bounce_submit) entry.getDynamicObject()->setProperty("sequence", "audio");
         if (std::string_view(method.name) == "transport.seek")
             entry.getDynamicObject()->setProperty("position", object({{"type", "integer"}, {"unit", "project-tick"},
                 {"minimum", 0}, {"maximum", tick_value({max_tick})}}));

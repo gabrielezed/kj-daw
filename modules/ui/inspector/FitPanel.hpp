@@ -114,7 +114,15 @@ public:
                 return;
             }
             result = std::move(*found);
-            reasons = fit_reasons(*noted, *result);
+            if (result->notes.answer == FitAnswer::not_assessable && result->rhythm &&
+                result->rhythm->answer != RhythmFitAnswer::not_assessable) {
+                reasons.clear();
+                for (const auto& [code, reason] : fit_reasons(*noted, *result))
+                    if (code.starts_with("tempo-")) reasons.emplace_back(code, reason);
+                for (const auto& entry : fit_rhythm_reasons(*result->rhythm)) reasons.push_back(entry);
+            } else {
+                reasons = fit_reasons(*noted, *result);
+            }
             choose(0);
             if (heard) heard(*result);
         });
@@ -187,14 +195,27 @@ public:
         case FitAnswer::fits: return "Fits well";
         case FitAnswer::some_clashes: return "Some clashes";
         case FitAnswer::many_clashes: return "Many clashes";
-        case FitAnswer::not_assessable: return "Cannot tell";
+        case FitAnswer::not_assessable:
+            if (result->rhythm && result->rhythm->answer != RhythmFitAnswer::not_assessable) {
+                switch (result->rhythm->answer) {
+                case RhythmFitAnswer::sits_well: return "Rhythm: sits well";
+                case RhythmFitAnswer::crowded: return "Rhythm: crowded";
+                case RhythmFitAnswer::off_groove: return "Rhythm: off groove";
+                case RhythmFitAnswer::not_assessable: break;
+                }
+            }
+            return "Cannot tell";
         }
         return {};
     }
 
     void paint(juce::Graphics& g) override {
-        const auto fits = result && result->notes.answer == FitAnswer::fits;
+        const bool rhythm_assessed = result && result->notes.answer == FitAnswer::not_assessable &&
+                                     result->rhythm && result->rhythm->answer != RhythmFitAnswer::not_assessable;
+        const auto fits = result && (result->notes.answer == FitAnswer::fits ||
+                                     (rhythm_assessed && result->rhythm->answer == RhythmFitAnswer::sits_well));
         const auto colour = !result ? theme.colors.backdrop : applied() || fits ? theme.colors.meter :
+            rhythm_assessed ? (result->rhythm->answer == RhythmFitAnswer::crowded ? theme.colors.focus : theme.colors.danger) :
             result->notes.answer == FitAnswer::not_assessable ? theme.colors.muted :
             result->notes.answer == FitAnswer::some_clashes ? theme.colors.focus : theme.colors.danger;
         g.setColour(colour);

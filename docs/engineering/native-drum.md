@@ -95,3 +95,4 @@ The dedicated panel is in `providers/native/drum/panel/`. The screen shows the l
 - Seeking starts silent: a cymbal that began before the playhead does not sound.
 - Two tracks with the same settings and notes get the same noise, so doubling them only makes them louder.
 - An audio file dropped on the panel is not assigned yet: import it, then choose it in the panel.
+- `kj.drum` omits `written_pitch` ([ADR-110](../decisions/0110-fit-rhythm-and-candidates.md)): `root` is independent of `tone-pitch` in Hz, `One Shot` decays decouple hit length from written notes, and sample/metal layers cannot be stated from parameters alone. Sample fit analyzes its audio instead.

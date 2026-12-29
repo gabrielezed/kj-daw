@@ -56,6 +56,15 @@ const fs::path& StagedFile::seal() {
     return payload_;
 }
 
+const fs::path& StagedFile::seal_variable() {
+    if (stream_.is_open()) stream_.close();
+    if (!stream_ || fs::file_size(payload_) == 0)
+        throw Error(ErrorCode::io, "Staged audio write is incomplete");
+    flush_project_file(payload_);
+    sealed_ = true;
+    return payload_;
+}
+
 AtomicFile::AtomicFile(const OutputDestination& destination, bool replace, std::uint64_t expected_bytes)
     : destination_(destination), lock_(destination_.path().parent_path()) {
     if (destination_.exists() && !replace)

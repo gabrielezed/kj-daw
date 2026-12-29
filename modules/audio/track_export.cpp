@@ -1,6 +1,7 @@
 #include <kj/output_name.hpp>
 #include <kj/track_export.hpp>
 
+#include "audio_encoder.hpp"
 #include "occurrences.hpp"
 #include "production_render.hpp"
 #include "wave_writer.hpp"
@@ -161,10 +162,11 @@ TrackExportPlan plan_track_export(const Project& project, const TrackExportOptio
         number.insert(0, digits - number.size(), '0');
         // The number keeps equal names apart, so the rest can be cut and cleaned freely.
         const auto part = file_name_part(name, 80);
+        const std::string extension(audio_file_extension(options.wave.format));
         for (const bool before : {true, false}) {
             if (before ? !options.before || group : !options.after) continue;
             plan.files.push_back({id, group, before, name,
-                                  number + ' ' + (part.empty() ? "" : part + ' ') + (before ? "(pre FX).wav" : "(post FX).wav")});
+                                  number + ' ' + (part.empty() ? "" : part + ' ') + (before ? "(pre FX)" : "(post FX)") + extension});
             if (!before) written.insert(id);
         }
     };
@@ -194,6 +196,7 @@ std::string describe_track_export(const TrackExportPlan& plan, const TrackExport
 TrackExportResult export_tracks(const Project& source, const RenderConfig& config, const DeviceCatalog& devices,
                                 const std::filesystem::path& folder, ExportControl& control, const TrackExportOptions& options,
                                 const std::function<void(ExportProgress)>& progress) {
+    validate_wave_options(options.wave, true, config.sample_rate);
     TrackExportResult result{plan_track_export(source, options), options, AtomicFolder::target(folder), config.sample_rate};
     const ExportSlot slot;
     const auto stop = control.stop_.get_token();
@@ -213,19 +216,23 @@ TrackExportResult export_tracks(const Project& source, const RenderConfig& confi
         TrackExportFile& file;
         std::size_t node;      // As MixScratch numbers its captured signals, or past them for a silent file.
         std::uint64_t latency; // How far the signal trails the arrangement where it is captured.
-        Dither dither;
-        WaveWriter writer;
+        BoundedTailSink sink;
         std::uint64_t written{};
         Signal(TrackExportFile& target, std::size_t source_node, std::uint64_t delay, StagedFile& staged,
-               const TrackExportOptions& choices, unsigned rate, std::uint64_t frames)
-            : file(target), node(source_node), latency(delay), dither(2 * target.channel + target.before),
-              writer(staged, choices.wave.samples, rate, 2, frames) {}
+               const TrackExportOptions& choices, unsigned rate, std::uint64_t frames, std::size_t index,
+               std::size_t max_mem_frames)
+            : file(target), node(source_node), latency(delay),
+              sink(make_audio_encoder(staged, choices.wave, rate, frames, 2 * target.channel + target.before),
+                   staged.staging_directory() / ("tail-" + std::to_string(index) + ".spill"), max_mem_frames) {}
     };
-    const auto file_bytes = wave_file_bytes(options.wave.samples, 2, tail.longest);
+    const auto file_bytes = staging_space_bytes(options.wave, config.sample_rate, tail.longest);
     AtomicFolder output(result.folder, file_bytes * result.plan.files.size());
+    const auto ram_frames = std::clamp<std::size_t>(
+        (16 * 1024 * 1024) / (8 * std::max<std::size_t>(1, result.plan.files.size())), 8 * 1024, 512 * 1024);
     const auto channels = render.plan.tracks.size(), nodes = channels + render.mix.groups.size();
-    std::vector<std::unique_ptr<Signal>> signals; // Each writer holds its own buffer.
-    for (auto& file : result.plan.files) {
+    std::vector<std::unique_ptr<Signal>> signals; // Each sink holds its own encoder and bounded hold-back.
+    for (std::size_t file_index = 0; file_index < result.plan.files.size(); ++file_index) {
+        auto& file = result.plan.files[file_index];
         std::size_t node = nodes;
         std::uint64_t latency{};
         if (file.group) {
@@ -237,7 +244,7 @@ TrackExportResult export_tracks(const Project& source, const RenderConfig& confi
             latency = file.before ? render.mix.routes[node].input_latency : render.mix.routes[node].chain_latency;
         }
         signals.push_back(std::make_unique<Signal>(file, node, latency, output.add(file.file_name, file_bytes), options,
-                                                   config.sample_rate, tail.longest));
+                                                   config.sample_rate, tail.longest, file_index, ram_frames));
     }
 
     std::vector<StereoBlock> after(options.after ? nodes : 0), before(options.before ? nodes : 0);
@@ -252,7 +259,6 @@ TrackExportResult export_tracks(const Project& source, const RenderConfig& confi
             const auto& block = signal.node >= nodes ? silence : (signal.file.before ? before : after)[signal.node];
             const auto at = static_cast<std::size_t>(from - first), size = static_cast<std::size_t>(to - from);
             const auto left = std::span(block.left).subspan(at, size), right = std::span(block.right).subspan(at, size);
-            signal.writer.append(left, right, options.wave.dither ? &signal.dither : nullptr, stop);
             for (std::size_t i = 0; i < size; ++i) {
                 const double l = std::abs(left[i]), r = std::abs(right[i]), peak = std::max(l, r);
                 signal.file.over_range += (l > 1.0) + (r > 1.0);
@@ -260,8 +266,11 @@ TrackExportResult export_tracks(const Project& source, const RenderConfig& confi
                 // The longest sounding file sets the length of all.
                 if (peak >= tail.threshold) tail.sounding_end = std::max(tail.sounding_end, signal.written + i + 1);
             }
+            signal.sink.push(left, right, tail.guaranteed_end(), stop);
             signal.written += size;
         }
+        const auto guaranteed = tail.guaranteed_end();
+        for (auto& item : signals) item->sink.flush_up_to(guaranteed, stop);
     };
     notify(ExportStage::rendering, 0, tail.frames);
     std::uint64_t last_report{};
@@ -280,10 +289,7 @@ TrackExportResult export_tracks(const Project& source, const RenderConfig& confi
     result.trimmed_frames = ending.trimmed;
     result.effect_tail_frames = render.plan.effect_tail + ending.rung;
     result.effect_tail_truncated = ending.truncated;
-    for (auto& signal : signals) {
-        if (result.frames < tail.longest) signal->writer.shorten(result.frames, stop);
-        signal->writer.seal(stop);
-    }
+    for (auto& signal : signals) signal->sink.finish(result.frames, stop);
     output.publish([&] { control.begin_publication(); });
     return result;
 }

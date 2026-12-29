@@ -31,6 +31,9 @@ inline constexpr unsigned render_max_preroll_seconds = 10;
 inline constexpr std::uint64_t render_max_note_frames = 256'000'000;
 inline constexpr unsigned render_min_rate = 8'000;
 inline constexpr unsigned render_max_rate = 192'000;
+// Ranges and named sections may end past the last element up to the end of its bar plus this many trailing bars,
+// filled with silence and ringing tails (existing duration and work limits still apply).
+inline constexpr unsigned render_trailing_bars = 8;
 
 struct RenderConfig {
     unsigned sample_rate{48'000};
@@ -42,6 +45,9 @@ struct RenderConfig {
     std::optional<bool> tail{};
     // The arrangement's end, when the project holds only a part of the arrangement that is rendered.
     std::optional<Tick> extent{};
+    // Optional subset of tracks to hear via Solo audibility rules (with their parents, groups, sends and sidechain
+    // keys), without mutating the project.
+    std::vector<TrackId> tracks{};
 };
 
 struct ReferenceSignal {
@@ -56,11 +62,15 @@ struct ReferenceSignal {
     bool effect_tail_truncated{};
 };
 
-// The tick range of a named section (ADR-052).
+// The tick range of a named section (ADR-052). Keeps its full length; refuses sections starting at or after arrangement end.
 TickRange section_range(const Project&, std::string_view name);
 
-// Throws invalid, naming both ticks, when the range ends after the project content.
+// Maximum tick a render range may end at: end of the bar holding the last element plus render_trailing_bars bars.
+Tick render_extent(const Project&);
+
+// Throws invalid, naming both ticks, when the range ends after the allowed extent or starts at/after the arrangement end.
 void require_render_extent(TickRange range, Tick extent);
+void require_render_extent(TickRange range, const Project& project, std::optional<Tick> extent = std::nullopt);
 std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& timing);
 // The cancellable entry point accepts a validated immutable project.
 ReferenceSignal render_signal(const Project& project, const RenderConfig& config,

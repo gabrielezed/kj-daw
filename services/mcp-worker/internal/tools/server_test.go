@@ -155,6 +155,10 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "dither", "type": "flag", "optional": true},
 					obj{"name": "tail", "type": "enum", "enum": []any{"auto", "full", "trim", "cut"}, "optional": true},
 					obj{"name": "silenceDb", "type": "integer", "minimum": -96, "maximum": -48, "optional": true},
+					obj{"name": "solo", "type": "flag", "optional": true},
+					obj{"name": "fileFormat", "type": "enum", "enum": []any{"wav", "flac", "ogg", "mp3"}, "optional": true},
+					obj{"name": "quality", "type": "integer", "minimum": 0, "maximum": 10, "optional": true},
+					obj{"name": "bitrateKbps", "type": "integer", "minimum": 128, "maximum": 320, "optional": true},
 				}},
 				obj{"name": "export.tracks", "permission": "audio.export", "fields": []any{base, name,
 					obj{"name": "sampleRateHz", "type": "integer", "optional": false, "default": 48000},
@@ -168,6 +172,9 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "dither", "type": "flag", "optional": true},
 					obj{"name": "tail", "type": "enum", "enum": []any{"auto", "full", "trim", "cut"}, "optional": true},
 					obj{"name": "silenceDb", "type": "integer", "minimum": -96, "maximum": -48, "optional": true},
+					obj{"name": "fileFormat", "type": "enum", "enum": []any{"wav", "flac", "ogg", "mp3"}, "optional": true},
+					obj{"name": "quality", "type": "integer", "minimum": 0, "maximum": 10, "optional": true},
+					obj{"name": "bitrateKbps", "type": "integer", "minimum": 128, "maximum": 320, "optional": true},
 				}},
 				obj{"name": "analysis.tracks", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
 					obj{"name": "sampleRateHz", "type": "integer", "optional": false, "default": 48000},
@@ -193,6 +200,12 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 				obj{"name": "analysis.fit", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
 					obj{"name": "regionId", "type": "id", "optional": false},
 					obj{"name": "milliBpm", "type": "integer", "optional": false, "default": 0},
+					obj{"name": "tracks", "type": "ids", "optional": true},
+				}},
+				obj{"name": "analysis.fit-candidates", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
+					obj{"name": "positionTicks", "type": "tick", "optional": false},
+					obj{"name": "milliBpm", "type": "integer", "optional": false, "default": 0},
+					obj{"name": "assets", "type": "ids", "optional": false, "minItems": 1, "maxItems": 16},
 					obj{"name": "tracks", "type": "ids", "optional": true},
 				}},
 				obj{"name": "bounce.submit", "permission": "audio.render", "sequence": "audio", "fields": []any{base,
@@ -344,7 +357,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"runId": words[6], "state": "committed", "revision": "8", "changed": true}
 	case "script.release":
 		out = obj{"released": true}
-	case "analysis.tracks", "analysis.asset", "analysis.fit", "bounce.submit", "bounce.status":
+	case "analysis.tracks", "analysis.asset", "analysis.fit", "analysis.fit-candidates", "bounce.submit", "bounce.status":
 		out = obj{"id": session, "state": "queued", "record": strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])}
 	case "project.save-as", "export.wav", "export.tracks":
 		d.last, d.importPolls = strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1]), 0
@@ -389,7 +402,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"revision": "7", "device": obj{"id": "kj.keys", "role": "instrument", "asked": strings.Join(words[6:], " "),
 			"parameters": []any{obj{"id": "tune", "description": "Pitch"}}}, "total": 300, "offset": 128, "nextOffset": 256}
 	case "render.submit":
-		if strings.Contains(string(body), " section ") {
+		if strings.Contains(string(body), " section ") || strings.Contains(string(body), " tracks ") {
 			out = obj{"record": strings.Join(words[6:], " ")}
 			break
 		}
@@ -1255,5 +1268,70 @@ func TestNotesOutsideKey(t *testing.T) {
 	args["offset"], args["limit"] = 10, 25
 	if got := p.call("query", args, ""); got["record"] != `7 3 "F#" minor 10 25` {
 		t.Fatalf("unexpected paged notes_outside_key request: %#v", got)
+	}
+}
+
+func TestAnalyzeFitCandidates(t *testing.T) {
+	p := start(t, "files")
+	p.authorize()
+	got := p.call("analyze_fit_candidates", obj{
+		"session":        session,
+		"base":           "7",
+		"position_ticks": 3840,
+		"assets":         []any{10, 11, 12, 13, 14},
+		"tracks":         []any{2, 3},
+	}, "")
+	if got["record"] != "7 3840 0 10,11,12,13,14 2,3" {
+		t.Fatalf("unexpected fit-candidates record: %#v", got["record"])
+	}
+	gotBpm := p.call("analyze_fit_candidates", obj{
+		"session":        session,
+		"base":           "7",
+		"position_ticks": 0,
+		"milli_bpm":      128000,
+		"assets":         []any{10, 11},
+	}, "")
+	if gotBpm["record"] != "7 0 128000 10,11" {
+		t.Fatalf("unexpected fit-candidates bpm record: %#v", gotBpm["record"])
+	}
+	p.call("analyze_fit_candidates", obj{"session": session, "base": "7", "position_ticks": 0, "assets": []any{}}, "arguments")
+}
+
+func TestRenderAudioTracks(t *testing.T) {
+	p := start(t, "compat")
+	p.authorize()
+	got := p.call("render_audio", obj{
+		"session": session, "base": "7", "profile": "production-stereo",
+		"tracks": []any{2, 5},
+	}, "")
+	if get(got, "record") != "revision-stereo 7 48000 full tracks 2,5" {
+		t.Fatalf("unexpected tracks render record: %#v", got)
+	}
+	got = p.call("render_audio", obj{
+		"session": session, "base": "7", "profile": "production-stereo",
+		"section": "Drop A", "checkpoint": session, "tracks": []any{1, 4},
+	}, "")
+	if get(got, "record") != `checkpoint-revision-stereo 7 48000 section "Drop A" `+session+" tracks 1,4" {
+		t.Fatalf("unexpected checkpoint+tracks render record: %#v", got)
+	}
+}
+
+func TestExportFileFormats(t *testing.T) {
+	p := start(t, "files")
+	p.authorize()
+	if got := p.call("export_wav", obj{"session": session, "base": "7", "name": "Master", "sample_format": "pcm24", "dither": true, "file_format": "flac"}, ""); got["record"] != `7 "Master" 48000 full pcm24 dither flac` {
+		t.Fatalf("unexpected flac export wire: %#v", got)
+	}
+	if got := p.call("export_wav", obj{"session": session, "base": "7", "name": "Share", "tail": "trim", "file_format": "ogg", "quality": 8}, ""); got["record"] != `7 "Share" 48000 full trim ogg 8` {
+		t.Fatalf("unexpected ogg export wire: %#v", got)
+	}
+	if got := p.call("export_wav", obj{"session": session, "base": "7", "name": "Release", "sample_rate_hz": 44100, "file_format": "mp3", "bitrate_kbps": 320}, ""); got["record"] != `7 "Release" 44100 full mp3 320` {
+		t.Fatalf("unexpected mp3 export wire: %#v", got)
+	}
+	if got := p.call("export_tracks", obj{"session": session, "base": "7", "name": "Stems", "effects": "both", "channels": []any{1, 2}, "file_format": "ogg", "quality": 7}, ""); got["record"] != `7 "Stems" 48000 full both 1,2 ogg 7` {
+		t.Fatalf("unexpected ogg tracks export wire: %#v", got)
+	}
+	if got := p.call("export_tracks", obj{"session": session, "base": "7", "name": "Stems MP3", "effects": "after", "channels": []any{1, 2}, "file_format": "mp3", "bitrate_kbps": 256}, ""); got["record"] != `7 "Stems MP3" 48000 full after 1,2 mp3 256` {
+		t.Fatalf("unexpected mp3 tracks export wire: %#v", got)
 	}
 }
