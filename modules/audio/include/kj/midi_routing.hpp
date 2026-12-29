@@ -38,6 +38,7 @@ private:
     Table* current{};
     MidiPresentationTime time;
     std::atomic<bool> reset{};
+    std::atomic<std::uint64_t> retired_through{};
     bool was_playing{}, conflicting{};
 
 public:
@@ -100,6 +101,13 @@ public:
         return next;
     }
     void cancel() noexcept { reset.store(true); }
+
+    // ADR-122 can keep rendering an older version while the replacement
+    // catches up. Never send that version through the replacement's routes.
+    void change_song(std::uint64_t last_serial) noexcept {
+        retired_through.store(last_serial);
+        cancel();
+    }
     void begin(Table* table, std::uint64_t now, unsigned count, unsigned rate, bool playing, bool ended = false) noexcept {
         current = table;
         const bool jump = rate && time.observe(now, count, rate);
@@ -128,7 +136,9 @@ public:
         }
     }
     void render(const PlaybackPlan& plan, std::uint64_t frame, std::size_t count, std::size_t offset,
-                std::uint64_t delay, unsigned latency, std::uint64_t end, bool restart, std::uint64_t loop_length) noexcept {
+                std::uint64_t delay, unsigned latency, std::uint64_t end, bool restart, std::uint64_t loop_length,
+                std::uint64_t serial) noexcept {
+        if (serial <= retired_through.load()) return;
         if (current) for (auto& route : *current) {
             const auto part = std::ranges::find(plan.external, route->id, &PlaybackPlan::ExternalPart::id);
             if (part == plan.external.end()) {

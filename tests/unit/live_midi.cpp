@@ -448,7 +448,7 @@ TEST_CASE("Editing or undoing one held part preserves another part on its output
     const auto block = [&](const PlaybackPlan& plan, unsigned frame) {
         begin_allocation_count();
         routing.begin(table.get(), 1000000 + (frame / 480) * 10000, 480, 48000, true);
-        routing.render(plan, frame, 480, 0, 0, 0, plan.frames, false, 0);
+        routing.render(plan, frame, 480, 0, 0, 0, plan.frames, false, 0, 1);
         routing.finish();
         const auto allocations = end_allocation_count();
         CHECK(allocations == 0);
@@ -465,5 +465,45 @@ TEST_CASE("Editing or undoing one held part preserves another part on its output
     CHECK(sent.size() == 3);
     routing.cancel();
     block(original, 1440);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x80, 70, 0}) == 1);
+}
+
+TEST_CASE("A warm song switch cannot replay the departing schedule into the new route", "[audio][midi-output]") {
+    const auto catalog = make_application_devices();
+    Project song{"Play", 120000, 4, {{{1}, "A", {{{2}, "Phrase", {}, {1920}, {1}}}, audio_only_device}},
+        {{{1}, "One", {1920}, {{{3}, {{0}, {1440}, 68, 96}}}}}, 2};
+    song.tracks.front().midi_output = {"x", "y", 1};
+    const auto old = prepare_playback(song, 48000, catalog);
+    auto port = std::make_shared<MidiOutbox<>>();
+    const MidiRouting::Connections ports{{"x", {port, 0}}};
+    MidiRouting routing;
+    auto table = routing.prepare(song, ports, nullptr);
+    std::vector<MidiPacket> sent;
+    const auto drain = [&](int now) {
+        while (port->dispatch(now, [&](auto packet) { sent.push_back(packet); })) {}
+    };
+    routing.begin(table.get(), 1000000, 480, 48000, true);
+    routing.render(old, 0, 480, 0, 0, 0, old.frames, true, 0, 12);
+    routing.finish();
+    drain(1000000);
+    REQUIRE(sent == std::vector<MidiPacket>{{0x90, 68, 96}});
+    routing.change_song(12);
+    song.sources[0].notes[0].data.pitch = 70;
+    const auto next = prepare_playback(song, 48000, catalog);
+    table = routing.prepare(song, ports, table.get(), true);
+    routing.begin(table.get(), 1010000, 480, 48000, true);
+    routing.render(old, 0, 240, 0, 0, 0, old.frames, true, 0, 12);
+    routing.render(next, 0, 240, 240, 0, 0, next.frames, false, 0, 13);
+    routing.finish();
+    drain(1014999);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x80, 68, 0}) == 1);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x90, 68, 96}) == 1);
+    CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x90, 70, 96}) == 0);
+    drain(1015000);
+    CHECK(sent.back() == MidiPacket{0x90, 70, 96});
+    routing.cancel();
+    routing.begin(table.get(), 1020000, 480, 48000, false);
+    routing.finish();
+    drain(1020000);
     CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x80, 70, 0}) == 1);
 }

@@ -127,10 +127,11 @@ public:
         const auto* bytes = data.getRawData();
         return echo.echoed({bytes[0], bytes[1], static_cast<std::uint8_t>(size == 3 ? bytes[2] : 0)}, micros());
     }
-    void reopen() noexcept {
+    void reopen(std::uint64_t through = 0) noexcept {
         previous.reset();
         replacing = true;
-        cancel();
+        if (through) change_song(through);
+        else cancel();
     }
     bool sync(const std::shared_ptr<const Project>& project) {
         routes.collect();

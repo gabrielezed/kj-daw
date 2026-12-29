@@ -25,3 +25,7 @@ Mute or reroute retires just the affected route. Content fingerprints distinguis
 Use ADR-101 on a second track. For direct monitoring, a transient heard with the audio output reaches the capture input after both device latencies. Subtract the measured round trip and compensation once, just as for other inputs. Software monitoring adds another path, so tune for the chosen path and verify recorded placement separately. No audio overlap proves that it is the synth return. Explicitly mute the MIDI track or remove the output from a layered track. Offline rendering never opens a MIDI device.
 
 Revisit the timing filter and wait strategy with measured Windows jitter, and the echo window with representative USB gear. Incoming clock remains ignored. Clock sending is a separate increment.
+
+## Song versions
+
+With ADR-122 the previous version can continue rendering audio during preparation and the 20 ms fade. MIDI has no equivalent crossfade. Retire its publication serial when the version changes, release its keys and suppress every block of that serial or earlier, including the overlapped part. Start the new route at the first processing block of the replacement, with the offset of that block inside the callback, bank and controller chase. Notes already underway in the replacement wait for the next attack. A fake port exercises both serials in one callback.

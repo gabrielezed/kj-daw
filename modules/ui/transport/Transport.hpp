@@ -37,7 +37,10 @@ public:
         };
         manager.addAudioCallback(this);
     }
-    ~Transport() override { begin_shutdown(); }
+    ~Transport() override {
+        begin_shutdown();
+        pending.reset(); // Its worker reads the cursor.
+    }
 
     ProcessorDomain& domain() noexcept { return processors; }
     // Copies the live input of one processor insert for its open editor. Read on the message thread.
@@ -752,8 +755,13 @@ public:
         return report;
     }
 
+    // ADR-122: the next project is another version of the song. When it is played, it takes over with the notes that
+    // already sound. Off again when the version did not change after all.
+    void expect_version(bool value = true) { version_expected = value; }
+
     void update(std::shared_ptr<const Project> project) {
         if (closing) return;
+        if (current && current->changeover && current->changeover->done.load()) current->changeover->previous.reset();
         settle_level_preview();
         service_clear();
         hosts.service(current ? current->schedule.get() : nullptr, project.get(),
@@ -786,6 +794,7 @@ public:
         const auto* pattern = find_pattern(*project, preview_pattern);
         if (!pattern && preview_pattern.value != 0) stop();
         if (observed_project != project) {
+            if (version_expected) midi.outputs.reopen(plan_id.load());
             ++requested;
             if (observed_project && (preview_job || queued_preview || (current_preview && current_preview->schedule)))
                 cancel_audition();
@@ -815,6 +824,8 @@ public:
         begin_requested_take();
         if (rate == 0 || (prepared == project && prepared_rate == rate && prepared_epoch == epoch &&
                           (!current || current->generation == requested))) return;
+        // A version that is about to take over is heard first. Later edits follow it.
+        if (current && current->changeover && !current->changeover->done.load() && running()) return;
         try {
             const auto same_output = current && !timing_rebuild && rate == prepared_rate && prepared;
             if (same_output) hosts.settle(*project, *current->schedule, current->mix, devices);
@@ -843,8 +854,12 @@ public:
             if (!reuse && previewing) cancel_parameter_preview();
             const auto recording_track = pass ? pass->track : TrackId{};
             std::shared_ptr<const PlaybackPlan> schedule;
+            std::optional<MixPlan> warmed;
+            std::unique_ptr<Changeover> changeover;
+            const auto warm = version_expected && !reuse && same_output && running() && !pattern && !extension && !substitute &&
+                !recording_request && !take.current() && !pass && !counting() && can_warm(*project);
             if (reuse) schedule = current->schedule;
-            else if (uses_processor_effects(*project, devices) || std::ranges::any_of(project->tracks, [this](const Track& track) {
+            else if (warm || uses_processor_effects(*project, devices) || std::ranges::any_of(project->tracks, [this](const Track& track) {
                 const auto* provider = devices.resolve(track.instrument);
                 return provider && provider->create_processor;
             })) {
@@ -852,6 +867,8 @@ public:
                     hosts.observe(*project, devices);
                     // Unchanged devices keep running and move to the new schedule. A timing change needs fresh ones.
                     auto bindings = hosts.prepare(*project, current && !timing_rebuild ? &current->mix : nullptr, rate);
+                    // A version starts devices of its own, because the running ones play until it takes over.
+                    if (warm) for (auto& binding : bindings) binding.lane.reset();
                     // Continue the last admitted schedule until its replacement is complete. While stopped it
                     // stays only to keep the devices the replacement adopts.
                     if (current && !running() && std::ranges::none_of(bindings, [](const auto& b) { return b.lane != nullptr; })) {
@@ -859,13 +876,30 @@ public:
                         prepared.reset();
                     }
                     pending = std::make_unique<Preparation>(audible, preview_pattern, loop, rate, devices, processors, requested,
-                                                            std::move(bindings), extension, false, recording_track);
+                                                            std::move(bindings), extension, false, recording_track, warm ? &cursor : nullptr);
                     pending->project = project;
                     last_error = "Preparing instrument playback";
                     plan_failed = false;
                     return;
                 }
                 if (!pending->done.load() || pending->worker.get_stop_token().stop_requested()) return;
+                if (warm && pending->warm && pending->warm->ready) {
+                    auto& start = *pending->warm;
+                    const auto from = current->schedule->timing.frame(start.at).value;
+                    const auto now = current->schedule->timing.frame(position()).value;
+                    const auto block = device_info.load() >> 20 & 0xfffff;
+                    if (from < now + 2 * block) {
+                        // The song went past the place before this thread got here. Catch up once more.
+                        if (pending->chase()) return;
+                    } else if (from + start.fade < current->schedule->frames) {
+                        changeover = std::make_unique<Changeover>();
+                        changeover->from = from + current->mix.latency;
+                        changeover->resume = start.resume;
+                        changeover->left = std::move(start.left);
+                        changeover->right = std::move(start.right);
+                    }
+                }
+                if (pending->warm) warmed = std::move(pending->warm->mix);
                 auto ready = std::move(pending);
                 if (ready->failure) std::rethrow_exception(ready->failure);
                 schedule = std::move(ready->result);
@@ -880,7 +914,7 @@ public:
             const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value :
                 repeats ? schedule->timing.frame(recording_scope.to).value - loop_start : 0;
             if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
-            auto mix = prepare_mix(*project, *schedule, pattern != nullptr, &live_compensation_pool());
+            auto mix = warmed ? std::move(*warmed) : prepare_mix(*project, *schedule, pattern != nullptr, &live_compensation_pool());
             // ADR-065: a schedule with the same clock that keeps an instrument edited in place takes over without a restart.
             const auto continues = reuse || (same_output && current->loop_frames == loop_frames && current->loop_start == loop_start && current->pattern == preview_pattern && current->loop == loop &&
                 prepared->tempos == project->tempos && prepared->meters == project->meters &&
@@ -903,6 +937,8 @@ public:
             if (device_epoch.load() != epoch || observed_project != project || next->generation != requested) return;
             hosts.measure(next->mix, *next->schedule, *project);
             editing = false;
+            next->changeover = std::move(changeover);
+            version_expected = false;
             publish(std::move(next), reuse, project.get(), continues);
             last_error = std::exchange(timing_rebuild, false)
                 ? "A plug-in changed its latency. Playback stopped and delay compensation was rebuilt." : "";
@@ -1598,6 +1634,27 @@ private:
     bool previewing{}, editing{}; // A preview that is withdrawn with its schedule, and one that is taken back in place.
     std::uint64_t source_revision{};
 
+    // ADR-122: the start of another version of the song. A worker ran its devices up to `resume` and kept the last frames,
+    // so the audio thread only fades to them and then plays on from there. The version before sounds until then.
+    struct LivePlan;
+    struct Changeover {
+        std::unique_ptr<LivePlan> previous;
+        std::uint64_t from{}, resume{}; // Where the fade starts in the version before, and where the new one goes on.
+        std::vector<float> left, right; // The fade.
+        bool awaited{};                 // Audio thread: the version before reached its last blocks in time.
+        std::atomic<bool> done{};       // Raised by the audio thread. It no longer reads the rest.
+    };
+    // What the worker leaves for a changeover.
+    struct Warm {
+        MixPlan mix;
+        std::unique_ptr<MixScratch> scratch = std::make_unique<MixScratch>();
+        std::uint64_t frame{}, resume{};
+        Tick at{}; // The place where the fade starts.
+        unsigned fade{}, attempts{};
+        std::vector<float> left, right;
+        bool started{}, ready{};
+    };
+
     // One in-flight snapshot. The message timer polls completion and coalesces newer requests.
     struct Preparation {
         std::shared_ptr<const Project> source;
@@ -1611,23 +1668,122 @@ private:
         std::shared_ptr<const PlaybackPlan> result;
         std::exception_ptr failure;
         std::atomic<bool> done{};
+        const TransportCursor* playing{}; // Of the version that sounds, when this one takes over from it.
+        std::optional<Warm> warm{};
         std::jthread worker; // Stop and join before destroying any borrowed fields.
 
         Preparation(std::shared_ptr<const Project> snapshot, PatternId id, std::optional<LoopTempo> tempo, unsigned hz,
                     const DeviceCatalog& catalog, ProcessorDomain& domain, std::uint64_t serial, std::vector<ProcessorBinding> bindings = {},
-                    std::optional<Tick> until = {}, bool inputs = false, TrackId recording_track = {})
-            : source(std::move(snapshot)), pattern(id), loop(tempo), rate(hz), generation(serial), at_least(until), live(inputs),
+                    std::optional<Tick> until = {}, bool inputs = false, TrackId recording_track = {}, const TransportCursor* now = nullptr)
+            : source(std::move(snapshot)), pattern(id), loop(tempo), rate(hz), generation(serial), at_least(until), live(inputs), playing(now),
               worker([this, catalog, &domain, recording_track, bindings = std::move(bindings)](std::stop_token token) {
                 try {
                     result = std::make_shared<const PlaybackPlan>(live ? prepare_live_inputs(*source, rate, catalog, token, &domain, bindings) :
                         pattern.value ?
                         prepare_pattern_playback(*source, pattern, *loop, rate, catalog, token, &domain, bindings, recording_track) :
                         prepare_playback(*source, rate, catalog, token, false, &domain, bindings, {}, at_least, recording_track));
+                    if (playing) {
+                        warm.emplace();
+                        warm->mix = prepare_mix(*source, *result, false, &live_compensation_pool());
+                        catch_up(token);
+                    }
                 } catch (...) { failure = std::current_exception(); }
                 done.store(true);
             }) {}
+
+        // Runs on from where the last attempt ended. False when enough was tried.
+        bool chase() {
+            if (++warm->attempts > 3) return false;
+            warm->ready = false;
+            done.store(false);
+            worker = std::jthread([this](std::stop_token token) { catch_up(token); done.store(true); });
+            return true;
+        }
+
+    private:
+        // The first frame from which the notes that sound at `now` and the tails of effects are complete.
+        static std::uint64_t first_sounding(const PlaybackPlan& plan, std::uint64_t now) {
+            const auto tail = std::clamp<std::uint64_t>(plan.effect_tail, plan.rate / 2, std::uint64_t{plan.rate} * playback_effect_tail_seconds);
+            auto first = now - std::min(now, tail);
+            const auto note = [&](std::uint64_t begin, std::uint64_t end) { if (begin <= now && end > now) first = std::min(first, begin); };
+            for (const auto& voice : plan.voices) note(voice.begin, voice.tail_end);
+            for (const auto& track : plan.processors)
+                for (const auto& event : track.events) if (event.until) note(event.frame, event.until);
+            for (const auto& feed : plan.note_feeds)
+                for (const auto& event : feed.events) if (event.until) note(event.frame, event.until);
+            // A drone of many minutes is not worth the wait.
+            const auto limit = std::uint64_t{plan.rate} * 30;
+            return std::max(first, now - std::min(now, limit));
+        }
+
+        // Runs the new version silently, faster than it plays, until it is ahead of the version that sounds.
+        void catch_up(std::stop_token token) {
+            const auto& plan = *result;
+            auto& start = *warm;
+            const auto latency = start.mix.latency;
+            const auto started = std::chrono::steady_clock::now();
+            const auto margin = std::uint64_t{rate} / 8 << start.attempts;
+            const auto now = [&] { return plan.timing.frame(std::min(playing->read().tick, plan.length)).value; };
+            const auto render = [&](std::span<float> left, std::span<float> right) {
+                std::ranges::fill(left, 0.0f);
+                std::ranges::fill(right, 0.0f);
+                const bool valid = mix_stereo(plan, start.mix, start.frame, left, right, *start.scratch);
+                start.frame += left.size();
+                return valid;
+            };
+            std::array<float, playback_block> left, right;
+            if (!start.started) {
+                start.started = true;
+                start.frame = first_sounding(plan, now());
+                if (start.mix.compensation) start.mix.compensation->reset();
+            }
+            for (;;) {
+                const auto goal = now() + latency + margin;
+                if (start.frame >= goal) break;
+                if (goal + rate >= plan.frames || std::chrono::steady_clock::now() - started > std::chrono::seconds(3)) return;
+                while (start.frame < goal) {
+                    if (token.stop_requested() || playing->read().mode != TransportMode::playing) return;
+                    const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(playback_block, goal - start.frame));
+                    if (!render(std::span(left).first(count), std::span(right).first(count))) return;
+                    if (std::chrono::steady_clock::now() - started > std::chrono::seconds(3)) return;
+                }
+            }
+            // Both versions place a tick on a frame, so the fade starts on one.
+            start.at = {playback_tick(plan, start.frame - latency).value + 1};
+            const auto target = plan.timing.frame(start.at).value + latency;
+            while (start.frame < target)
+                if (const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(playback_block, target - start.frame));
+                    !render(std::span(left).first(count), std::span(right).first(count))) return;
+            start.fade = rate / 50;
+            start.left.assign(start.fade, 0.0f);
+            start.right.assign(start.fade, 0.0f);
+            for (std::size_t offset = 0; offset < start.fade; offset += playback_block) {
+                const auto count = std::min<std::size_t>(playback_block, start.fade - offset);
+                if (!render(std::span(start.left).subspan(offset, count), std::span(start.right).subspan(offset, count))) return;
+            }
+            start.resume = start.frame;
+            start.ready = true;
+        }
+    public:
     };
     std::unique_ptr<Preparation> pending, monitor_job;
+    bool version_expected{};
+
+    // A plug-in in a process of its own takes too long to start and to catch up for this, as far as is known.
+    bool can_warm(const Project& project) const {
+        const auto inserts = [&](const std::vector<Insert>& items) {
+            return std::ranges::none_of(items, [&](const Insert& item) {
+                const auto* provider = devices.processor_effect(item.state.type);
+                return provider && (provider->isolated_processing || provider->affinity.clear);
+            });
+        };
+        return inserts(project.master_inserts) &&
+            std::ranges::all_of(project.groups, [&](const Group& group) { return inserts(group.inserts); }) &&
+            std::ranges::all_of(project.tracks, [&](const Track& track) {
+                const auto* provider = devices.resolve(track.instrument);
+                return inserts(track.inserts) && !(provider && (provider->isolated_processing || provider->affinity.clear));
+            });
+    }
 
     struct LivePlan {
         std::shared_ptr<const PlaybackPlan> schedule;
@@ -1640,6 +1796,7 @@ private:
         std::uint64_t serial{}; // Of the publication, set before it is offered.
         std::shared_ptr<const std::vector<Click>> clicks{}; // Of the metronome.
         std::uint64_t loop_start{};
+        std::unique_ptr<Changeover> changeover{};
     };
     struct Audition {
         PreparedNote note;
@@ -1781,6 +1938,8 @@ private:
     std::uint64_t used_clock{}, clock_generation{};
     // Audio thread only: discontinuity tracking, presented origin and compensation warm-up.
     bool continuous{};
+    bool entering{};           // The next schedule was run up to `frame` by a worker.
+    std::size_t live_offset{}; // Of the running part of the block in the live input.
     const Compensation* used_compensation{};
     std::uint64_t origin{}, warmup{}, clear_epoch{};
     // Audio thread requests, owner acknowledges. Unequal values hold the processors.
@@ -1814,9 +1973,11 @@ private:
 
     void publish(std::unique_ptr<LivePlan> plan, bool reuse = false, const Project* source = nullptr, bool continues = false) {
         // Reserve before transferring ownership. Publication and reclamation run on the message thread.
-        if (current) retired.push_back(std::move(current));
+        if (current && plan && plan->changeover) plan->changeover->previous = std::move(current);
+        else if (current) retired.push_back(std::move(current));
         if (!reuse) previewing = false;
         current = std::move(plan);
+        continues |= current && current->changeover;
         if (current && !reuse && source) hosts.published(*current->schedule, *source, devices);
         const auto serial = plan_id.load() + 1;
         if (current) current->serial = serial;
@@ -1927,7 +2088,8 @@ private:
                     midi.inputs.capture = recorded;
                     midi_done = render_midi(now, callback_rate, output, right, plan->schedule.get());
                     midi.inputs.capture = nullptr;
-                    render_block(*plan, output, right, plan->serial, position);
+                    if (plan->changeover && !plan->changeover->done.load()) render_changeover(*plan, output, right, position);
+                    else render_block(*plan, output, right, plan->serial, position);
                     if (recorded && rendered_block.advanced) recorded->advance(frames);
                     writing.release();
                 }
@@ -2027,6 +2189,45 @@ private:
         if (silent && nonzero) audition_seen.store(true);
     }
 
+    void render_changeover(const LivePlan& live, std::span<float> output, std::span<float> right, TransportPosition position) noexcept {
+        auto& change = *live.changeover;
+        const auto& before = *change.previous;
+        // After a seek, a stop or a late start the new version begins like any other schedule.
+        if (!continuous || position.generation != used_request || used_schedule != before.schedule_id || warmup || (!change.awaited && frame > change.from) ||
+            clear_done.load() != clear_wanted.load()) {
+            change.done.store(true);
+            render_block(live, output, right, live.serial, position);
+            return;
+        }
+        change.awaited = true;
+        const auto first = frame;
+        const auto length = static_cast<std::uint64_t>(change.left.size());
+        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(output.size(), change.from + length - first));
+        render_block(before, output.first(count), right.empty() ? right : right.first(count), before.serial, position);
+        if (frame != first + count) return; // Control intervened or the song ended.
+        for (std::size_t i = 0; i < count; ++i) {
+            if (first + i < change.from) continue;
+            const auto at = static_cast<std::size_t>(first + i - change.from);
+            const auto part = (static_cast<float>(at) + 0.5f) / static_cast<float>(length);
+            const auto level = part * part * (3.0f - 2.0f * part);
+            output[i] = std::lerp(output[i], right.empty() ? (change.left[at] + change.right[at]) * 0.5f : change.left[at], level);
+            if (!right.empty()) right[i] = std::lerp(right[i], change.right[at], level);
+        }
+        if (first + count < change.from + length) return;
+        frame = change.resume;
+        origin = frame - live.mix.latency;
+        used_clock = live.clock;
+        used_compensation = live.mix.compensation.get();
+        entering = true;
+        change.done.store(true);
+        if (count == output.size()) return;
+        const auto next = cursor.read();
+        if (next.generation != position.generation || next.mode != TransportMode::playing) return;
+        live_offset = count;
+        render_block(live, output.subspan(count), right.empty() ? right : right.subspan(count), live.serial, next);
+        live_offset = 0;
+    }
+
     void render_block(const LivePlan& live, std::span<float> output, std::span<float> right, std::uint64_t serial,
                       TransportPosition position) noexcept {
         const auto& plan = *live.schedule;
@@ -2052,9 +2253,10 @@ private:
         continuous = true;
         used_clock = live.clock;
         // Only instruments edited in place can carry their notes into another schedule.
-        if (!discontinuous && !same_schedule)
+        if (!discontinuous && !same_schedule && !std::exchange(entering, false))
             for (const auto& track : plan.processors) if (!track.lane->in_place) track.lane->next = ~std::uint64_t{};
         if (discontinuous) {
+            entering = false;
             frame = plan.timing.frame(std::min(position.tick, plan.length)).value;
             origin = frame;
             warmup = live.mix.latency;
@@ -2146,13 +2348,13 @@ private:
             if (live.loop_frames && next_frame >= loop_end) next_frame = live.loop_start;
             auto count = std::min(playback_block, output.size() - offset);
             if (live.loop_frames) count = static_cast<std::size_t>(std::min<std::uint64_t>(count, loop_end - next_frame));
-            midi.outputs.render(plan, next_frame, count, offset, latency, output_delay.load(),
-                                live.loop_frames ? loop_end : plan.frames, discontinuous && offset == 0, live.loop_frames);
+            midi.outputs.render(plan, next_frame, count, live_offset + offset, latency, output_delay.load(),
+                                live.loop_frames ? loop_end : plan.frames, discontinuous && offset == 0, live.loop_frames, serial);
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
             if (work.shared_input) {
-                work.scratch.live_left = std::span(work.live_l).subspan(offset, count);
-                work.scratch.live_right = std::span(work.live_r).subspan(offset, count);
+                work.scratch.live_left = std::span(work.live_l).subspan(live_offset + offset, count);
+                work.scratch.live_right = std::span(work.live_r).subspan(live_offset + offset, count);
             }
             const bool valid_timing = mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
                     {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames,
