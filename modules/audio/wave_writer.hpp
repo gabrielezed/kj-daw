@@ -87,6 +87,13 @@ private:
     }
 };
 
+inline std::int32_t quantize_integer_sample(float sample, WaveSamples samples, Dither* dither) noexcept {
+    if (samples == WaveSamples::pcm16 && !dither) return static_cast<std::int32_t>(quantize_pcm16(sample));
+    const auto scale = samples == WaveSamples::pcm16 ? 32767.0 : 8388607.0;
+    const auto value = static_cast<double>(sample) * scale + (dither ? dither->next() : 0.0);
+    return static_cast<std::int32_t>(std::lround(std::clamp(value, -scale, scale)));
+}
+
 class WaveWriter {
 public:
     // `file` must expect wave_file_bytes() of the same frames.
@@ -106,13 +113,9 @@ public:
     void append(std::span<const float> left, std::span<const float> right, Dither* dither, std::stop_token stop) {
         const auto width = sample_bytes(samples_);
         reserve(left.size() * 2, width);
-        const auto scale = samples_ == WaveSamples::pcm16 ? 32767.0 : 8388607.0;
         const auto encode = [&](float sample) {
             if (samples_ == WaveSamples::float32) return put(std::bit_cast<std::uint32_t>(sample), 4, stop);
-            if (samples_ == WaveSamples::pcm16 && !dither)
-                return put(static_cast<std::uint16_t>(quantize_pcm16(sample)), 2, stop);
-            const auto value = static_cast<double>(sample) * scale + (dither ? dither->next() : 0.0);
-            put(static_cast<std::uint32_t>(std::lround(std::clamp(value, -scale, scale))), width, stop);
+            put(static_cast<std::uint32_t>(quantize_integer_sample(sample, samples_, dither)), width, stop);
         };
         for (std::size_t i = 0; i < left.size(); ++i) {
             encode(left[i]);
@@ -205,18 +208,26 @@ struct TailFollower {
     double threshold;
     std::uint64_t completed{}, sounding_end{}; // Frames written, and the frame after the last sample above the threshold.
 
-    // May shorten render.ring_end to what one file can hold.
+    // May shorten render.ring_end to what one WAV file can hold.
     TailFollower(ProductionRender& prepared, const WaveExportOptions& options, const RenderConfig& config)
         : render(prepared), tail(options.tail), keeps_tail(config.tail.value_or(!config.range)), rate(config.sample_rate),
           frames(prepared.end - prepared.start),
           // A trimmed file follows the tail down to its own threshold, another one until 16 bits cannot hold it.
           threshold(std::pow(10.0, (tail == WaveTail::trim ? options.silence_db : wave_silence_min_db) / 20.0)) {
-        const auto stride = std::uint64_t{2} * sample_bytes(options.samples);
-        const auto most = (std::numeric_limits<std::uint32_t>::max() - header_bytes(options.samples)) / stride;
-        prepared.ring_end = std::max(prepared.end, std::min(prepared.ring_end, prepared.start + most));
+        if (options.format == AudioFileFormat::wav) {
+            const auto stride = std::uint64_t{2} * sample_bytes(options.samples);
+            const auto most = (std::numeric_limits<std::uint32_t>::max() - header_bytes(options.samples)) / stride;
+            prepared.ring_end = std::max(prepared.end, std::min(prepared.ring_end, prepared.start + most));
+        }
         longest = prepared.ring_end - prepared.start;
     }
     bool ringing() const noexcept { return sounding_end && completed < sounding_end + rate * wave_ring_silence_seconds; }
+    // Frames that are already guaranteed to stay in the final file regardless of whether later audio is silent.
+    std::uint64_t guaranteed_end() const noexcept {
+        const auto hold = rate * wave_trim_hold_ms / 1000;
+        const auto sounding_keep = sounding_end ? sounding_end + hold : std::uint64_t{0};
+        return tail == WaveTail::trim ? sounding_keep : std::max(frames, sounding_keep);
+    }
 
     struct Ending { std::uint64_t frames, rung, trimmed; bool truncated; };
     Ending finish() const {

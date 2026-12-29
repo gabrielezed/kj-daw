@@ -225,14 +225,24 @@ AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderS
             return std::uint64_t{config.sample_rate} * render_max_seconds;
         }
     }();
+    std::vector<RenderTrack> chosen_tracks;
+    for (std::size_t i = 0; i < config.tracks.size(); ++i) {
+        const auto track_id = config.tracks[i];
+        if (std::ranges::find(config.tracks.begin(), config.tracks.begin() + static_cast<std::ptrdiff_t>(i), track_id) !=
+            config.tracks.begin() + static_cast<std::ptrdiff_t>(i))
+            throw Error(ErrorCode::invalid, "Duplicate track");
+        const auto found = std::ranges::find(source.project->tracks, track_id, &Track::id);
+        if (found == source.project->tracks.end()) throw Error(ErrorCode::missing, "Unknown track");
+        chosen_tracks.push_back({found->id, found->name});
+    }
     const auto bytes = budget * sizeof(std::int16_t) * (config.production_stereo ? 2 : 1);
-    if (config.range) require_render_extent(*config.range, playback_extent(*source.project));
+    if (config.range) require_render_extent(*config.range, *source.project, config.extent);
     std::scoped_lock lock(impl_->mutex);
     impl_->check();
     if (bytes > pcm_limit - impl_->pcm.load()) throw Error(ErrorCode::limit, "Audio result memory budget exhausted");
     auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::render);
     job.work.reservation = std::make_shared<Reservation>(impl_->pcm, bytes);
-    job.work.process = [source = std::move(source), config, catalog](JobWork& work, std::stop_token stop) {
+    job.work.process = [source = std::move(source), config, chosen_tracks = std::move(chosen_tracks), catalog](JobWork& work, std::stop_token stop) {
         auto signal = std::make_shared<ReferenceSignal>(render_signal(*source.project, config, catalog, stop));
         const auto frames = signal->audio.frame_count();
         const auto channels = signal->audio.channels();
@@ -241,7 +251,7 @@ AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderS
             signal->audio.sample_rate, tempo_at(source.project->tempos, signal->ticks.start),
             source.project->initial_tempo(), source.project->tempos.size() > 1,
             channels, signal->left_over_range, signal->right_over_range, signal->compensation_frames,
-            signal->effect_tail_frames, signal->effect_tail_truncated, source.checkpoint};
+            signal->effect_tail_frames, signal->effect_tail_truncated, source.checkpoint, chosen_tracks};
         work.reservation->shrink(frames * sizeof(std::int16_t) * channels);
         work.signal = std::move(signal);
         work.project = source.project;
@@ -280,6 +290,7 @@ AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::
     // Stems render the source's tick range one at a time; reserve one such render up front.
     auto stem_config = input.work.config;
     stem_config.range = input.work.signal->ticks;
+    stem_config.tracks.clear();
     std::shared_ptr<Reservation> stem_reservation;
     impl_->check();
     if (!listening.stems.empty()) {
@@ -355,7 +366,7 @@ AudioJobInfo AudioJobs::submit_table(std::string owner, std::string id, RenderSo
                                      ListeningTableRequest request) {
     if (!source.project) throw Error(ErrorCode::invalid, "Invalid render source");
     if (request.analyzers.empty()) throw Error(ErrorCode::invalid, "A table needs listening analyzers");
-    if (config.range) require_render_extent(*config.range, playback_extent(*source.project));
+    if (config.range) require_render_extent(*config.range, *source.project, config.extent);
     for (const auto track : request.tracks)
         if (std::ranges::find(source.project->tracks, track, &Track::id) == source.project->tracks.end())
             throw Error(ErrorCode::missing, "Unknown track");
@@ -433,6 +444,38 @@ AudioJobInfo AudioJobs::submit_fit(std::string owner, std::string id, std::share
         out.imbue(std::locale::classic());
         out << std::setprecision(10);
         write_fit(out, *project, fit_item(*project, request, catalog, domain, stop));
+        work.listening = std::make_shared<const std::string>(out.str());
+    };
+    return impl_->enqueue(std::move(job));
+}
+
+AudioJobInfo AudioJobs::submit_fit_candidates(std::string owner, std::string id, std::shared_ptr<const Project> project, SampleSource source,
+                                              FitCandidatesRequest request, ProcessorDomain* domain) {
+    if (!project) throw Error(ErrorCode::invalid, "Invalid comparison source");
+    if (request.assets.empty()) throw Error(ErrorCode::invalid, "Choose at least one recording to compare");
+    if (request.assets.size() > fit_max_candidates)
+        throw Error(ErrorCode::limit, "Compare at most " + std::to_string(fit_max_candidates) + " recordings at once");
+    if (request.start.value < 0 || request.start.value >= max_tick)
+        throw Error(ErrorCode::invalid, "Invalid start tick");
+    if (request.milli_bpm && (request.milli_bpm < min_tempo || request.milli_bpm > max_tempo))
+        throw Error(ErrorCode::invalid, "Tempo must lie between 10 and 999 BPM, or be 0 for the confirmed one");
+    for (const auto track_id : request.base)
+        if (std::ranges::find(project->tracks, track_id, &Track::id) == project->tracks.end())
+            throw Error(ErrorCode::missing, "Unknown track");
+    source.asset = {};
+    source.region = {};
+    const DeviceCatalog catalog(devices_);
+    std::scoped_lock lock(impl_->mutex);
+    impl_->check();
+    auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
+    job.info.listening_key = "fitCandidates";
+    job.info.sample = std::move(source);
+    job.expires = job.admitted + table_lifetime;
+    job.work.process = [project = std::move(project), request = std::move(request), catalog, domain](JobWork& work, std::stop_token stop) {
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        out << std::setprecision(10);
+        write_fit_candidates(out, *project, fit_candidates(*project, request, catalog, domain, stop));
         work.listening = std::make_shared<const std::string>(out.str());
     };
     return impl_->enqueue(std::move(job));

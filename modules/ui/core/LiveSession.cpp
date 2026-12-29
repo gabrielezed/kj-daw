@@ -252,6 +252,12 @@ var describe_render(const RenderDescription& render) {
         result.getDynamicObject()->setProperty("preClampOverRangeByChannel",
             object({{"left", number(render.left_over_range)}, {"right", number(render.right_over_range)}}));
     }
+    if (!render.tracks.empty()) {
+        juce::Array<var> chosen_tracks;
+        for (const auto& chosen : render.tracks)
+            chosen_tracks.add(object({{"id", number(chosen.id.value)}, {"name", utf8(chosen.name)}}));
+        result.getDynamicObject()->setProperty("tracks", chosen_tracks);
+    }
     return result;
 }
 
@@ -295,8 +301,9 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
     if (!include_result || job.state != AudioJobState::completed) return result;
     if (job.render) out->setProperty("render", describe_render(*job.render));
     if (job.sample) {
-        auto source = object({{"kind", job.sample->region.value ? "region" : "asset"}, {"session", juce::String(job.sample->session)},
-            {"revision", number(job.sample->base_revision)}, {"assetId", number(job.sample->asset.value)}});
+        auto source = object({{"kind", job.sample->region.value ? "region" : job.sample->asset.value ? "asset" : "candidates"},
+            {"session", juce::String(job.sample->session)}, {"revision", number(job.sample->base_revision)}});
+        if (job.sample->asset.value) source.getDynamicObject()->setProperty("assetId", number(job.sample->asset.value));
         if (job.sample->region.value) source.getDynamicObject()->setProperty("regionId", number(job.sample->region.value));
         out->setProperty("source", source);
     }
@@ -484,6 +491,7 @@ struct LiveSession::Request {
     AudioAssetId asset;
     std::optional<SamplePage> phrases, cuts;
     FitRequest fit;
+    FitCandidatesRequest fit_candidates_req;
     ChannelRenderRequest bounce;
     RenderPlacement placement;
     std::optional<std::string> section; // Named range, resolved against the project that is rendered.
@@ -582,13 +590,15 @@ struct LiveSession::Request {
         return next_word(record);
     }
 
-    // Optional words in a fixed order: sample format, dither, tail, its threshold after trim, and solo.
+    // Optional words in a fixed order: sample format, dither, tail, its threshold after trim, solo, file format and quality.
     void read_wave_options(Record& record, std::string word) {
         auto& wave_options = track_options.wave;
         wave_options.measure = true;
+        bool set_samples{};
         const auto next = [&] { word = next_word(record); };
         if (word.starts_with("pcm") || word.starts_with("float")) {
             wave_options.samples = parse_wave_samples(word);
+            set_samples = true;
             next();
         }
         if (word == "dither") {
@@ -601,11 +611,16 @@ struct LiveSession::Request {
             next();
             return true;
         };
-        const auto threshold = [&word] { return word.starts_with('-') || (!word.empty() && word.front() >= '0' && word.front() <= '9'); };
-        if (!take_solo() && !word.empty() && !threshold()) {
+        const auto is_file_format = [](std::string_view token) {
+            return token == "wav" || token == "flac" || token == "ogg" || token == "mp3";
+        };
+        const auto number_token = [](std::string_view token) {
+            return token.starts_with('-') || (!token.empty() && token.front() >= '0' && token.front() <= '9');
+        };
+        if (!take_solo() && !word.empty() && !number_token(word) && !is_file_format(word)) {
             wave_options.tail = parse_wave_tail(word);
             next();
-            if (wave_options.tail == WaveTail::trim && threshold()) {
+            if (wave_options.tail == WaveTail::trim && number_token(word)) {
                 Record value(word);
                 wave_options.silence_db = value.integer<int>();
                 value.end();
@@ -613,8 +628,24 @@ struct LiveSession::Request {
             }
             take_solo();
         }
-        if (threshold()) throw Error(ErrorCode::invalid, "silenceDb requires tail trim");
+        if (is_file_format(word)) {
+            wave_options.format = parse_audio_file_format(word);
+            next();
+            if (number_token(word)) {
+                Record value(word);
+                if (wave_options.format == AudioFileFormat::mp3) wave_options.bitrate_kbps = value.integer<unsigned>();
+                else wave_options.quality = value.integer<int>();
+                value.end();
+                next();
+            }
+        }
+        if (number_token(word))
+            throw Error(ErrorCode::invalid, "silenceDb requires tail trim, quality requires fileFormat ogg, and bitrateKbps requires fileFormat mp3");
         if (!word.empty()) throw Error(ErrorCode::format, "Unexpected export option");
+        if (set_samples && wave_options.format == AudioFileFormat::ogg)
+            throw Error(ErrorCode::invalid, "OGG Vorbis ignores sampleFormat; omit it and use quality 0 to 10");
+        if (set_samples && wave_options.format == AudioFileFormat::mp3)
+            throw Error(ErrorCode::invalid, "MP3 ignores sampleFormat; omit it and use bitrateKbps 128, 192, 256 or 320");
         validate_wave_options(wave_options, true);
     }
 
@@ -896,6 +927,10 @@ struct LiveSession::Request {
                 audio_id = header.word();
                 if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid script run ID");
             }
+            if (header.more()) {
+                if (header.word() != "tracks") throw Error(ErrorCode::format, "Expected tracks");
+                render_config.tracks = read_tracks(header, listening_table_max_rows);
+            }
         } else if (method == analysis_tracks) {
             base = header.integer<Revision>();
             render_config.sample_rate = header.integer<unsigned>();
@@ -942,6 +977,27 @@ struct LiveSession::Request {
             if (fit.milli_bpm && (fit.milli_bpm < min_tempo || fit.milli_bpm > max_tempo))
                 throw Error(ErrorCode::invalid, "Tempo must lie between 10 and 999 BPM, or be 0 for the confirmed one");
             if (header.more()) fit.base = read_tracks(header, listening_table_max_rows);
+        } else if (method == analysis_fit_candidates) {
+            base = header.integer<Revision>();
+            fit_candidates_req.start = {header.integer<std::int64_t>()};
+            if (fit_candidates_req.start.value < 0 || fit_candidates_req.start.value >= max_tick)
+                throw Error(ErrorCode::invalid, "Invalid start tick");
+            fit_candidates_req.milli_bpm = header.integer<unsigned>();
+            if (fit_candidates_req.milli_bpm && (fit_candidates_req.milli_bpm < min_tempo || fit_candidates_req.milli_bpm > max_tempo))
+                throw Error(ErrorCode::invalid, "Tempo must lie between 10 and 999 BPM, or be 0 for the confirmed one");
+            {
+                std::istringstream assets_stream(header.word());
+                for (std::string token_id; std::getline(assets_stream, token_id, ',');) {
+                    Record asset_field(token_id);
+                    const AudioAssetId candidate_asset{asset_field.integer<std::uint64_t>()};
+                    asset_field.end();
+                    if (fit_candidates_req.assets.size() == fit_max_candidates)
+                        throw Error(ErrorCode::limit, "Compare at most " + std::to_string(fit_max_candidates) + " recordings at once");
+                    fit_candidates_req.assets.push_back(candidate_asset);
+                }
+                if (fit_candidates_req.assets.empty()) throw Error(ErrorCode::format, "Expected asset IDs");
+            }
+            if (header.more()) fit_candidates_req.base = read_tracks(header, listening_table_max_rows);
         } else if (method == bounce_submit) {
             base = header.integer<Revision>();
             placement.channel = bounce.channel = header.integer<std::uint64_t>();
@@ -1382,12 +1438,19 @@ var peak_decibels(double peak) { return decibels(peak > 0 ? std::optional{20 * s
 // The files of a track export, and what they are to the mix.
 void describe_tracks(juce::DynamicObject& out, const TrackExportResult& result) {
     const auto& wave = result.options.wave;
-    out.setProperty("format", object({{"sampleRateHz", int(result.sample_rate)}, {"channels", 2},
-        {"samples", std::string(wave_samples_name(wave.samples)).c_str()}, {"dither", wave.dither}}));
+    auto fmt = object({{"fileFormat", std::string(audio_file_format_name(wave.format)).c_str()},
+        {"sampleRateHz", int(result.sample_rate)}, {"channels", 2},
+        {"samples", std::string(wave_samples_name(wave.samples)).c_str()}, {"dither", wave.dither}});
+    if (wave.format == AudioFileFormat::ogg)
+        fmt.getDynamicObject()->setProperty("quality", wave.quality.value_or(vorbis_quality_default));
+    if (wave.format == AudioFileFormat::mp3)
+        fmt.getDynamicObject()->setProperty("bitrateKbps", int(wave.bitrate_kbps.value_or(mp3_bitrate_default_kbps)));
+    out.setProperty("format", fmt);
     out.setProperty("frameCount", number(result.frames));
     out.setProperty("durationSeconds", static_cast<double>(result.frames) / result.sample_rate);
     out.setProperty("trimmedFrames", number(result.trimmed_frames));
     out.setProperty("effectTailTruncated", result.effect_tail_truncated);
+    out.setProperty("measurementsStage", std::string(result.measurements_stage).c_str());
     out.setProperty("clippedSamples", number(result.clipped_samples()));
     out.setProperty("addsUpToMix", result.plan.adds_up_to_mix);
     juce::Array<var> files, skipped;
@@ -1395,7 +1458,8 @@ void describe_tracks(juce::DynamicObject& out, const TrackExportResult& result) 
     for (const auto& file : result.plan.files)
         files.add(object({{"fileName", utf8(file.file_name)}, {"channelId", number(file.channel)}, {"kind", kind(file.group)},
             {"effects", file.before ? "before" : "after"}, {"peakDbfs", peak_decibels(file.peak)},
-            {"clippedSamples", number(wave.samples == WaveSamples::float32 ? 0 : file.over_range)}}));
+            {"clippedSamples", number(wave.format == AudioFileFormat::ogg || wave.format == AudioFileFormat::mp3 ||
+                                      wave.samples == WaveSamples::float32 ? 0 : file.over_range)}}));
     for (const auto& skip : result.plan.skipped)
         skipped.add(object({{"channelId", number(skip.channel)}, {"kind", kind(skip.group)}, {"reason", std::string(skip.reason).c_str()}}));
     out.setProperty("files", files);
@@ -1560,13 +1624,21 @@ void LiveSession::advance_export() {
         record_outcome(file_outcomes, {finished.id, finished.owner, "completed", {}, {}, std::move(result)});
         return;
     }
-    out.setProperty("format", object({{"sampleRateHz", int(task.result.sample_rate)}, {"channels", int(task.result.channels)},
-        {"samples", std::string(wave_samples_name(task.result.options.samples)).c_str()}, {"dither", task.result.options.dither}}));
+    const auto& wave = task.result.options;
+    auto fmt = object({{"fileFormat", std::string(audio_file_format_name(wave.format)).c_str()},
+        {"sampleRateHz", int(task.result.sample_rate)}, {"channels", int(task.result.channels)},
+        {"samples", std::string(wave_samples_name(wave.samples)).c_str()}, {"dither", wave.dither}});
+    if (wave.format == AudioFileFormat::ogg)
+        fmt.getDynamicObject()->setProperty("quality", wave.quality.value_or(vorbis_quality_default));
+    if (wave.format == AudioFileFormat::mp3)
+        fmt.getDynamicObject()->setProperty("bitrateKbps", int(wave.bitrate_kbps.value_or(mp3_bitrate_default_kbps)));
+    out.setProperty("format", fmt);
     out.setProperty("frameCount", number(task.result.frames));
     out.setProperty("durationSeconds", static_cast<double>(task.result.frames) / task.result.sample_rate);
     out.setProperty("wholeRenderPreClampOverRangeSamples", number(task.result.left_over_range + task.result.right_over_range));
     out.setProperty("effectTailFrames", number(task.result.effect_tail_frames));
     out.setProperty("effectTailTruncated", task.result.effect_tail_truncated);
+    out.setProperty("measurementsStage", std::string(task.result.measurements_stage).c_str());
     const auto peak = std::max(task.result.left_peak, task.result.right_peak);
     out.setProperty("trimmedFrames", number(task.result.trimmed_frames));
     out.setProperty("peakDbfs", peak_decibels(peak));
@@ -2690,17 +2762,21 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
         if (extent.value == 0) throw LiveError{"empty", "The project has nothing to export"};
         const auto rate = request->config.sample_rate;
         if (rate < render_min_rate || rate > render_max_rate) throw Error(ErrorCode::invalid, "Unsupported sample rate");
+        validate_wave_options(request->options.wave, true, rate);
         auto& range = request->config.range;
         if (r.section) range = section_range(*request->project, *r.section);
         if (range) {
             if (range->start.value < 0 || range->end <= range->start) throw Error(ErrorCode::invalid, "Invalid export range");
-            require_render_extent(*range, extent);
+            require_render_extent(*range, *request->project);
         }
         const auto bar_at = [&](Tick tick) { return "bar " + std::to_string(state.meter().position(tick).bar); };
+        const char* file_type_label = request->options.wave.format == AudioFileFormat::flac ? "FLAC" :
+                                      request->options.wave.format == AudioFileFormat::ogg ? "OGG Vorbis" :
+                                      request->options.wave.format == AudioFileFormat::mp3 ? "MP3" : "WAV";
         request->info.content = (r.section ? "Section \"" + *r.section + "\"" : range ? std::string("Part of the arrangement")
                                                                                      : std::string("Whole arrangement")) +
             (range ? ", from " + bar_at(range->start) + " to " + bar_at({range->end.value - 1}) : "") +
-            ", stereo WAV at " + std::to_string(rate) + " Hz, " + describe_wave_options(request->options.wave);
+            ", stereo " + file_type_label + " at " + std::to_string(rate) + " Hz, " + describe_wave_options(request->options.wave);
         if (r.method == export_tracks) {
             const auto plan = plan_track_export(*request->project, request->options);
             request->info.files = plan.files.size();
@@ -2714,7 +2790,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
         if (!request->info.new_folder) AtomicFolder::target(request->info.path);
     } else {
         const bool saving = r.method == project_save_as;
-        const auto name = output_file_name(r.name_arg, saving ? ".kj" : ".wav");
+        const auto name = output_file_name(r.name_arg, saving ? ".kj" : audio_file_extension(request->options.wave.format));
         propose(*request, saving ? name.substr(0, name.rfind('.')) : state.display_name(),
                 [&](const auto& folder) { return available_output(folder, name); });
     }
@@ -2805,7 +2881,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 {"maxTableRows", int(listening_table_max_rows)}, {"maxTableSections", int(listening_table_max_sections)},
                 {"maxTableCells", int(listening_table_max_cells)}, {"maxTableSeconds", int(wave_export_max_seconds)},
                 {"maxAssetSeconds", int(sample_analysis_max_seconds)}, {"maxAssetSegments", int(sample_analysis_max_segments)},
-                {"maxAssetCuts", int(sample_analysis_max_cuts)}})},
+                {"maxAssetCuts", int(sample_analysis_max_cuts)}, {"maxFitCandidates", int(fit_max_candidates)}})},
             {"listening", listening_discovery()},
             {"checkpointRequires", scope_list(project_read | scope_for("history.read") | audio_render_scope)},
             {"candidateRequires", scope_list(project_read | project_write | audio_render_scope)}}));
@@ -2813,7 +2889,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
     const auto& owner = grant.client.ticket;
     const auto kind = r.method < analysis_submit ? AudioJobKind::render : AudioJobKind::analysis;
     if (r.method == render_submit || r.method == analysis_submit || r.method == analysis_tracks ||
-        r.method == analysis_asset || r.method == analysis_fit) {
+        r.method == analysis_asset || r.method == analysis_fit || r.method == analysis_fit_candidates) {
         if (r.candidate && !(grant.scopes & project_write))
             throw missing_scope("project.write", grant.scopes, "Candidate validation requires project.write");
         if ((!r.stem_tracks.empty() || r.method == analysis_tracks) && !(grant.scopes & audio_render_scope))
@@ -2891,6 +2967,10 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
                 admitted = audio.submit_fit(owner, platform::LocalPipe::random_id(), state.view.project, {session_id, r.base, {}},
                                             r.fit, &transport.domain());
+            } else if (r.method == analysis_fit_candidates) {
+                if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+                admitted = audio.submit_fit_candidates(owner, platform::LocalPipe::random_id(), state.view.project,
+                                                       {session_id, r.base, {}}, r.fit_candidates_req, &transport.domain());
             } else {
                 auto listening = r.listening;
                 auto config = r.analysis_config;

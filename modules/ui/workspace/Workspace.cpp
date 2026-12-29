@@ -3457,7 +3457,7 @@ void Workspace::start_render() {
             render_panel->follow(task);
         return;
     }
-    const auto file_name = output_file_name(render_panel->file_name().toStdString(), ".wav");
+    const auto file_name = output_file_name(render_panel->file_name().toStdString(), audio_file_extension(chosen.options.format));
     const auto path = chosen.existing == RenderSettings::Existing::number ? available_output(folder, file_name)
         : folder / std::filesystem::path(std::u8string(file_name.begin(), file_name.end()));
     const auto destination = select_wave_destination(path, state.path);

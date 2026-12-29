@@ -175,7 +175,8 @@ TickRange channel_render_range(const Project& project, const ChannelRenderReques
     if (played.empty()) throw Error(ErrorCode::invalid, "There is nothing to render on this channel");
     const auto ticks = request.range.value_or(TickRange{played.start, std::min(played.end, extent)});
     if (ticks.start.value < 0 || ticks.end <= ticks.start) throw Error(ErrorCode::invalid, "Invalid tick range");
-    require_render_extent(ticks, extent);
+    if (request.range) require_render_extent(ticks, project);
+    else require_render_extent(ticks, extent);
     const TempoIndex timing{project.tempos, request.sample_rate};
     const auto frames = timing.frame(ticks.end).value - timing.frame(ticks.start).value;
     if (!frames) throw Error(ErrorCode::invalid, "Render range must contain at least one frame");
@@ -194,7 +195,7 @@ ChannelRender render_channel(const Project& source, const ChannelRenderRequest& 
     const auto most = free_frames(source);
     const auto project = isolate(source, request);
     RenderConfig config{request.sample_rate, result.ticks, true, request.domain, request.tail};
-    config.extent = playback_extent(source);
+    config.extent = std::max(playback_extent(source), result.ticks.end);
     const auto render = prepare_production_render(project, config, devices, false, stop);
     const auto channels = render.plan.tracks.size(), groups = render.mix.groups.size();
 
