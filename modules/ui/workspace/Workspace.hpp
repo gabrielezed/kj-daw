@@ -22,6 +22,7 @@
 #include "SettingsPanel.hpp"
 #include "RelationsPanel.hpp"
 #include "Versions.hpp"
+#include "../components/SongSwitch.hpp"
 #include "../components/DropHint.hpp"
 #include "../core/Autosaver.hpp"
 #include "../core/RecentFiles.hpp"
@@ -312,6 +313,9 @@ private:
     void show_versions();
     void show_relations();
     void refresh_versions();
+    void select_variant(const std::string& name);
+    // The version left behind keeps the working state, and the musician goes on with a copy. Without a name it gets a free one.
+    bool try_variant(std::string name = {});
     bool version_action(const std::function<void(ProjectStorage&)>& action);
     void change_music(ProjectStorage&, const std::string& checkpoint, MusicOrigin to, const std::string& reason, const std::string& step);
     EditorSession fx_session;
@@ -473,6 +477,9 @@ private:
     juce::TextButton production_button{"Production"}, mixing{"Mixing"}, instruments_button{"Instruments"},
         rack_button{"Rack"}, notes_button{"Notes"};
     juce::Label project_title, playback_target;
+    SongSwitch song_switch{theme};
+    juce::Rectangle<int> title_area; // Shared by the project name and the switch.
+    void place_title();
     int lower_height{default_editor_height};
     // UX-006: the Piano Roll opens large and the docked mixer steps aside until it closes.
     bool piano_open{};
