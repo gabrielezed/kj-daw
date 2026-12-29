@@ -1,6 +1,8 @@
 #include <kj/midi_routing.hpp>
 #include <kj/midi_schedule.hpp>
 #include <kj/track_export.hpp>
+#include <complex>
+#include <numbers>
 #include <kj/live_midi.hpp>
 #include <kj/api.hpp>
 #include <kj/combine.hpp>
@@ -207,6 +209,47 @@ TEST_CASE("Live input sounds on empty prepared and retained tracks through the p
         for (int i = 0; i < 300; ++i) block();
         CHECK_FALSE(capture.events().empty());
         CHECK_FALSE(block());
+    }
+}
+
+// #254: a third and a sixth key on the computer keyboard sound beside the first ones.
+TEST_CASE("Six keys that are held together all sound", "[audio][live-midi]") {
+    const auto catalog = make_application_devices();
+    const auto scratch = std::make_unique<MixScratch>();
+    constexpr std::array<std::uint8_t, 6> chord{48, 52, 55, 57, 59, 62};
+    for (const std::string type : {"kj.poly-synth", "kj.wave-synth"}) {
+        CAPTURE(type);
+        Session session{Project{"Monitor", 120000, 1, {}}, catalog};
+        const auto initial = session.commit(0, std::array<Command, 1>{AddTrack{"Keys"}}).state;
+        const auto id = initial.project->tracks.front().id;
+        const auto version = session.commit(initial.revision, std::array<Command, 1>{AssignInstrument{id, type}}).state;
+        // Plays the first `count` keys and returns how strong the pitch of each key is.
+        const auto strengths = [&](std::size_t count) {
+            LiveMonitor monitor(*version.project, id, 48000, catalog, nullptr);
+            auto bus = std::make_unique<LiveInputs>();
+            for (std::size_t i = 0; i < count; ++i) REQUIRE(bus->queues[1].push(message({0x90, chord[i], 100})));
+            std::vector<double> heard;
+            for (int block = 0; block < 50; ++block) {
+                std::array<float, 512> l{}, r{};
+                monitor.render(*bus, 100000, *scratch, l, r);
+                heard.insert(heard.end(), l.begin(), l.end());
+            }
+            std::array<double, chord.size()> result{};
+            for (std::size_t i = 0; i < chord.size(); ++i) {
+                const auto turn = 2 * std::numbers::pi * 440 * std::pow(2.0, (chord[i] - 69) / 12.0) / 48000;
+                std::complex<double> sum{};
+                for (std::size_t n = 0; n < heard.size(); ++n)
+                    sum += heard[n] * (1 - std::cos(2 * std::numbers::pi * static_cast<double>(n) / static_cast<double>(heard.size()))) * std::polar(1.0, -turn * static_cast<double>(n));
+                result[i] = std::abs(sum) / static_cast<double>(heard.size());
+            }
+            return result;
+        };
+        const auto all = strengths(chord.size());
+        for (std::size_t i = 0; i < chord.size(); ++i) {
+            CAPTURE(i);
+            CHECK(all[i] > 0.001);
+            CHECK(all[i] > 4 * strengths(i)[i]); // Its own pitch, and not an overtone of the keys below it.
+        }
     }
 }
 

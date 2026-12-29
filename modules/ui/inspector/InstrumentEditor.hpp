@@ -1,6 +1,5 @@
 #pragma once
 
-#include "../components/CloseButton.hpp"
 #include "../components/TimeGrid.hpp"
 #include "../components/PresetButton.hpp"
 #include "../components/RestartSwitch.hpp"
@@ -9,6 +8,7 @@
 #include "../core/Text.hpp"
 #include "../transport/DeviceHosting.hpp"
 #include "../core/WorkspaceState.hpp"
+#include "BindAudio.hpp"
 #include "DeviceControl.hpp"
 #include "DevicePanel.hpp"
 #include "SourceAnalysis.hpp"
@@ -23,15 +23,14 @@ class InstrumentEditor final : public juce::Component {
 public:
     InstrumentEditor(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
         setTitle("Track instrument");
-        addChildComponent(restart_button);
+        tools.arrange = [this] { arrange_tools(); };
+        tools.addChildComponent(restart_button);
         restart_button.setTitle("Restart instrument");
         restart_button.onClick = [this] {
             const auto record = fault;
             if (record && record->restartable && restart) restart(*record);
         };
-        addAndMakeVisible(close_button);
-        close_button.onClick = [this] { if (dismissed) dismissed(); };
-        addChildComponent(tag);
+        tools.addChildComponent(tag);
         tag.onClick = [this] {
             const auto& tracks = state.view.project->tracks;
             const auto found = std::ranges::find(tracks, track, &Track::id);
@@ -169,7 +168,7 @@ public:
             return entry.channel == track.value && !entry.slot.value && *entry.reason;
         });
         if (item == records.end()) {
-            if (!fault) return;
+            if (!fault) return announce();
             fault.reset();
             restart_button.setVisible(false);
         } else {
@@ -180,7 +179,7 @@ public:
             restart_button.setTooltip(juce::String(item->reason) + ". Restart from the last committed settings.");
         }
         tag.setVisible(taggable && !fault);
-        repaint(0, 0, getWidth(), 42);
+        announce();
     }
 
     void show(TrackId id) {
@@ -278,6 +277,7 @@ public:
             if (const auto* value = device_value(effective, field->descriptor.id)) field->update(*value);
         }
         if (panel && provider) panel->show(effective);
+        announce();
         resized();
         repaint();
     }
@@ -319,10 +319,6 @@ public:
 
     void resized() override {
         auto bounds = getLocalBounds().reduced(12);
-        auto top = bounds.removeFromTop(30);
-        close_button.setBounds(top.removeFromRight(CloseButton::size).withHeight(CloseButton::size).translated(4, -4));
-        tag.setBounds(top.withTrimmedRight(6).removeFromRight(tag_width()).withHeight(25).translated(0, -4));
-        restart_button.setBounds(top.withTrimmedRight(6).removeFromRight(108).withHeight(25).translated(0, -4));
         auto heading = bounds.removeFromTop(28);
         for (auto offer = offers.rbegin(); offer != offers.rend(); ++offer) {
             (*offer)->control->setBounds(heading.removeFromRight(offer_width));
@@ -362,12 +358,13 @@ public:
 
     void paint(juce::Graphics& g) override {
         g.fillAll(theme.colors.panel);
-        text(g, fault ? juce::String(fault->reason) : title, {12, 0, getWidth() - 12 - (fault ? 156 : tag.isVisible() ? 48 + tag_width() : 42), 38},
-             fault ? theme.colors.danger : theme.colors.ink, 14, true);
     }
 
+    // The label and the Restart switch, for the title bar of the panel around the editor.
+    juce::Component& title_tools() noexcept { return tools; }
+    std::function<void(const juce::String& title, bool fault)> titled; // What that bar says.
+
     std::function<bool(const InstrumentProvider*)> has_original;
-    std::function<void()> dismissed; // The X. Escape and a click outside belong to the box around the panel.
     std::function<void(TrackId)> open_original;
     std::function<std::vector<MidiOutputRoute>()> midi_outputs;
     std::function<std::vector<MidiRoute>()> midi_inputs;
@@ -456,7 +453,7 @@ private:
         std::function<void(std::vector<DeviceParameter>)> run;
     };
     static constexpr int offer_width = 190;
-    static constexpr int row_height = 30, marker_height = 176, cell_width = 76, cell_height = 98, gap = 8, chrome_height = 188;
+    static constexpr int row_height = 30, marker_height = 176, cell_width = 76, cell_height = 98, gap = 8, chrome_height = 186;
     // Instruments and offers use IDs 1..N in list order; the audio-only choice sits outside that range.
     static constexpr int audio_only_item = 1 << 20;
     int item_count{};
@@ -473,10 +470,22 @@ private:
     std::vector<MidiRoute> routes, port_list;
     juce::ComboBox type;
     juce::TextButton reset{"Reset Defaults"}, preview{"Audition"};
-    CloseButton close_button{theme};
+    struct Tools final : juce::Component {
+        Tools() { setInterceptsMouseClicks(false, true); }
+        void resized() override { arrange(); }
+        std::function<void()> arrange;
+    };
     TagButton tag{theme}; // The label, or the last preset without one.
+    Tools tools;          // Holds the tag and the Restart switch, so it goes before them.
     bool taggable{};
-    int tag_width() const { return std::min(220, getWidth() / 2 - 24); }
+    void arrange_tools() {
+        const auto area = tools.getLocalBounds();
+        tag.setBounds(area.withLeft(std::max(0, area.getWidth() - 220)));
+        restart_button.setBounds(area.withLeft(std::max(0, area.getWidth() - 108)));
+    }
+    void announce() {
+        if (titled) titled(fault ? juce::String(fault->reason) : title, fault.has_value());
+    }
     PresetButton presets{state, theme};
     ControlPanels rows{theme};
     juce::Viewport scroll;
@@ -590,8 +599,11 @@ private:
             field.control.setTitle(label);
             field.control.onChange = [this, &field] {
                 const auto choice = field.control.getSelectedId();
-                if (choice > 0) apply(BindDeviceAudio{track, std::string(field.descriptor.id),
-                    choice == 1 ? AudioAssetId{} : field.choices[static_cast<std::size_t>(choice - 2)]});
+                const auto& tracks = state.view.project->tracks;
+                const auto owner = std::ranges::find(tracks, track, &Track::id);
+                if (choice > 0 && owner != tracks.end())
+                    commit(bind_audio(state.devices, *owner, field.descriptor, choice == 1 ? AudioAssetId{} : field.choices[static_cast<std::size_t>(choice - 2)]),
+                           state.view.revision);
             };
             if (!dedicated) {
                 rows.addAndMakeVisible(field.label);

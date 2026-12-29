@@ -125,7 +125,7 @@ func (w *worker) refresh(ctx context.Context) live.Error {
 			if e != nil {
 				return e
 			}
-			if data["historyVersion"] != json.Number("1") {
+			if data["historyVersion"] != live.HistoryVersion {
 				return w.client.Version()
 			}
 			for _, raw := range list(data["operations"]) {

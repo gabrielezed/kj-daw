@@ -16,6 +16,7 @@
 #include <chrono>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <thread>
 
@@ -758,6 +759,8 @@ public:
     // ADR-122: the next project is another version of the song. When it is played, it takes over with the notes that
     // already sound. Off again when the version did not change after all.
     void expect_version(bool value = true) { version_expected = value; }
+    // Time to start devices again that the plain handoff would keep. Beyond it, waiting costs more than a cut note.
+    std::chrono::microseconds warm_startup{std::chrono::seconds(2)};
 
     void update(std::shared_ptr<const Project> project) {
         if (closing) return;
@@ -857,7 +860,8 @@ public:
             std::optional<MixPlan> warmed;
             std::unique_ptr<Changeover> changeover;
             const auto warm = version_expected && !reuse && same_output && running() && !pattern && !extension && !substitute &&
-                !recording_request && !take.current() && !pass && !counting() && can_warm(*project);
+                !recording_request && !take.current() && !pass && !counting() &&
+                can_warm(*project, prepared->tempos == project->tempos && prepared->meters == project->meters);
             if (reuse) schedule = current->schedule;
             else if (warm || uses_processor_effects(*project, devices) || std::ranges::any_of(project->tracks, [this](const Track& track) {
                 const auto* provider = devices.resolve(track.instrument);
@@ -868,7 +872,9 @@ public:
                     // Unchanged devices keep running and move to the new schedule. A timing change needs fresh ones.
                     auto bindings = hosts.prepare(*project, current && !timing_rebuild ? &current->mix : nullptr, rate);
                     // A version starts devices of its own, because the running ones play until it takes over.
-                    if (warm) for (auto& binding : bindings) binding.lane.reset();
+                    const auto ahead = warm && std::accumulate(bindings.begin(), bindings.end(), std::chrono::microseconds{},
+                        [](auto sum, const ProcessorBinding& b) { return sum + (b.health && b.lane ? b.lane->startup : decltype(sum){}); }) <= warm_startup;
+                    if (ahead) for (auto& binding : bindings) binding.lane.reset();
                     // Continue the last admitted schedule until its replacement is complete. While stopped it
                     // stays only to keep the devices the replacement adopts.
                     if (current && !running() && std::ranges::none_of(bindings, [](const auto& b) { return b.lane != nullptr; })) {
@@ -876,13 +882,19 @@ public:
                         prepared.reset();
                     }
                     pending = std::make_unique<Preparation>(audible, preview_pattern, loop, rate, devices, processors, requested,
-                                                            std::move(bindings), extension, false, recording_track, warm ? &cursor : nullptr);
+                                                            std::move(bindings), extension, false, recording_track, ahead ? &cursor : nullptr);
                     pending->project = project;
                     last_error = "Preparing instrument playback";
                     plan_failed = false;
                     return;
                 }
                 if (!pending->done.load() || pending->worker.get_stop_token().stop_requested()) return;
+                if (pending->failure && pending->playing) {
+                    // Both versions together may not fit where one does. The plain handoff needs fewer devices.
+                    pending.reset();
+                    version_expected = false;
+                    return;
+                }
                 if (warm && pending->warm && pending->warm->ready) {
                     auto& start = *pending->warm;
                     const auto from = current->schedule->timing.frame(start.at).value;
@@ -915,11 +927,11 @@ public:
                 repeats ? schedule->timing.frame(recording_scope.to).value - loop_start : 0;
             if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
             auto mix = warmed ? std::move(*warmed) : prepare_mix(*project, *schedule, pattern != nullptr, &live_compensation_pool());
-            // ADR-065: a schedule with the same clock that keeps an instrument edited in place takes over without a restart.
+            // ADR-065: a schedule with the same clock that keeps such an instrument takes over without a restart.
             const auto continues = reuse || (same_output && current->loop_frames == loop_frames && current->loop_start == loop_start && current->pattern == preview_pattern && current->loop == loop &&
                 prepared->tempos == project->tempos && prepared->meters == project->meters &&
                 std::ranges::any_of(schedule->processors, [&](const ProcessorTrack& track) {
-                    return track.lane->in_place && std::ranges::find(current->schedule->processors, track.lane, &ProcessorTrack::lane) !=
+                    return track.lane->keeps_notes && std::ranges::find(current->schedule->processors, track.lane, &ProcessorTrack::lane) !=
                                                    current->schedule->processors.end();
                 }));
             // Same channels and delay layout: keep the running delay lines so the change stays continuous.
@@ -1702,8 +1714,9 @@ private:
 
     private:
         // The first frame from which the notes that sound at `now` and the tails of effects are complete.
-        static std::uint64_t first_sounding(const PlaybackPlan& plan, std::uint64_t now) {
-            const auto tail = std::clamp<std::uint64_t>(plan.effect_tail, plan.rate / 2, std::uint64_t{plan.rate} * playback_effect_tail_seconds);
+        static std::uint64_t first_sounding(const PlaybackPlan& plan, std::uint64_t now, bool isolated) {
+            const auto tail = std::clamp<std::uint64_t>(plan.effect_tail, plan.rate / 2,
+                std::uint64_t{plan.rate} * (isolated ? 2 : playback_effect_tail_seconds)); // Plug-ins often report an endless tail.
             auto first = now - std::min(now, tail);
             const auto note = [&](std::uint64_t begin, std::uint64_t end) { if (begin <= now && end > now) first = std::min(first, begin); };
             for (const auto& voice : plan.voices) note(voice.begin, voice.tail_end);
@@ -1724,28 +1737,51 @@ private:
             const auto started = std::chrono::steady_clock::now();
             const auto margin = std::uint64_t{rate} / 8 << start.attempts;
             const auto now = [&] { return plan.timing.frame(std::min(playing->read().tick, plan.length)).value; };
+            std::vector<const ProcessorLane*> isolated;
+            const auto add = [&](const ProcessorLane& lane) {
+                if (lane.monitor) isolated.push_back(&lane);
+                return lane.instance != nullptr;
+            };
+            for (const auto& track : plan.processors) if (!add(*track.lane)) return;
+            for (const auto& lane : plan.effect_lanes) if (!add(*lane)) return;
+            const auto misses = [&] {
+                std::uint64_t sum = 0;
+                for (const auto* lane : isolated) sum += lane->instance->health().underruns + lane->instance->processing_failed();
+                return sum;
+            };
+            const auto missed = misses();
             const auto render = [&](std::span<float> left, std::span<float> right) {
+                // There is no callback to keep up with. A plug-in that needs longer than this does not catch up.
+                start.scratch->deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
                 std::ranges::fill(left, 0.0f);
                 std::ranges::fill(right, 0.0f);
                 const bool valid = mix_stereo(plan, start.mix, start.frame, left, right, *start.scratch);
                 start.frame += left.size();
-                return valid;
+                return valid && misses() == missed;
             };
             std::array<float, playback_block> left, right;
             if (!start.started) {
                 start.started = true;
-                start.frame = first_sounding(plan, now());
+                start.frame = first_sounding(plan, now(), !isolated.empty());
                 if (start.mix.compensation) start.mix.compensation->reset();
             }
+            // Gives up early when the pace so far cannot reach the playhead in time.
+            const auto began = start.frame;
+            const auto late = [&](std::uint64_t goal) {
+                const std::chrono::duration<double> spent = std::chrono::steady_clock::now() - started;
+                if (spent.count() < 0.25) return false;
+                const auto pace = static_cast<double>(start.frame - began) / spent.count() - rate;
+                return pace <= 0 || spent.count() + static_cast<double>(goal - std::min(goal, start.frame)) / pace > 3;
+            };
             for (;;) {
                 const auto goal = now() + latency + margin;
                 if (start.frame >= goal) break;
-                if (goal + rate >= plan.frames || std::chrono::steady_clock::now() - started > std::chrono::seconds(3)) return;
+                if (goal + rate >= plan.frames) return;
                 while (start.frame < goal) {
                     if (token.stop_requested() || playing->read().mode != TransportMode::playing) return;
                     const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(playback_block, goal - start.frame));
                     if (!render(std::span(left).first(count), std::span(right).first(count))) return;
-                    if (std::chrono::steady_clock::now() - started > std::chrono::seconds(3)) return;
+                    if (late(goal)) return;
                 }
             }
             // Both versions place a tick on a frame, so the fade starts on one.
@@ -1769,19 +1805,20 @@ private:
     std::unique_ptr<Preparation> pending, monitor_job;
     bool version_expected{};
 
-    // A plug-in in a process of its own takes too long to start and to catch up for this, as far as is known.
-    bool can_warm(const Project& project) const {
+    // ADR-123: a plug-in in a process of its own is started again only when it cannot keep its notes, at another tempo.
+    bool can_warm(const Project& project, bool same_clock) const {
+        const auto fits = [&](const InstrumentProvider* provider) {
+            return !provider || (provider->isolated_processing ? !same_clock : !provider->affinity.clear);
+        };
         const auto inserts = [&](const std::vector<Insert>& items) {
             return std::ranges::none_of(items, [&](const Insert& item) {
-                const auto* provider = devices.processor_effect(item.state.type);
-                return provider && (provider->isolated_processing || provider->affinity.clear);
+                return !fits(devices.processor_effect(item.state.type));
             });
         };
         return inserts(project.master_inserts) &&
             std::ranges::all_of(project.groups, [&](const Group& group) { return inserts(group.inserts); }) &&
             std::ranges::all_of(project.tracks, [&](const Track& track) {
-                const auto* provider = devices.resolve(track.instrument);
-                return inserts(track.inserts) && !(provider && (provider->isolated_processing || provider->affinity.clear));
+                return inserts(track.inserts) && fits(devices.resolve(track.instrument));
             });
     }
 
@@ -2252,9 +2289,9 @@ private:
         }
         continuous = true;
         used_clock = live.clock;
-        // Only instruments edited in place can carry their notes into another schedule.
+        // Only instruments that keep their notes can carry their notes into another schedule.
         if (!discontinuous && !same_schedule && !std::exchange(entering, false))
-            for (const auto& track : plan.processors) if (!track.lane->in_place) track.lane->next = ~std::uint64_t{};
+            for (const auto& track : plan.processors) if (!track.lane->keeps_notes) track.lane->next = ~std::uint64_t{};
         if (discontinuous) {
             entering = false;
             frame = plan.timing.frame(std::min(position.tick, plan.length)).value;

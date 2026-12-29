@@ -113,10 +113,12 @@
 | [ADR-117](0117-punch-and-loop-recording.md) | Punch and loop recording in the time selection, every pass a take of one item | Proposed, implemented, #197 |
 | [ADR-118](0118-variants-of-parts.md) | Variants of parts, tracks and sections stored in the project, active content where it is today | Proposed, VARIANT-001 |
 | [ADR-119](0119-compact-history.md) | History as patches in one append-only file, with thinning and migration | Proposed, HISTORY-005 |
-| [ADR-120](0120-song-switch-in-the-open-session.md) | A song switch as one undo step that keeps playback and grants | Implemented on the desktop, HISTORY-006 |
+| [ADR-120](0120-song-switch-in-the-open-session.md) | A song switch as one undo step that keeps playback and grants | Implemented, HISTORY-006 |
 | [ADR-121](0121-presets-that-keep-their-sound.md) | A preset names its sounds, the library keeps them, applying brings them back | Proposed, implemented, #249, #210. Replaces the bound audio rule of ADR-079 |
-| [ADR-122](0122-a-version-takes-over-while-it-plays.md) | A worker catches up with the song, then a short fade starts the new version | Implemented on the desktop for native devices, HISTORY-006 |
-| [ADR-123](0123-external-midi-output.md) | Track MIDI output and device timing | Proposed, #170 C |
+| [ADR-122](0122-a-version-takes-over-while-it-plays.md) | A worker catches up with the song, then a short fade starts the new version | Implemented on the desktop, HISTORY-006 |
+| [ADR-123](0123-plug-ins-keep-held-notes.md) | VST3 instruments keep held notes across edits and versions, and start again only for another tempo | Implemented, HISTORY-006 |
+| [ADR-124](0124-a-dropped-sound-is-heard.md) | A file dropped on an instrument loads there, and its binding names the level that must be up | Proposed, implemented, #249 |
+| [ADR-125](0125-external-midi-output.md) | Track MIDI output and device timing | Proposed, #170 C |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

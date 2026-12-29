@@ -98,6 +98,15 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     addAndMakeVisible(playback_target);
     label(project_title, "", 15, true);
     project_title.setTitle("Project");
+    addAndMakeVisible(song_switch);
+    song_switch.choose = [this](const std::string& name) { select_variant(name); };
+    song_switch.create = [this] { try_variant(); };
+    song_switch.show_all = [this] { dispatch(versions_view); };
+    song_switch.rename = [this](const std::string& name) {
+        ask_text(*this, theme, "Rename Variant", {}, "Name", juce::String::fromUTF8(name.c_str()), [this, name](const std::string& to) {
+            if (!to.empty() && to != name) version_action([&](ProjectStorage&) { state.rename_variant(name, to); });
+        });
+    };
     notes_button.setTitle("Toggle contextual Piano Roll");
     playback_target.setDescription("Active playback target");
     label(playback_target, "SONG", 12, true);
@@ -287,6 +296,17 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         report("Settings applied, but your library no longer has the sound  /  " + list.joinIntoString(", "));
     };
     state.history_changed = [this] { refresh_versions(); };
+    state.music_changing = [this](bool begins) {
+        if (begins) {
+            if (transport.recording() || pending_midi) throw Error(ErrorCode::conflict, "Stop recording before changing the music");
+            rack.cancel(); roll.cancel(); arrangement.cancel();
+        }
+        transport.expect_version(begins);
+    };
+    state.music_changed = [this] {
+        load_project_plugins(false);
+        refresh_versions();
+    };
     state.history_busy = [this] {
         return asset_busy || export_busy || applying_device || applying_fx || (fx_session.phase && fx_session.phase() != EditorPhase::failed) || state.editor_pending();
     };
@@ -386,7 +406,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         catch (const std::exception& e) { report(error_text(e)); }
         refresh();
     };
-    for (auto* panel : {&chain_panel, &effect_panel}) {
+    for (auto* panel : {&chain_panel, &effect_panel, &instrument_panel}) {
         addChildComponent(*panel);
         panel->room = [this] { return panel_room(); };
     }
@@ -399,7 +419,11 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         close_fx_editor();
         if (chain_panel.isVisible()) fx_chain.grabKeyboardFocus();
     };
-    instrument_editor.dismissed = [this] { close_instrument(); };
+    instrument_panel.show(instrument_editor);
+    instrument_panel.set_tools(instrument_editor.title_tools());
+    instrument_editor.titled = [this](const juce::String& title, bool fault) { instrument_panel.set_title(title, fault); };
+    instrument_panel.dismissed = [this] { close_instrument(); };
+    addChildComponent(drop_hint);
     fx_chain.open_editor = [this](std::uint64_t channel, SlotId slot) { show_fx_editor(channel, slot); };
     fx_chain.has_editor = [this](std::string_view type) {
         const auto* provider = state.devices.processor_effect(type);
@@ -553,7 +577,7 @@ Workspace::~Workspace() {
     close_fx_editor();
     close_device_editor();
     stopTimer();
-    close_properties();
+    close_instrument();
     if (preferences) {
         preferences->setValue("mixing", show_mixer);
         preferences->setValue("browserWidth", browser_width);
@@ -607,11 +631,15 @@ void Workspace::resized() {
     if (opening_panel) opening_panel->setBounds(bounds);
     chain_panel.fit();
     effect_panel.fit();
+    if (instrument_panel.isVisible()) size_instrument();
+    if (versions_window) versions_window->fit();
     auto top = bounds.removeFromTop(menu_size);
     mixing.setBounds(top.removeFromRight(88).reduced(1));
     production_button.setBounds(top.removeFromRight(110).reduced(1));
-    layout_choice.setBounds(top.removeFromRight(getWidth() >= 1000 ? 150 : 0).reduced(4, 3));
-    project_title.setBounds(top.removeFromRight(std::clamp(top.getWidth() - 470, 120, 330)));
+    layout_choice.setBounds(top.removeFromRight(getWidth() >= 1100 ? 150 : 0).reduced(4, 3));
+    // Eight menus come first. View offers the layouts too, so their list gives way in a narrow window.
+    title_area = top.removeFromRight(std::clamp(top.getWidth() - 570, 120, 330));
+    place_title();
     menu.setBounds(top);
     production_button.setToggleState(!show_mixer, juce::dontSendNotification);
     mixing.setToggleState(show_mixer, juce::dontSendNotification);
@@ -841,11 +869,11 @@ void Workspace::refresh() {
         refresh_versions();
         track_name.setVisible(false);
         current_generation = state.generation;
-        if (!state.live_restore) juce::MessageManager::callAsync([guard = juce::Component::SafePointer<Workspace>(this)] {
+        juce::MessageManager::callAsync([guard = juce::Component::SafePointer<Workspace>(this)] {
             // Opening a project loads them itself. This covers new documents, recovery and restored versions.
             if (guard && guard->plugins_generation != guard->state.generation) guard->load_project_plugins(true);
         });
-        close_properties();
+        close_instrument();
         layout_revision = ~Revision{};
         effective_tempo.hideEditor(true);
         tempo_edit_base.reset();
@@ -868,9 +896,11 @@ void Workspace::refresh() {
     }
     show_keys();
     roll.repaint();
-    if (properties_popup && properties_popup->isVisible()) {
-        if (instrument_editor.isShowing()) instrument_editor.refresh();
-        else inspector.refresh();
+    if (properties_popup && properties_popup->isVisible()) inspector.refresh();
+    if (instrument_panel.isVisible()) {
+        const auto& tracks = state.view.project->tracks;
+        if (std::ranges::find(tracks, instrument_editor.shown(), &Track::id) == tracks.end()) close_instrument();
+        else instrument_editor.refresh();
     }
     const auto v = state.selection.editing(*state.view.project);
     if (audition_track) {
@@ -921,15 +951,28 @@ void Workspace::refresh() {
     update_title();
 }
 
+void Workspace::place_title() {
+    auto area = title_area;
+    const auto wanted = juce::GlyphArrangement::getStringWidthInt(project_title.getFont(), project_title.getText().upToLastOccurrenceOf("  *", false, false) + "  *") + 12;
+    // The unsaved mark keeps its place, so that the switch does not move with an edit. The name gives way down to 60 pixels.
+    const auto width = song_switch.fitting(area.getWidth() - std::min(wanted, std::max(60, area.getWidth() / 2)) - 4);
+    project_title.setBounds(area.removeFromLeft(std::min(wanted, area.getWidth() - width - 4)));
+    song_switch.setBounds(area.withTrimmedLeft(4).withWidth(width).withSizeKeepingCentre(width, 19));
+}
+
 void Workspace::update_title() {
     const auto name = juce::String(state.display_name());
-    project_title.setText(name + (state.dirty() ? "  *" : ""), juce::dontSendNotification);
+    if (const auto shown = name + (state.dirty() ? "  *" : ""); shown != project_title.getText()) {
+        project_title.setText(shown, juce::dontSendNotification);
+        place_title();
+    }
     if (title_changed) title_changed(name + (state.dirty() ? " *" : "") + " | KJ");
     // Every way to open or save a project ends here, the ones of agents included.
     if (titled != state.path || project_title.getTooltip().isEmpty()) {
         titled = state.path;
         project_title.setTooltip(titled.empty() ? juce::String("Not saved yet") : juce_path(titled).getFullPathName());
         if (!titled.empty()) recent.add(juce_path(titled));
+        refresh_versions(); // The first save starts the history.
     }
     auto text = message.isNotEmpty() ? message
         : name +
@@ -1020,11 +1063,7 @@ void Workspace::timerCallback() {
     transport.update(state.view.project);
     transport.collect();
     if (chain_panel.isVisible()) fx_chain.refresh_timing();
-    if (properties_popup && !properties_popup->isVisible()) {
-        // Escape or a click outside closed it.
-        if (instrument_editor.getParentComponent() == properties_popup.get()) close_instrument();
-        else properties_popup.reset();
-    }
+    if (properties_popup && !properties_popup->isVisible()) properties_popup.reset(); // Escape or a click outside closed it.
     arrange_scroll.sync(arrangement.getWidth() - header_width, layout_end);
     if (show_piano) roll_scroll.sync(roll.getWidth() - keyboard_width, clip_end);
     const auto now = transport.position();
@@ -1103,9 +1142,9 @@ void Workspace::tempo_entered() {
 
 juce::StringArray Workspace::getMenuBarNames() {
 #ifdef _WIN32
-    return {"File", "Edit", "View", "Track", "Audio", "Session", "Help"};
+    return {"File", "Edit", "View", "Track", "Audio", "Options", "Session", "Help"};
 #else
-    return {"File", "Edit", "View", "Track", "Audio", "Help"};
+    return {"File", "Edit", "View", "Track", "Audio", "Options", "Help"};
 #endif
 }
 
@@ -1175,8 +1214,6 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(preview_automation, "Previews Follow Automation", true, transport.auditions_follow_automation());
         m.addItem(record_keys, "Step Input    Ctrl+E", show_piano && roll.isVisible() && !transport.midi_pass(), roll.recording);
         m.addItem(delete_selection, "Delete    Del");
-        m.addSeparator();
-        m.addItem(settings_view, "Settings...    Ctrl+,");
     } else if (index == 2) {
         m.addItem(piano_view, "Piano Roll", true, show_piano);
         m.addItem(pattern_library, "Patterns    Ctrl+B", true, show_patterns);
@@ -1209,14 +1246,6 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     } else if (index == 3) {
         m.addItem(add_track, "Add Track    Ctrl+T");
         m.addItem(add_child, "Add Subtrack...    Ctrl+Shift+T", state.selection.track.value != 0);
-        if (plugin_host.rescan) {
-            juce::PopupMenu plugins;
-            plugins.addItem(plugin_folders, "Plug-in Folders...");
-            plugins.addItem(rescan_plugins, "Rescan Plug-ins");
-            plugins.addItem(plugin_report, "Scan Report...");
-            m.addSubMenu("Plug-ins", plugins);
-        }
-        if (sample_host.folders.list) m.addItem(sample_folders, "Sample Folders...");
         m.addItem(instrument_view, "Track Instrument...", state.selection.track.value != 0);
         m.addItem(relations_view, "Roles and Relations...    Ctrl+Alt+K");
         m.addItem(render_to_audio, "Render to Audio...");
@@ -1233,11 +1262,21 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(loop_recording, "Loop Time Selection into Takes", !transport.recording(), transport.recording_mode == RecordingMode::loop);
         m.addItem(count_recording, "Count One Bar Before Recording", !transport.recording(), transport.count_in);
         m.addItem(metronome_click, "Metronome", true, transport.metronome.load());
+    } else if (index == 5) {
+        m.addItem(settings_view, "Settings...    Ctrl+,");
         m.addSeparator();
         m.addItem(devices, "Audio Settings...");
+        if (plugin_host.rescan) {
+            juce::PopupMenu plugins;
+            plugins.addItem(plugin_folders, "Plug-in Folders...");
+            plugins.addItem(rescan_plugins, "Rescan Plug-ins");
+            plugins.addItem(plugin_report, "Scan Report...");
+            m.addSubMenu("Plug-ins", plugins);
+        }
+        if (sample_host.folders.list) m.addItem(sample_folders, "Sample Folders...");
     }
 #ifdef _WIN32
-    else if (index == 5) {
+    else if (index == 6) {
         m.addItem(live_enable, "Enable Local Access", !live.enabled());
         m.addItem(live_review, "Review Connection Request...", live.pending().has_value());
         m.addItem(live_review_import, "Review Audio Import Request...", live.pending_import().has_value());
@@ -1477,13 +1516,7 @@ void Workspace::dispatch(int action) {
                 const auto step = state.step_name(action == redo);
                 const bool switched = state.step_changes_music(action == redo);
                 if (switched && (transport.recording() || pending_midi)) return report("Stop recording before changing the music");
-                transport.expect_version(switched);
-                try { state.history(action == redo); }
-                catch (...) { transport.expect_version(false); throw; }
-                if (switched) {
-                    load_project_plugins(false);
-                    refresh_versions();
-                }
+                state.history(action == redo);
                 report(juce::String(action == undo ? "Undone" : "Redone") +
                        (step.empty() ? "" : ": " + juce::String::fromUTF8(step.c_str())), false);
             }
@@ -2239,7 +2272,7 @@ void Workspace::request_app_close(std::function<void()> continuation) {
         close_after_export = std::move(continuation);
         setEnabled(false);
         if (autosaver) autosaver->close();
-        close_properties();
+        close_instrument();
 #ifdef _WIN32
         live.stop();
 #endif
@@ -2564,6 +2597,8 @@ public:
         return true;
     }
     void closeButtonPressed() override {
+        // A window that closes while it has the focus gives it to KJ. Otherwise Windows can choose another program.
+        if (isActiveWindow()) activate_main_window();
         auto callback = close;
         juce::MessageManager::callAsync(std::move(callback));
     }
@@ -2945,7 +2980,7 @@ void Workspace::show_device_editor(TrackId target) {
         editor_base = track->instrument;
         editor_generation = state.generation;
         editor_session = std::move(content);
-        close_properties();
+        close_instrument();
     } catch (const std::exception& error) { report(error_text(error)); }
 }
 
@@ -3070,6 +3105,7 @@ void Workspace::close_properties() {
 void Workspace::close_instrument() {
     instrument_editor.abandon_drag();
     close_properties();
+    instrument_panel.setVisible(false);
     transport.cancel_audition(); // A note played from the panel ends with it.
     audition_track.reset();
 }
@@ -3080,16 +3116,22 @@ void Workspace::show_instrument(TrackId track) {
     arrangement.cancel();
     roll.cancel();
     transport.cancel_audition();
-    instrument_editor.max_height = getHeight() - menu.getBottom() - 48;
-    instrument_editor.max_width = std::max(780, getWidth() - 48);
     instrument_editor.show(track);
     instrument_editor.refresh_host(transport.hosting(*state.view.project));
+    size_instrument();
+    // Beside the track headers, so that they and the browser stay in reach.
+    if (!std::exchange(instrument_placed, true)) instrument_panel.place({arrangement.getX() + header_width, panel_room().getY()});
+    instrument_panel.setVisible(true);
+    instrument_panel.toFront(false);
+    if (isShowing()) instrument_panel.grabKeyboardFocus();
+}
+
+void Workspace::size_instrument() {
+    const auto room = panel_room();
+    instrument_editor.max_height = room.getHeight() - PanelFrame::title_height - PanelFrame::radius;
+    instrument_editor.max_width = room.getWidth() - 2 * PanelFrame::border;
     instrument_editor.fit();
-    properties_popup = std::make_unique<juce::CallOutBox>(instrument_editor,
-        juce::Rectangle<int>(226, menu.getBottom(), 1, 1), this);
-    instrument_editor.sendLookAndFeelChange();
-    properties_popup->setTitle("Track Instrument");
-    properties_popup->enterModalState(isShowing());
+    instrument_panel.fit();
 }
 
 void Workspace::set_sample_host(SampleHost connection) {
@@ -3142,16 +3184,74 @@ bool Workspace::isInterestedInFileDrag(const juce::StringArray& files) {
         std::ranges::all_of(files, [](const auto& file) { return audio_import::supported(file); });
 }
 
+Workspace::DropPlace Workspace::drop_place(const juce::StringArray& files, juce::Point<int> at) {
+    DropPlace place;
+    place.tick = transport.position();
+    const auto name = files.size() == 1 ? juce::File(files[0]).getFileNameWithoutExtension() : juce::String(files.size()) + " files";
+    // The part of the window under the mouse, not what a panel covers.
+    const juce::Component* under = getComponentAt(at);
+    while (under && under != this && under->getParentComponent() != this) under = under->getParentComponent();
+    std::optional<TrackId> track;
+    if (under == &instrument_panel) {
+        track = instrument_editor.shown();
+        place.area = instrument_panel.getBounds();
+    } else if (under == &chain_panel || under == &effect_panel) {
+        place.area = under->getBounds();
+        place.words = "Drop it on the audio slot of an effect";
+        place.possible = false;
+        return place;
+    } else if (under == &arrangement) {
+        const auto local = at - arrangement.getPosition();
+        track = arrangement.track_at(local.y);
+        if (track) place.area = arrangement.track_area(*track) + arrangement.getPosition();
+        if (local.x >= header_width) place.tick = Tick{arrangement.snapped(arrangement.timeline.tick(local.x - header_width))};
+    }
+    if (track) {
+        const auto& tracks = state.view.project->tracks;
+        const auto found = std::ranges::find(tracks, *track, &Track::id);
+        const auto* provider = found == tracks.end() ? nullptr : state.devices.resolve(found->instrument);
+        const bool takes_audio = provider && !provider->audio_bindings.empty();
+        if (takes_audio && files.size() == 1) {
+            place.target = AudioTarget{track->value, {}, std::string(provider->audio_bindings.front().id)};
+            place.words = "Load " + name + " into " + juce::String(std::string(provider->name)) + "  /  " + juce::String::fromUTF8(found->name.c_str());
+            return place;
+        }
+        if (takes_audio || under == &instrument_panel) {
+            place.words = takes_audio ? "Drop one file on an instrument" : "This instrument does not play samples";
+            place.possible = false;
+            return place;
+        }
+    }
+    place.words = (files.size() == 1 ? "New audio track: " : "New audio tracks: ") + name;
+    if (!arrangement.isVisible()) {
+        place.area = panel_room().withSizeKeepingCentre(320, 30);
+        return place;
+    }
+    const auto facts = sounds ? sounds->dragged() : std::nullopt;
+    place.area = arrangement.new_item_area(place.tick, facts ? facts->frames : 0, facts ? facts->rate : 0) + arrangement.getPosition();
+    place.line = juce::Range<int>(arrangement.getY() + arrangement.lanes_top(), arrangement.getBottom());
+    return place;
+}
+
+void Workspace::fileDragMove(const juce::StringArray& files, int x, int y) {
+    if (!isInterestedInFileDrag(files)) return drop_hint.setVisible(false);
+    const auto place = drop_place(files, {x, y});
+    drop_hint.show(place.area, place.words, place.possible, place.line);
+}
+
+void Workspace::fileDragExit(const juce::StringArray&) { drop_hint.setVisible(false); }
+
 void Workspace::filesDropped(const juce::StringArray& files, int x, int y) {
+    drop_hint.setVisible(false);
     if (!isInterestedInFileDrag(files)) return;
+    auto place = drop_place(files, {x, y});
+    if (!place.possible) return report(place.words);
     juce::Array<juce::File> inputs;
     for (const auto& file : files) inputs.add(juce::File(file));
-    auto tick = transport.position();
-    const auto offset = x - arrangement.getX() - header_width;
-    if (arrangement.isVisible() && arrangement.getBounds().contains(x, y) && offset >= 0)
-        tick = Tick{arrangement.snapped(arrangement.timeline.tick(offset))};
-    try { import_assets(std::move(inputs), {}, state.generation, state.view.revision, tick); }
-    catch (const std::exception& e) { report(error_text(e)); }
+    try {
+        import_assets(std::move(inputs), {}, state.generation, state.view.revision,
+                      place.target ? std::nullopt : std::optional(place.tick), std::move(place.target));
+    } catch (const std::exception& e) { report(error_text(e)); }
 }
 
 void Workspace::choose_assets(AudioAssetId restore, std::optional<Tick> drop, std::optional<AudioTarget> target) {
@@ -3236,14 +3336,28 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
                     }
                 }
                 if (target) {
-                    const auto ids = guard->state.preview(changes, base, 1);
-                    changes.emplace_back(BindInsertAudio{target->channel, target->slot, target->binding, ids.created_assets.front()});
+                    const auto id = guard->state.preview(changes, base, 1).created_assets.front();
+                    if (target->slot.value) changes.emplace_back(BindInsertAudio{target->channel, target->slot, target->binding, id});
+                    else {
+                        const auto& tracks = guard->state.view.project->tracks;
+                        const auto track = std::ranges::find(tracks, TrackId{target->channel}, &Track::id);
+                        const auto* provider = track == tracks.end() ? nullptr : guard->state.devices.resolve(track->instrument);
+                        if (!provider) throw Error(ErrorCode::missing, "The instrument is no longer there");
+                        const auto binding = std::ranges::find(provider->audio_bindings, target->binding, &AudioBindingDescriptor::id);
+                        if (binding == provider->audio_bindings.end()) throw Error(ErrorCode::missing, "The instrument does not take audio");
+                        for (auto& command : bind_audio(guard->state.devices, *track, *binding, id)) changes.push_back(std::move(command));
+                    }
                 }
                 const auto edit = guard->state.commit_result(changes, base);
                 if (drop) {
                     guard->show_mixer = false;
                     guard->resized();
                     guard->select_track({edit.created.front()});
+                }
+                if (target && !target->slot.value) {
+                    guard->select_track({target->channel});
+                    guard->assets.select(edit.created_assets.front());
+                    return guard->report("Loaded " + juce::String::fromUTF8(std::get<AdmitAudioAsset>(changes.front()).name.c_str()) + " into the instrument", false);
                 }
                 guard->assets.select(restore.value ? restore : edit.created_assets.front());
                 guard->report(restore.value ? "Audio asset restored" :
@@ -3278,18 +3392,6 @@ bool Workspace::version_action(const std::function<void(ProjectStorage&)>& actio
     return true;
 }
 
-namespace {
-// The undo step of a switch, with a long name cut between characters.
-std::string variant_step(const std::string& variant) {
-    auto step = "Variant: " + variant;
-    if (step.size() <= max_step_name_bytes) return step;
-    auto end = max_step_name_bytes;
-    while ((static_cast<unsigned char>(step[end]) & 0xC0) == 0x80) --end;
-    step.resize(end);
-    return step;
-}
-} // namespace
-
 // The working state becomes a checkpoint first, so changing the music never loses work. The change is one undo step
 // and playback goes on.
 void Workspace::change_music(ProjectStorage& owner, const std::string& id, MusicOrigin to, const std::string& reason,
@@ -3300,22 +3402,57 @@ void Workspace::change_music(ProjectStorage& owner, const std::string& id, Music
         state.version_base.clear(); // The head holds the working state now.
     }
     auto project = owner.open_version(id);
-    rack.cancel(); roll.cancel(); arrangement.cancel();
-    transport.expect_version();
-    try { state.switch_music(std::move(project), to, step); }
-    catch (...) { transport.expect_version(false); throw; }
-    load_project_plugins(false);
+    state.switch_music(std::move(project), to, step);
 }
 
 void Workspace::refresh_versions() {
-    if (!versions_panel) return;
+    VersionHistory history;
     try {
-        const auto owner = state.writer();
-        versions_panel->show(owner ? owner->versions() : VersionHistory{});
-    } catch (const std::exception& e) {
-        versions_panel->show({});
-        report(error_text(e));
-    }
+        if (const auto owner = state.writer()) history = owner->versions();
+    } catch (const std::exception& e) { report(error_text(e)); }
+    song_switch.show(history, !state.version_base.empty());
+    place_title();
+    if (versions_panel) versions_panel->show(std::move(history));
+}
+
+void Workspace::select_variant(const std::string& name) {
+    version_action([&](ProjectStorage& owner) {
+        const auto history = owner.versions();
+        if (state.version_base.empty() && history.current == name) return; // It is open already.
+        const auto chosen = std::ranges::find(history.variants, name, &Variant::name);
+        if (chosen != history.variants.end() && !chosen->head.empty())
+            change_music(owner, chosen->head, {name, chosen->head, {}}, "Before switching variant", variant_step(name));
+        else {
+            owner.checkpoint(*state.view.project, "Before switching variant", "desktop");
+            owner.select_variant(name);
+        }
+        report("Variant  /  " + juce::String::fromUTF8(name.c_str()), false);
+    });
+}
+
+bool Workspace::try_variant(std::string name) {
+    return version_action([&](ProjectStorage& owner) {
+        const auto& project = *state.view.project;
+        const auto history = owner.versions();
+        const auto taken = [&](const std::string& each) {
+            return std::ranges::find(history.variants, each, &Variant::name) != history.variants.end();
+        };
+        if (name.empty()) {
+            auto number = std::max<std::size_t>(history.variants.size(), 1) + 1;
+            while (taken("Variant " + std::to_string(number))) ++number;
+            name = "Variant " + std::to_string(number);
+        }
+        // Changes to an older version belong to the new variant alone, because the current one went on from there.
+        if (state.version_base.empty()) {
+            const auto current = std::ranges::find(history.variants, history.current, &Variant::name);
+            if (current == history.variants.end() || current->head.empty() || !owner.holds(current->head, project))
+                owner.checkpoint(project, "Before trying a variant", "desktop");
+        }
+        owner.create_variant(name, state.version_base);
+        if (!state.version_base.empty() && !owner.holds(state.version_base, project)) owner.checkpoint(project, name, "desktop");
+        state.version_base.clear();
+        report("New variant  /  " + juce::String::fromUTF8(name.c_str()) + "  /  The version before stays as it was", false);
+    });
 }
 
 void Workspace::show_versions() {
@@ -3323,20 +3460,19 @@ void Workspace::show_versions() {
         versions_window->toFront(true);
         return;
     }
-    juce::Component::SafePointer<Workspace> guard(this);
-    auto window = std::make_unique<DeviceWindow>("Versions", [guard] {
-        if (!guard) return;
-        guard->versions_panel = nullptr;
-        guard->versions_window.reset();
-    });
-    window->escape_closes = true;
-    window->setBackgroundColour(theme.colors.panel);
-    auto* panel = new VersionsPanel(theme);
-    const auto head = [](ProjectStorage& owner, const std::string& name) {
-        const auto history = owner.versions();
-        const auto current = std::ranges::find(history.variants, name, &Variant::name);
-        return current == history.variants.end() ? std::string{} : current->head;
+    auto window = std::make_unique<PanelFrame>(theme);
+    window->set_title("Versions");
+    window->room = [this] { return panel_room(); };
+    window->dismissed = [this] {
+        // The button that asks is part of the panel.
+        juce::MessageManager::callAsync([guard = juce::Component::SafePointer<Workspace>(this)] {
+            if (!guard) return;
+            guard->versions_panel = nullptr;
+            guard->versions_window.reset();
+            if (guard->isShowing()) guard->arrangement.grabKeyboardFocus();
+        });
     };
+    auto* panel = new VersionsPanel(theme);
     panel->save_checkpoint = [this](const std::string& name) {
         if (version_action([&](ProjectStorage& owner) { owner.checkpoint(*state.view.project, name, "desktop"); })) {
             state.version_base.clear();
@@ -3350,28 +3486,9 @@ void Workspace::show_versions() {
         }))
             report("Version opened  /  Save to keep it as the project file", false);
     };
-    panel->select_variant = [this, head](const std::string& name) {
-        version_action([&](ProjectStorage& owner) {
-            if (state.version_base.empty() && owner.versions().current == name) return; // It is open already.
-            if (const auto id = head(owner, name); !id.empty())
-                change_music(owner, id, {name, id, {}}, "Before switching variant", variant_step(name));
-            else {
-                owner.checkpoint(*state.view.project, "Before switching variant", "desktop");
-                owner.select_variant(name);
-            }
-            report("Variant  /  " + juce::String(name), false);
-        });
-    };
-    // A new variant continues from the open version, or from the current head, and keeps the working state.
+    panel->select_variant = [this](const std::string& name) { select_variant(name); };
     panel->new_variant = [this](const std::string& name, const std::string&) {
-        if (version_action([&](ProjectStorage& owner) {
-            owner.create_variant(name, state.version_base);
-            owner.checkpoint(*state.view.project, name, "desktop");
-            state.version_base.clear();
-        })) {
-            if (versions_panel) versions_panel->clear_name();
-            report("New variant  /  " + juce::String(name), false);
-        }
+        if (try_variant(name) && versions_panel) versions_panel->clear_name();
     };
     panel->rename_variant = [this](const std::string& name, const std::string& to) {
         if (version_action([&](ProjectStorage&) { state.rename_variant(name, to); }) && versions_panel)
@@ -3381,12 +3498,12 @@ void Workspace::show_versions() {
         version_action([&](ProjectStorage& owner) { owner.remove_variant(name); });
     };
     versions_panel = panel;
-    window->setContentOwned(panel, true);
-    window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+    window->show(std::unique_ptr<juce::Component>(panel));
     versions_window = std::move(window);
+    addAndMakeVisible(*versions_window);
+    versions_window->place(panel_room().getCentre() - versions_window->getLocalBounds().getCentre());
     refresh_versions();
-    versions_window->setVisible(true);
-    versions_window->toFront(true);
+    versions_window->toFront(isShowing());
 }
 
 void Workspace::show_relations() {

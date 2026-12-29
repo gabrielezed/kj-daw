@@ -19,6 +19,8 @@
 #include <thread>
 #include "fixture_editor.hpp"
 
+juce::String verify_plugin_switch(const kj::DeviceCatalog&, const kj::DeviceState& instrument, bool strict);
+
 namespace {
 using namespace kj;
 void require(bool condition, const char* message) {
@@ -275,6 +277,7 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
         require(long_result.frames == 6'336'000 && long_result.channels == 2 &&
             std::filesystem::file_size(long_wave.path()) == 44 + 4 * long_result.frames,
             "Long VST3 WAV did not preserve the full stereo arrangement");
+        report(verify_plugin_switch(catalog, catalog.defaults(type), true).trimEnd());
         report("Long stereo export 132 seconds / 6336000 frames. Malformed opaque preset rejected.");
         report("Stereo 48 kHz, maximum block 256, latency and tail zero. Candidate, checkpoint, persistence, undo/redo, unavailable preservation, rescan, and streamed WAV PASS.");
         return 0;
@@ -343,6 +346,7 @@ int verify_external_vst3(const juce::File& bundle, juce::File directory) {
         const auto destination = select_wave_destination(path.parent_path() / "independent.wav", path);
         const auto exported = export_wave(project, config, catalog, destination, false, control);
         require(exported.frames == signal.frame_count() && exported.channels == 2, "Independent streaming export failed");
+        report(verify_plugin_switch(catalog, initial, false).trimEnd()); // Not every plug-in sustains a note.
         report("PASS controlled load, editor attachment, canonical project reopen and streamed production stereo WAV.");
         return 0;
     } catch (const std::exception& error) {

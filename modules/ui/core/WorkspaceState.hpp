@@ -208,6 +208,16 @@ struct DeviceOffers {
     }
 };
 
+// The undo step of a switch, with a long name cut between characters.
+inline std::string variant_step(const std::string& variant) {
+    auto step = "Variant: " + variant;
+    if (step.size() <= max_step_name_bytes) return step;
+    auto end = max_step_name_bytes;
+    while ((static_cast<unsigned char>(step[end]) & 0xC0) == 0x80) --end;
+    step.resize(end);
+    return step;
+}
+
 class WorkspaceState {
 public:
     explicit WorkspaceState(const DeviceCatalog& catalog = empty_device_catalog) : devices(catalog) {
@@ -243,19 +253,18 @@ public:
     void switch_music(Project project, const MusicOrigin& to, const std::string& step) {
         require_synchronized();
         const auto here = origin();
-        move_to(to, here, [&] { view = session->replace(view.revision, std::move(project), here, step).state; });
-        publish();
+        changing_music([&] {
+            move_to(to, here, [&] { view = session->replace(view.revision, std::move(project), here, step).state; });
+        });
     }
 
     // HISTORY-001: puts a stored version in place of the working project. The file on disk is unchanged,
     // so the workspace stays attached to it and reports unsaved changes against the saved state.
-    void restore_version(Project project, const std::string& variant = {}) {
+    void restore_version(Project project) {
         require_synchronized();
         carry_solo(project, *view.project); // Solo belongs to who is listening, not to the version.
         auto prepared = std::make_unique<Session>(std::move(project), devices, application_media_services());
         auto initial = prepared->snapshot();
-        // Leave the old session and head intact until preparation and reference publication succeed.
-        if (!variant.empty()) storage->select_variant(variant);
         session = std::move(prepared);
         view = std::move(initial);
         version_base.clear();
@@ -366,11 +375,14 @@ public:
         if (to && !storage) throw Error(ErrorCode::conflict, "This step belongs to another variant of a file that is no longer open");
         const auto here = to ? origin() : MusicOrigin{};
         const auto step = [&] { view = redo ? session->redo(base, here) : session->undo(base, here); };
-        if (to) {
+        if (!to) {
+            step();
+            return publish();
+        }
+        changing_music([&] {
             move_to(*to, here, step);
             ++history_epoch;
-        } else step();
-        publish();
+        });
     }
     void history(bool redo) { history(redo, view.revision); }
     // Reinstalls undo entries stored with the opened file.
@@ -427,10 +439,13 @@ public:
     std::uint64_t baseline{}; // Changes when a document is opened or saved: earlier unsaved work was kept or given up.
     std::string version_base;
     std::uint64_t history_epoch{};
-    bool live_restore{};
     bool opening{}; // A project is being read or its plug-ins are loading.
     std::function<bool()> history_busy = [] { return false; };
     std::function<void()> history_changed = [] {};
+    // Around every switch to other music, from the desktop or a live client. The first is told true before the change,
+    // where it may refuse by throwing, and false when the change failed. The second follows the published change.
+    std::function<void(bool)> music_changing = [](bool) {};
+    std::function<void()> music_changed = [] {};
     std::function<void()> changed;
     std::function<void(const std::vector<std::string>&)> sounds_missing = [](const auto&) {}; // An applied preset named them.
     std::function<void(std::span<const Command>)> check_edit = [](auto) {};
@@ -478,6 +493,14 @@ public:
     }
 
 private:
+    template<class Change> void changing_music(Change&& change) {
+        music_changing(true);
+        try { change(); }
+        catch (...) { music_changing(false); throw; }
+        publish();
+        music_changed();
+    }
+
     // Selects the variant, then installs the music. When either fails, the variant and the music stay as they were.
     template<class Install> void move_to(const MusicOrigin& to, const MusicOrigin& here, Install&& install) {
         const bool moved = to.variant != here.variant;

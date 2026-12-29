@@ -106,7 +106,7 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `presets.rename`, `presets.remove` | `preset "name"`, `preset` | Requires `presets.manage`. Change the library only, so undo does not cover them. A removed file moves to the `Removed` folder of the library. |
 | `presets.export` | `preset "name"` | Requires `presets.manage`. Asks the musician to write the preset to a file of its plug-in's own format under the proposed file name ([ADR-080](../decisions/0080-preset-files.md)). Returns `pending` like `project.save-as`. Follow it with `files.status`. |
 | `presets.import` | `"type" "path" "name"` | Requires `presets.manage`. Asks the musician to add the file at an absolute path to the library, for a loaded device type. A completed request reports `preset`. The project does not change. |
-| `library.list` | `offset limit "text" ["folder"]` | Requires `library.read` (with `project.read`). The sounds of the user's [sample library](../decisions/0115-sample-library.md) by name. `text` holds words to find in the name or folder and [filters](#library-filters), and may be empty. Each item has `id`, `name`, `source`, `folder`, `format`, `bytes`, the facts of the audio, `peakDbfs`, `tags`, the state of their `analysis`, `copies`, `available` and `inOwnFolder`. The reply lists the library folders without their paths, `scan`, `analysis` with the sounds that remain, and `unknown`. Use a sound with `assets.add-from-library` in a transaction, which needs the same scope. |
+| `library.list` | `offset limit "text" ["folder"]` | Requires `library.read` (with `project.read`). The sounds of the user's [sample library](../decisions/0115-sample-library.md) by name. `text` holds words to find in the name or folder and [filters](#library-filters), and may be empty. Each item has `id`, `name`, `source`, `folder`, `format`, `bytes`, the facts of the audio, `peakDbfs`, `tags`, the state of their `analysis`, `copies`, `available` and `inOwnFolder`. The reply lists the library folders without their paths, each with the first 32 files that KJ cannot read in `unreadable`, `scan`, `analysis` with the sounds that remain, and `unknown`. Use a sound with `assets.add-from-library` in a transaction, which needs the same scope. |
 | `library.rescan` | | Requires `library.read`. Starts reading what changed and returns at once, without sounds. Poll `library.list` until `scan.running` is false. |
 | `library.add-asset` | `baseRevision assetId ["name"]` | Requires `library.add` (with `project.read`). Keeps a recording of the project in KJ's own folder. `added` is false when it is there already. The project does not change and undo does not cover it. No method removes a sound. |
 | `library.set-tag` | `soundId kind\|root\|key\|tempo ["value"]` | Requires `library.add`. Corrects a tag: a kind, a MIDI note, a key such as `Am`, or a tempo in BPM. `none` says that the sound has no such thing, and no value returns to the detected one. Returns the sound. |
@@ -143,8 +143,9 @@ A word with a colon in the `text` of `library.list` asks for a [tag](../decision
 | `tempo:85-95` | BPM in a range, or within 1 BPM of a single number. Also half and double |
 | `length:0.5-2` | Seconds. `-1` and `4-` are open ranges |
 | `confidence:80` | Uses detected tags of at least this percentage. Corrected ones always count |
+| `unsure:yes` | Also lists the sounds that only lack a tag that the search needs, after the others |
 
-A sound without a tag that the search needs is left out and counted in `unknown`. In `tags`, `confidence` is the [measured](../verification/sound-tags.md) chance in percent, and `null` with origin `musician`.
+A sound without a tag that the search needs is counted in `unknown`, and left out without `unsure:yes`. In `tags`, `confidence` is the [measured](../verification/sound-tags.md) chance in percent, and `null` with origin `musician`.
 
 ## Response envelope
 
@@ -157,9 +158,9 @@ Request IDs, revisions and entity IDs in JSON are decimal strings. The response 
 
 The additive [audio extension](render-analysis.md#live-methods) is advertised by `audioVersion: 1` in hello. It defines separate render/analysis permissions and asynchronous submission sequencing within the existing framing and mailbox.
 
-## History version 1
+## History version 2
 
-`session.hello` and API discovery advertise `historyVersion: 1`. The [operation contract](../specifications/08-version-control.md#live-musical-history-v1) defines grants, results and failure behavior. Header suffixes after the ticket follow these forms.
+`session.hello` and API discovery advertise `historyVersion: 2`. The [operation contract](../specifications/08-version-control.md#live-musical-history-v1) defines grants, results and failure behavior. Header suffixes after the ticket follow these forms.
 
 ```text
 history.discover
@@ -169,7 +170,7 @@ render.submit checkpoint-revision-stereo BASE HZ full CHECKPOINT [tracks trackId
 render.submit checkpoint-candidate-stereo BASE HZ ticks START END CHECKPOINT [tracks trackId,...]
 ```
 
-Use the ordinary method position for the first word. Only context omits TOKEN on invoke. Supply quoted names in discovery order. Mutations use the ordinary write replay window. Snapshot accepts project page methods, excluding the local plug-in inventory. Omit `-stereo` for reference mono. The source `run` or `run-stereo` takes a script `runId` in place of CHECKPOINT and has no body: it renders that finished preview, needs `project.write` and must have run on BASE. An optional trailing `tracks trackId,...` hears only those tracks using Solo audibility rules without mutating the project, and `render.describe` names them in `tracks`. Candidate headers require a following KJ-EDIT batch. A lost replacement receipt can mean the session already ended. Re-pair and inspect before attempting any further write.
+Use the ordinary method position for the first word. Only context omits TOKEN on invoke. Supply quoted names in discovery order. Mutations use the ordinary write replay window. Snapshot accepts project page methods, excluding the local plug-in inventory. Omit `-stereo` for reference mono. The source `run` or `run-stereo` takes a script `runId` in place of CHECKPOINT and has no body: it renders that finished preview, needs `project.write` and must have run on BASE. An optional trailing `tracks trackId,...` hears only those tracks using Solo audibility rules without mutating the project, and `render.describe` names them in `tracks`. Candidate headers require a following KJ-EDIT batch. Since version 2, `select` and `open` keep the session and return its new revision. After a lost receipt, inspect the context before any further write.
 
 ## Plug-in windows with changes
 

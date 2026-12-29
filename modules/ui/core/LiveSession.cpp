@@ -204,12 +204,16 @@ juce::String product_build() {
 // Of the time that the audio callback has, with one decimal.
 double load_percent(float share) { return std::round(1000.0 * share) / 10.0; }
 
+// 2: select and open keep the session, its grants and undo (ADR-120).
+constexpr int history_version = 2;
+
 // Make extension compatibility decidable before a request for musician consent.
 var with_versions(var data) {
     auto& out = *data.getDynamicObject();
     for (const auto* key : {"timingVersion", "productionVersion", "deviceVersion", "assetVersion",
-                            "patternVersion", "routingVersion", "hostingVersion", "editorVersion", "historyVersion", "methodSchemaVersion", "scriptVersion"})
+                            "patternVersion", "routingVersion", "hostingVersion", "editorVersion", "methodSchemaVersion", "scriptVersion"})
         out.setProperty(key, 1);
+    out.setProperty("historyVersion", history_version);
     return data;
 }
 
@@ -1845,13 +1849,13 @@ void require_media(const Project& project) {
 
 juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
     if (r.method == history_discover) {
-        return object({{"historyVersion", 1}, {"operations", history_catalog(scopes)}, {"pageLimit", page_limit},
+        return object({{"historyVersion", history_version}, {"operations", history_catalog(scopes)}, {"pageLimit", page_limit},
             {"nameBytes", int(max_version_name_bytes)}, {"maxVariants", int(max_variants)},
             {"maxCheckpoints", int(max_checkpoints)}, {"snapshotQueries", true}, {"checkpointRender", true},
             {"errors", juce::Array<var>{"permission", "writer_required", "checkpoint_required", "conflict", "busy",
                                          "invalid", "missing", "limit", "format", "io"}},
             {"preconditions", "Saved writer, working base and context token. Checkpoint before create/select/open. "
-                              "Open/select end the session and require new approval."}});
+                              "Open/select are one undo step and keep the session."}});
     }
     if (!(scopes & scope_for(r.operation->permission))) throw missing_scope(r.operation->permission, scopes, std::string("Missing history permission: ") + r.operation->permission);
     if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "Working revision changed");
@@ -1930,7 +1934,6 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
 
     state.require_synchronized();
     if (state.history_busy()) throw LiveError{"busy", "Finish pending desktop edits first"};
-    const bool replacing = action == "select" || action == "open";
     const auto protect = [&] {
         if (origin.empty() || !writer->holds(lookup(origin).id, working))
             throw LiveError{"checkpoint_required", "Checkpoint the working revision before switching"};
@@ -1950,20 +1953,24 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
         state.version_base.clear();
     } else if (action == "rename") state.rename_variant(r.name_arg, r.destination);
     else if (action == "remove") writer->remove_variant(r.name_arg);
-    else if (replacing) {
+    else if (action == "select" || action == "open") {
         protect();
-        id = action == "select" ? head(r.name_arg) : r.checkpoint;
+        const bool selecting = action == "select";
+        id = selecting ? head(r.name_arg) : r.checkpoint;
         if (id.empty()) throw Error(ErrorCode::missing, "Variant has no checkpoint");
-        auto target = writer->open_version(id);
-        require_media(target);
-        const juce::ScopedValueSetter restoring(state.live_restore, true);
-        state.restore_version(std::move(target), r.name_arg);
-        if (action == "open") state.version_base = id;
+        // The protected music is this one already.
+        changed = selecting ? !state.version_base.empty() || history.current != r.name_arg : state.version_base != id;
+        if (changed) {
+            auto target = writer->open_version(id);
+            require_media(target);
+            if (selecting) state.switch_music(std::move(target), {r.name_arg, id, {}}, variant_step(r.name_arg));
+            else state.switch_music(std::move(target), {history.current, {}, id}, "Open Version");
+        }
     } else throw LiveError{"method", "Unknown history operation"};
     if (changed) ++state.history_epoch;
     state.history_changed();
     return object({{"revision", number(state.view.revision)}, {"changed", changed}, {"created", juce::Array<var>{}},
-        {"checkpoint", juce::String(id)}, {"sessionEnded", replacing}});
+        {"checkpoint", juce::String(id)}});
 }
 
 juce::var LiveSession::dispatch(Request& r) {

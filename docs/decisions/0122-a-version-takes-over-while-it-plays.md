@@ -12,7 +12,7 @@ Status: implemented on the desktop for HISTORY-006. Follows [ADR-120](0120-song-
 - **It gives way.** After a seek, a pause, a stop or a late start, and near the end of the song, the version starts like any other schedule. When the message thread comes too late, the worker catches up again with twice the lead, three times at most. Three seconds of work are the limit.
 - **Edits wait** until the version has taken over, then follow it.
 
-**Not covered.** A version with a VST3 plug-in uses the handoff as before. A plug-in runs in a process of its own, and the time to start and to catch up is not measured. The same holds for pattern loops and for a switch that changes only the mixer, which needs no new schedule. Other edits keep the handoff of ADR-065. They could use this one later.
+**Not covered.** VST3 plug-ins follow [ADR-123](0123-plug-ins-keep-held-notes.md). Pattern loops use the handoff as before, and a switch that changes only the mixer needs no new schedule. Other edits keep the handoff of ADR-065. They could use this one later.
 
 **Consequences.** The new version is heard about 130 ms after the switch. During that time both versions hold their devices and delay lines, within the present limits. Tails of the version before end with the fade.
 

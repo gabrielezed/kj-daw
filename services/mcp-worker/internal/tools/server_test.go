@@ -71,7 +71,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		case "legacy":
 			delete(out, "methodSchemaVersion")
 		case "protocol", "methodSchemaVersion", "apiVersion", "runtimeVersion", "historyVersion", "audioVersion", "routingVersion":
-			out[d.mode] = 2
+			out[d.mode] = 3
 			out["product"] = "9.8.7 (abcdef0)"
 		}
 	case "session.request-scopes":
@@ -274,7 +274,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		d.catalogReads++
 		out["instrumentTypes"] = []any{obj{"id": d.catalogReads}}
 	case "history.discover":
-		out = obj{"historyVersion": 1, "operations": []any{obj{"name": "context", "mutation": false, "requiresToken": false, "fieldSchema": []any{}}}}
+		out = obj{"historyVersion": 2, "operations": []any{obj{"name": "context", "mutation": false, "requiresToken": false, "fieldSchema": []any{}}}}
 	case "devices.value-for-text":
 		d.valueReads++
 		out = obj{"revision": "7", "state": "pending"}

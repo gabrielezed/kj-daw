@@ -1,4 +1,4 @@
-# ADR-123 | External MIDI output
+# ADR-125 | External MIDI output
 
 Proposed for MIDI-IO-001 C, [#170](https://github.com/gabrielezed/kj-daw/issues/170).
 

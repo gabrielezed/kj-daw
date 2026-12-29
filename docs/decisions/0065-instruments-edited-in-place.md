@@ -18,6 +18,6 @@ Status: proposed, implemented for INST-003 (H3, H5, H6). Owner listening is open
 
 **Alternatives.** Comparing schedules on the message thread would race with the playhead. Restarting held notes at the edit would repeat their attack. Stable note identities from the project would need a contract change for every provider and still not cover repeated placements. Resetting only edited tracks would still cut the track that a musician is working on.
 
-**Consequences.** Other running retained instruments, including VST3 ones, still end their held notes when the schedule changes. With compensated delay, an edit that adds or removes a sounding channel restarts playback at the same position, as before. The combined limit of 64 simultaneous notes is unchanged.
+**Consequences.** VST3 instruments keep their held notes since [ADR-123](0123-plug-ins-keep-held-notes.md). With compensated delay, an edit that adds or removes a sounding channel restarts playback at the same position, as before. The combined limit of 64 simultaneous notes is unchanged.
 
 **Reconsider** when VST3 instruments should continue as well, which needs evidence from real plug-ins.

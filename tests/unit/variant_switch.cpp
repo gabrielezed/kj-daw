@@ -155,6 +155,35 @@ TEST_CASE("A switch that fails changes neither the music nor the variant", "[uni
     CHECK(song.variant() == "Main");
 }
 
+TEST_CASE("The owner of playback hears about every switch and may refuse it", "[unit][history]") {
+    Song song;
+    auto& state = song.state;
+    std::string heard;
+    bool recording = false;
+    state.music_changing = [&](bool begins) {
+        heard += begins ? "b" : "f";
+        if (begins && recording) throw Error(ErrorCode::conflict, "Stop recording");
+    };
+    state.changed = [&] { heard += "p"; };
+    state.music_changed = [&] { heard += "c"; };
+    song.go("Heavy", song.heavy);
+    CHECK(heard == "bpc");
+    state.history(false);
+    CHECK(heard == "bpcbpc");
+    heard.clear();
+    state.commit({AddTrack{"Bass"}});
+    state.history(false);
+    CHECK(heard == "pp");
+    heard.clear();
+    CHECK_THROWS_AS(state.switch_music(song.store().open_version(song.heavy), {"Heavy", song.heavy, {}}, std::string(65, 'a')), Error);
+    CHECK(heard == "bf");
+    recording = true;
+    const auto revision = state.view.revision;
+    CHECK_THROWS_AS(song.go("Heavy", song.heavy), Error);
+    CHECK(state.view.revision == revision);
+    CHECK(song.variant() == "Main");
+}
+
 TEST_CASE("Saved undo stays within the open variant", "[unit][history]") {
     Song song;
     auto& state = song.state;

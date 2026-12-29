@@ -164,24 +164,34 @@ async def run(args):
             finally:
                 hidden.rename(asset)
             assert (await context())["head"] == second
-            assert (await history("select", name="Main"))["sessionEnded"]
-            await context(error="session")
-            await invoke(peer, "history", session=session, base=base, action="context", error="session")
-            session = await pair(client, "returned")
-            base = "0"
+            # ADR-120: the switch is one undo step in the same session, for every client.
+            stale = base
+            base = (await history("select", name="Main"))["revision"]
+            assert int(base) > int(stale)
+            await step(folder, "returned", app)
+            assert (await context())["activeVariant"] == "Main"
+            await invoke(peer, "history", session=session, base=stale, action="context", error="conflict")
+            assert (await invoke(peer, "history", session=session, base=base, action="context"))["head"] == first
             assert await measure() == original and (await query("resources"))[0] == track
+            again = await history("select", name="Main")
+            assert not again["changed"] and again["revision"] == base, again
+            await invoke(peer, "undo", session=session, base=base, error="permission")
+            base = (await tool("undo", base=base))["revision"]
+            assert (await context())["activeVariant"] == "Pulse" and await measure() == candidate
+            base = (await tool("redo", base=base))["revision"]
+            assert (await context())["activeVariant"] == "Main" and await measure() == original
             await step(folder, "reopen", app)
             await context(error="session")
             session = await pair(client, "reopened")
+            base = "0"
             variants = (await history("variants", offset=0, limit=2))["items"]
             assert {row["name"]: row["head"] for row in variants} == {"Main": first, "Pulse": second}
             await history("remove", name="Main", error="conflict")
             await history("remove", name="Pulse")
             assert await history("inspect", checkpoint=second) == info
             assert await measure(second) == candidate and await measure() == original
-            await history("open", checkpoint=second)
-            await context(error="session")
-            session = await pair(client, "opened")
+            base = (await history("open", checkpoint=second))["revision"]
+            await step(folder, "opened", app)
             assert (await context())["openedFrom"] == second and await measure() == candidate
             await step(folder, "finish", app)
             assert app.wait(timeout=5) == 0

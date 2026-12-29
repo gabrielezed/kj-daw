@@ -128,12 +128,12 @@ Recordings are never copied by a variant, so versions of a mix of large multitra
 
 ## Song variants without a new session
 
-On the desktop the switch is a change inside the session ([ADR-120](../decisions/0120-song-switch-in-the-open-session.md)). A live client still opens a new session. The second schedule below works with native devices ([ADR-122](../decisions/0122-a-version-takes-over-while-it-plays.md)). The complete contract:
+The switch is a change inside the session, from the desktop and from live clients ([ADR-120](../decisions/0120-song-switch-in-the-open-session.md)). The second schedule below works ([ADR-122](../decisions/0122-a-version-takes-over-while-it-plays.md)), with limits for plug-ins ([ADR-123](../decisions/0123-plug-ins-keep-held-notes.md)). The complete contract:
 
 - One transaction replaces the music with the other variant. Undo returns to the music and to the variant that was active.
 - ID watermarks are shared by all variants of a project, so entities made in two variants never get the same ID.
 - Playback keeps its musical position and the notes that are sounding, with a second schedule that is ready before the switch.
-- Grants stay, because the document is the same one the musician approved. The base revision becomes stale, and the conflict says that the variant changed. This replaces a rule of ADR-037 and needs a new history version in discovery.
+- Grants stay, because the document is the same one the musician approved. The base revision becomes stale, and the conflict says that the variant changed. This replaces a rule of ADR-037 and is history version 2 in discovery.
 - Without a saved file there is no history store. Parts work, and song variants ask to save once.
 
 ## Public operations

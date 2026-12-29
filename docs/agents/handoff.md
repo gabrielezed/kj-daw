@@ -9,7 +9,7 @@ Preserve projects, listening archives and builds.
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and track table ([ADR-056](../decisions/0056-track-table.md)): VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md): owner listening, recorded voices.
 - **AUTO-002, MIDI-004** [ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md) listening, MIDI files in live and MCP.
-- **MIDI-IO-001** [C](../verification/midi-output.md) #295. Clock after merge. **UX-009** owner check.
+- **MIDI-IO-001** [C](../verification/midi-output.md) #295. Clock after merge. **UX-009** chords.
 - **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)).
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)): listening, tempo-following lengths.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
@@ -27,7 +27,7 @@ Preserve projects, listening archives and builds.
 
 ## Next candidates
 
-- **HISTORY-006, VARIANT-002** [variants](../specifications/19-variants-and-history.md), [plan](https://github.com/gabrielezed/kj-daw/issues/286): [switch measured](../verification/song-switch.md), [in the session](../decisions/0120-song-switch-in-the-open-session.md) on the desktop.
+- **HISTORY-006, VARIANT-002** [variants](../specifications/19-variants-and-history.md), [plan](https://github.com/gabrielezed/kj-daw/issues/286): [switch measured](../verification/song-switch.md), [in the session](../decisions/0120-song-switch-in-the-open-session.md).
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56) (VERIFY): agent task passed ([record](../verification/windows-mcp.md)). Next: native consent, owner listening.
 - **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
 - **Fixed bugs** from #124 to #242, [#219](../decisions/0094-a-folder-for-each-new-project.md). Owner checks: alerts, tails, slices, plug-ins (#150), Alt+Tab.
