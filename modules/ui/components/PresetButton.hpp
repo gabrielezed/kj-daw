@@ -13,7 +13,7 @@
 namespace kj::ui {
 
 // ADR-079: the presets of one device, from the user's library. Slot 0 is the track instrument. Applying one is a normal
-// undoable edit. Saving, renaming and removing change only the library. A preset keeps the sound of its device (ADR-120).
+// undoable edit. Saving, renaming and removing change only the library. A preset keeps the sound of its device (ADR-121).
 class PresetButton final : public juce::TextButton {
 public:
     struct Target {

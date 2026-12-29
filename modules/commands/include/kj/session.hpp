@@ -3,6 +3,7 @@
 #include <kj/project.hpp>
 
 #include <deque>
+#include <optional>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -94,7 +95,7 @@ struct AssignInstrument { TrackId track; std::string type; };
 struct RemoveInstrument { TrackId track; };
 struct CheckpointDeviceState { TrackId track; DeviceState state; };
 // ADR-079: replaces the device's state with a preset of the same device type, overrides included. The sounds
-// that the preset keeps are bound too, from the project or the library (ADR-120). Other bound audio stays.
+// that the preset keeps are bound too, from the project or the library (ADR-121). Other bound audio stays.
 struct ApplyDevicePreset { TrackId track; std::string preset; };
 struct ApplyInsertPreset { std::uint64_t channel; SlotId slot; std::string preset; };
 // A quantity replaces `value` and resolves through the parameter's descriptor when the command applies (ADR-053).
@@ -310,7 +311,7 @@ struct EditResult {
     std::vector<std::uint64_t> created_timing{};
     std::vector<AudioAssetId> created_assets{};
     bool solo_changed{}; // The edit moved a Solo switch, which alone does not change the revision.
-    std::vector<std::string> missing_sounds{}; // Sounds of applied presets that nobody has any more (ADR-120).
+    std::vector<std::string> missing_sounds{}; // Sounds of applied presets that nobody has any more (ADR-121).
 };
 
 // Undo and redo entries, oldest first. The last undo entry is the state before the current one.
@@ -323,6 +324,13 @@ struct HistoryStep {
 
 struct SessionHistory {
     std::vector<std::shared_ptr<const Project>> undo, redo;
+};
+
+// Where the music of a session comes from: the variant of the song, its checkpoint and the older version that is open.
+// The session only carries it, so that undoing a switch can also return to the variant (HISTORY-006).
+struct MusicOrigin {
+    std::string variant, checkpoint, opened;
+    bool operator==(const MusicOrigin&) const = default;
 };
 
 // Derived media for commands that create audio from immutable project audio (ADR-038). The commands module
@@ -405,10 +413,19 @@ public:
     // Commits as part of the latest undo step, for an edit made of dependent batches.
     EditResult amend(Revision base, std::span<const Command> commands,
                      BatchLimits limits = {});
-    Snapshot undo(Revision base);
-    Snapshot redo(Revision base);
+    // Puts other music in place of all of it as one undo step. New entities never reuse an ID of either.
+    // `here` is the origin that undoing the step returns to.
+    EditResult replace(Revision base, Project music, const MusicOrigin& here, const std::string& name);
+    // A step that replaced the music needs `here`, the origin of the current music.
+    Snapshot undo(Revision base, const MusicOrigin& here = {});
+    Snapshot redo(Revision base, const MusicOrigin& here = {});
+    // The origin that undo or redo would return to. None when the step stays in the same music.
+    std::optional<MusicOrigin> step_origin(bool redo) const;
+    void rename_origin(const std::string& variant, const std::string& to);
+    void forget_origins(); // The steps stay. Their variants belong to another file.
     // The project as it was at a revision of this session, or null when it is no longer held (ADR-073).
     std::shared_ptr<const Project> past(Revision revision) const;
+    // The steps to save. Those behind a switch of variant are left out, because their music belongs to another variant.
     SessionHistory history() const;
     // Installs saved undo and redo entries, for example after reopening a project. Invalid entries are rejected.
     void restore_history(const SessionHistory& history);
@@ -421,12 +438,14 @@ private:
         std::shared_ptr<const Project> project;
         std::string name;
         std::size_t bytes{};
+        std::optional<MusicOrigin> origin{}; // Only of a step that replaced the music.
     };
     using Steps = std::deque<Entry>;
     // Makes a newer revision current. The one it replaces stays readable.
     void advance(const Snapshot& next);
-    static void remember(Steps& steps, std::shared_ptr<const Project> project, std::string name = {});
-    Snapshot restore(Revision base, Steps& source, Steps& destination);
+    static void remember(Steps& steps, std::shared_ptr<const Project> project, std::string name = {},
+                         std::optional<MusicOrigin> origin = {});
+    Snapshot restore(Revision base, Steps& source, Steps& destination, const MusicOrigin& here);
 
     const DeviceCatalog& devices_;
     const MediaServices& media_;

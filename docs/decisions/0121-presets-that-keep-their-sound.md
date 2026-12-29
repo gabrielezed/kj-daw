@@ -1,4 +1,4 @@
-# ADR-120 | Presets that keep their sound
+# ADR-121 | Presets that keep their sound
 
 Status: proposed, implemented for [#249](https://github.com/gabrielezed/kj-daw/issues/249) and [#210](https://github.com/gabrielezed/kj-daw/issues/210). It replaces the rule about bound audio in [ADR-079](0079-device-presets.md).
 

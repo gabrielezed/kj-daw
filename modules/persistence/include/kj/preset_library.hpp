@@ -43,7 +43,7 @@ private:
     mutable std::map<std::string, Known, std::less<>> known_;
 };
 
-// ADR-120: saves the state of a device in `project` with the sounds that it plays. KJ's own folder of the sample library
+// ADR-121: saves the state of a device in `project` with the sounds that it plays. KJ's own folder of the sample library
 // keeps one copy of each, also when the sound came from a folder that the user can disconnect.
 PresetInfo save_device_preset(PresetLibrary&, SampleLibrary&, const std::string& name, bool effect, const Project&,
                               const DeviceState&, std::string_view build);

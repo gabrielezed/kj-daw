@@ -829,11 +829,8 @@ void Workspace::refresh() {
         }
     }
     if (current_generation != state.generation) {
-        if (!keep_track_layout) {
-            arrangement.reset_track_heights();
-            state.version_base.clear();
-        }
-        keep_track_layout = false;
+        arrangement.reset_track_heights();
+        state.version_base.clear();
         refresh_versions();
         track_name.setVisible(false);
         current_generation = state.generation;
@@ -1464,7 +1461,13 @@ void Workspace::dispatch(int action) {
             if (state.history_available(action == redo)) {
                 rack.cancel(); roll.cancel(); arrangement.cancel();
                 const auto step = state.step_name(action == redo);
+                const bool switched = state.step_changes_music(action == redo);
+                if (switched && (transport.recording() || pending_midi)) return report("Stop recording before changing the music");
                 state.history(action == redo);
+                if (switched) {
+                    load_project_plugins(false);
+                    refresh_versions();
+                }
                 report(juce::String(action == undo ? "Undone" : "Redone") +
                        (step.empty() ? "" : ": " + juce::String::fromUTF8(step.c_str())), false);
             }
@@ -3259,13 +3262,31 @@ bool Workspace::version_action(const std::function<void(ProjectStorage&)>& actio
     return true;
 }
 
-// The working state becomes a checkpoint first, so opening a version never loses work.
-void Workspace::open_version(ProjectStorage& owner, const std::string& id) {
-    owner.checkpoint(*state.view.project, "Before opening a version", "desktop");
+namespace {
+// The undo step of a switch, with a long name cut between characters.
+std::string variant_step(const std::string& variant) {
+    auto step = "Variant: " + variant;
+    if (step.size() <= max_step_name_bytes) return step;
+    auto end = max_step_name_bytes;
+    while ((static_cast<unsigned char>(step[end]) & 0xC0) == 0x80) --end;
+    step.resize(end);
+    return step;
+}
+} // namespace
+
+// The working state becomes a checkpoint first, so changing the music never loses work. The change is one undo step
+// and playback goes on.
+void Workspace::change_music(ProjectStorage& owner, const std::string& id, MusicOrigin to, const std::string& reason,
+                             const std::string& step) {
+    if (transport.recording() || pending_midi) throw Error(ErrorCode::conflict, "Stop recording before changing the music");
+    if (state.version_base.empty() || !owner.holds(state.version_base, *state.view.project)) {
+        owner.checkpoint(*state.view.project, reason, "desktop");
+        state.version_base.clear(); // The head holds the working state now.
+    }
     auto project = owner.open_version(id);
-    keep_track_layout = true;
-    state.restore_version(std::move(project));
-    state.version_base = id;
+    rack.cancel(); roll.cancel(); arrangement.cancel();
+    state.switch_music(std::move(project), to, step);
+    load_project_plugins(false);
 }
 
 void Workspace::refresh_versions() {
@@ -3306,17 +3327,20 @@ void Workspace::show_versions() {
         }
     };
     panel->open_version = [this](const std::string& id) {
-        if (version_action([&](ProjectStorage& owner) { open_version(owner, id); }))
+        if (version_action([&](ProjectStorage& owner) {
+            change_music(owner, id, {owner.versions().current, {}, id}, "Before opening a version", "Open Version");
+        }))
             report("Version opened  /  Save to keep it as the project file", false);
     };
     panel->select_variant = [this, head](const std::string& name) {
         version_action([&](ProjectStorage& owner) {
-            owner.checkpoint(*state.view.project, "Before switching variant", "desktop");
-            if (const auto id = head(owner, name); !id.empty()) {
-                auto project = owner.open_version(id);
-                const juce::ScopedValueSetter keep(keep_track_layout, true);
-                state.restore_version(std::move(project), name);
-            } else owner.select_variant(name);
+            if (state.version_base.empty() && owner.versions().current == name) return; // It is open already.
+            if (const auto id = head(owner, name); !id.empty())
+                change_music(owner, id, {name, id, {}}, "Before switching variant", variant_step(name));
+            else {
+                owner.checkpoint(*state.view.project, "Before switching variant", "desktop");
+                owner.select_variant(name);
+            }
             report("Variant  /  " + juce::String(name), false);
         });
     };
@@ -3332,7 +3356,7 @@ void Workspace::show_versions() {
         }
     };
     panel->rename_variant = [this](const std::string& name, const std::string& to) {
-        if (version_action([&](ProjectStorage& owner) { owner.rename_variant(name, to); }) && versions_panel)
+        if (version_action([&](ProjectStorage&) { state.rename_variant(name, to); }) && versions_panel)
             versions_panel->clear_name();
     };
     panel->remove_variant = [this](const std::string& name) {

@@ -179,7 +179,7 @@ LiveError missing_scope(const char* scope, unsigned granted, std::string message
 }
 
 // ADR-115: a project that takes a sound of the library shows which sounds the musician keeps, so that needs its permission.
-// A preset that keeps its sound does the same (ADR-120).
+// A preset that keeps its sound does the same (ADR-121).
 bool uses_library(const Command& command, const PresetLibrary& presets) {
     if (std::holds_alternative<AddLibrarySound>(command)) return true;
     const auto* device = std::get_if<ApplyDevicePreset>(&command);
@@ -1858,7 +1858,7 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
     if (state.history_busy()) throw LiveError{"busy", "Finish pending desktop edits first"};
     const bool replacing = action == "select" || action == "open";
     const auto protect = [&] {
-        if (origin.empty() || lookup(origin).snapshot != ProjectStorage::snapshot_id(working))
+        if (origin.empty() || !writer->holds(lookup(origin).id, working))
             throw LiveError{"checkpoint_required", "Checkpoint the working revision before switching"};
         // Check the actual stored document and media, not just the head metadata.
         require_media(writer->open_version(origin));
@@ -1874,7 +1874,7 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
         protect();
         writer->create_variant(r.name_arg, origin);
         state.version_base.clear();
-    } else if (action == "rename") writer->rename_variant(r.name_arg, r.destination);
+    } else if (action == "rename") state.rename_variant(r.name_arg, r.destination);
     else if (action == "remove") writer->remove_variant(r.name_arg);
     else if (replacing) {
         protect();
@@ -2447,7 +2447,12 @@ juce::var LiveSession::dispatch(Request& r) {
                 const HistoryStep step{grant.serial, r.step.value_or("")};
                 edited = state.commit_result(r.commands, r.base, creation_limit, r.step ? &step : nullptr);
             }
-            else state.history(r.method == redo, r.base);
+            else {
+                // Such a step may also change the variant, which only this permission allows (ADR-120).
+                if (state.step_changes_music(r.method == redo) && !(grant.scopes & scope_for("history.restore")))
+                    throw missing_scope("history.restore", grant.scopes, "This step switches the variant and requires history.restore");
+                state.history(r.method == redo, r.base);
+            }
             if (r.brief) grant.last_response = reply(short_receipt(edited, false));
             else grant.last_response = reply(with_missing(edited, object({{"revision", number(snapshot.revision)},
                 {"changed", previous != snapshot.revision}, {"created", serialize_ids(edited.created)},

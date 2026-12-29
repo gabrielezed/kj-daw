@@ -698,7 +698,7 @@ struct EffectProvider {
     StereoKernel checked_kernel(int value) const;
 };
 
-// ADR-120: the sound that a preset needs in one audio binding, by the digest that the sample library uses.
+// ADR-121: the sound that a preset needs in one audio binding, by the digest that the sample library uses.
 struct PresetSound {
     std::string binding, sound, name;
     bool operator==(const PresetSound&) const = default;

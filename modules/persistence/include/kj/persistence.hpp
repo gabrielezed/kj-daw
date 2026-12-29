@@ -80,6 +80,8 @@ public:
     // project returns the head instead of a duplicate checkpoint.
     Checkpoint checkpoint(const Project& project, const std::string& name, const std::string& author);
     Project open_version(const std::string& checkpoint) const;
+    // True when the checkpoint holds this music. Solo and the ID counters, which a switch of variant raises, do not count.
+    bool holds(const std::string& checkpoint, const Project& project) const;
     // Creates a variant at a checkpoint (empty: the current head) and makes it current.
     void create_variant(const std::string& name, const std::string& from);
     void select_variant(const std::string& name);

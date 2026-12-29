@@ -134,7 +134,7 @@ void write_short_receipt(std::ostream&, Revision base, const EditResult&, bool p
 
 // ADR-079: presets of the user's library, all or those of one device type.
 // `otherBuild` marks a preset that another build of the loaded device saved.
-// The names of the sounds that a preset keeps need library.read (ADR-120), so a client without it reads `keepsSound` only.
+// The names of the sounds that a preset keeps need library.read (ADR-121), so a client without it reads `keepsSound` only.
 void write_preset(std::ostream&, const PresetInfo&, const DeviceCatalog&, bool name_sounds);
 void write_preset_page(std::ostream&, std::span<const PresetInfo>, const DeviceCatalog&, std::string_view type, std::uint64_t offset, std::size_t limit, bool name_sounds);
 

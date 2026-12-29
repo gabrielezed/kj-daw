@@ -1,6 +1,6 @@
 # Variants and history in the workspace
 
-**Proposed contract for REQ-05.** The owner tried the [playable prototype](https://claude.ai/artifact/4RDi9rj9oHgGMWixg6C6WZ) and approved its direction on December 28, 2026. The switch works for the takes of audio items (VARIANT-002). The rest has no code yet. Research and comparisons are in the [owner report](https://claude.ai/artifact/AQbiFCPKkDavWPacDRHQFP) (Italian). [ADR-118](../decisions/0118-variants-of-parts.md) records how variants are stored in the project, [ADR-119](../decisions/0119-compact-history.md) how the history is stored on disk. [Version history](08-version-control.md) stays the contract of what works today.
+**Proposed contract for REQ-05.** The owner tried the [playable prototype](https://claude.ai/artifact/4RDi9rj9oHgGMWixg6C6WZ) and approved its direction on December 28, 2026. The switch works for the takes of audio items (VARIANT-002), and the Versions window changes song variant in the open session ([ADR-120](../decisions/0120-song-switch-in-the-open-session.md)). The rest has no code yet. Research and comparisons are in the [owner report](https://claude.ai/artifact/AQbiFCPKkDavWPacDRHQFP) (Italian). [ADR-118](../decisions/0118-variants-of-parts.md) records how variants are stored in the project, [ADR-119](../decisions/0119-compact-history.md) how the history is stored on disk. [Version history](08-version-control.md) stays the contract of what works today.
 
 **Its one job:** a musician tries, hears, compares and keeps alternatives without learning a system. Success means that nobody needs the words branch, commit or merge.
 
@@ -128,7 +128,7 @@ Recordings are never copied by a variant, so versions of a mix of large multitra
 
 ## Song variants without a new session
 
-Today a switch opens a new session: playback returns to zero, undo is empty and grants end. The switch becomes a change inside the session:
+On the desktop the switch is a change inside the session ([ADR-120](../decisions/0120-song-switch-in-the-open-session.md)). A live client still opens a new session. The second schedule below has no code yet. The complete contract:
 
 - One transaction replaces the music with the other variant. Undo returns to the music and to the variant that was active.
 - ID watermarks are shared by all variants of a project, so entities made in two variants never get the same ID.

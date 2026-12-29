@@ -333,7 +333,7 @@ async def run(args):
             rev = (await call(writer, "undo", session=session, base=taken["revision"]))["revision"]
             assert (await call(writer, "query", session=session, kind="assets", base=rev))["total"] == 1
 
-            # ADR-120: a preset keeps its sound. Applying it brings the sound back, or names the one that is gone.
+            # ADR-121: a preset keeps its sound. Applying it brings the sound back, or names the one that is gone.
             async def commit(base, operations, **expected):
                 return await call(writer, "commit_transaction", session=session, base=base, operations=operations, **expected)
 

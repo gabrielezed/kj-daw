@@ -341,7 +341,7 @@ string(JSON preset_name GET "${preset_page}" items 0 name)
 string(JSON preset_total GET "${preset_page}" total)
 file(WRITE "${WORK}/preset.kje" "KJ-EDIT 1\ndevices.apply-preset 1 ${preset_id}\n")
 run(preset_edit apply "${samples}" "${WORK}/preset.kje" "${WORK}/preset.kj")
-# ADR-120: the preset keeps the sample, and brings it back into a project that never had it.
+# ADR-121: the preset keeps the sample, and brings it back into a project that never had it.
 string(JSON preset_sound GET "${saved_preset}" sounds 0 sound)
 run(empty_project new "${WORK}/empty.kj" "Empty")
 file(WRITE "${WORK}/recall.kje" "KJ-EDIT 1\ntracks.add \"Lead\"\ndevices.assign-instrument 1 \"kj.sampler\"\ndevices.apply-preset 1 ${preset_id}\n")
