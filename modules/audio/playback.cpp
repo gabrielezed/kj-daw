@@ -342,9 +342,9 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             const auto& meta = media->metadata;
             const auto whole = windows.find(region.id);
             const auto origin = whole == windows.end() ? begin : frame(whole->second.start);
-            const auto window = whole == windows.end() ? played_frames(region) : whole->second.frames;
+            const auto extent = whole == windows.end() ? played_frames(region) : whole->second.frames;
             const auto end = std::min(whole != windows.end() && whole->second.next ? frame(*whole->second.next)
-                                          : origin + (window * rate + meta.rate - 1) / meta.rate, last_frame);
+                                          : origin + (extent * rate + meta.rate - 1) / meta.rate, last_frame);
             if (begin >= last_frame) continue;
             if (active_frames && (begin >= active_frames->second || end <= active_frames->first)) continue;
             if (channel >= playback_max_tracks)
@@ -352,7 +352,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             if (channel == plan.tracks.size()) plan.tracks.push_back(track.id);
             auto prepared = stretch_region(region, media->content, stop);
             const auto offset = prepared ? 0 : whole == windows.end() ? region.offset : whole->second.offset;
-            plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), offset, window,
+            plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), offset, extent,
                                     region.fade_in, region.fade_out, region.muted ? 0.0f : linear_gain(region.gain) * linear_gain(region.take_gain),
                                     region.reversed, std::move(prepared), region.id, linear_gain(region.take_gain), region.muted, origin});
             plan.frames = std::max(plan.frames, end);
