@@ -1463,7 +1463,9 @@ void Workspace::dispatch(int action) {
                 const auto step = state.step_name(action == redo);
                 const bool switched = state.step_changes_music(action == redo);
                 if (switched && (transport.recording() || pending_midi)) return report("Stop recording before changing the music");
-                state.history(action == redo);
+                transport.expect_version(switched);
+                try { state.history(action == redo); }
+                catch (...) { transport.expect_version(false); throw; }
                 if (switched) {
                     load_project_plugins(false);
                     refresh_versions();
@@ -3285,7 +3287,9 @@ void Workspace::change_music(ProjectStorage& owner, const std::string& id, Music
     }
     auto project = owner.open_version(id);
     rack.cancel(); roll.cancel(); arrangement.cancel();
-    state.switch_music(std::move(project), to, step);
+    transport.expect_version();
+    try { state.switch_music(std::move(project), to, step); }
+    catch (...) { transport.expect_version(false); throw; }
     load_project_plugins(false);
 }
 

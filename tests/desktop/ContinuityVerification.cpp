@@ -160,6 +160,100 @@ void verify_song_switch(const DeviceCatalog& catalog) {
                                 [](float v) { return std::abs(v) > 0.01f; }), "The other version does not play at its tempo");
 }
 
+// ADR-122: the other version takes over with the notes that already sound.
+void verify_warm_switch(const DeviceCatalog& catalog) {
+    constexpr int at = 100, blocks = 500; // The switch is asked for at tick 800.
+    const auto held = note(0, 6'000, 48);
+    const auto song = [&](std::string_view device, unsigned milli_bpm, Setup setup) {
+        Project base{"Continuity", milli_bpm, 4, {{{1}, "Synth", {{{2}, "Part", {}, {9'600}, {1}}}}}, {{{1}, "Part", {9'600}, {}}}, 2};
+        Session session(std::move(base), catalog);
+        setup.insert(setup.begin(), AssignInstrument{track, std::string(device)});
+        setup.push_back(AddNote{clip, held});
+        return *session.commit(0, setup).state.project;
+    };
+    const auto change = [&](Live& live, Project music) {
+        live.transport.expect_version();
+        live.state = live.session.replace(live.state.revision, std::move(music), {"Main", {}, {}}, "Variant: Heavy").state;
+        live.settle();
+    };
+    const auto check = [&](const std::string& what, const Project& other, float tolerance) {
+        // The other version alone, from its start.
+        std::vector<float> alone;
+        {
+            Live live(catalog, with(lively(), {held}));
+            live.transport.stop();
+            live.state = live.session.replace(live.state.revision, other, {}, "Alone").state;
+            live.settle();
+            require(live.transport.start_playback() == TransportError::none, "The other version did not start");
+            live.run(blocks * 2);
+            alone = std::move(live.stream);
+        }
+        std::int64_t shift = 0;
+        const auto stream = play(catalog, with(lively(), {held}), blocks, at, [&](Live& live) {
+            change(live, other);
+            // Where the same tick is in both versions, behind the delay of each.
+            live.run(120);
+            require(live.transport.running(), what + ": playback stopped");
+            const auto tick = live.transport.position();
+            const auto heard = static_cast<std::int64_t>(TempoIndex(other.tempos, rate).frame(tick).value);
+            shift = heard + static_cast<std::int64_t>(live.transport.latency_status().latency) - static_cast<std::int64_t>(live.stream.size());
+        });
+        // Nothing falls silent around the change, and nothing jumps.
+        float quietest = 1;
+        for (std::size_t i = at * block; i + 1'000 <= stream.size(); i += 1'000) {
+            float peak = 0;
+            for (const auto v : std::span(stream).subspan(i, 1'000)) peak = std::max(peak, std::abs(v));
+            quietest = std::min(quietest, peak);
+        }
+        require(quietest > 0.01f, what + ": the held note fell silent (peak " + std::to_string(quietest) + ")");
+        const auto usual = std::max(steepest(std::span(stream).first(at * block)), steepest(std::span(alone).subspan(at * block, 20'000)));
+        require(steepest(std::span(stream).subspan(at * block)) < usual * 1.5f, what + ": the change clicks");
+        // Afterwards it is the other version, as if it had always played.
+        float worst = 2;
+        for (std::int64_t slack = -40; slack <= 40; ++slack) { // A tick covers several frames.
+            float error = 0;
+            for (std::size_t i = (at + 120) * block; i < stream.size() && error < worst; ++i) {
+                const auto j = static_cast<std::int64_t>(i) + shift + slack;
+                if (j < 0 || j >= static_cast<std::int64_t>(alone.size())) { error = 2; break; }
+                error = std::max(error, std::abs(stream[i] - alone[static_cast<std::size_t>(j)]));
+            }
+            worst = std::min(worst, error);
+        }
+        require(worst <= tolerance, what + ": the version sounds different after the change (" + std::to_string(worst) + ")");
+    };
+    check("same clock", song(instrument, 120'000, {SetDeviceParameter{track, "filter-type", std::int32_t{1}}}), 1e-4f);
+    check("another tempo", song(instrument, 140'000, lively()), 1e-4f);
+    check("another instrument", song("kj.poly-synth", 120'000, {}), 1e-4f);
+    check("another delay", song(instrument, 120'000, {AddInsert{track.value, "kj.limiter", 0}}), 1e-4f);
+
+    // Undo while the fade is still ahead, a seek and a pause leave the transport usable.
+    const auto faster = song(instrument, 140'000, lively());
+    Live live(catalog, with(lively(), {held}));
+    live.run(at);
+    change(live, faster);
+    live.transport.seek({400});
+    live.run(40);
+    require(live.transport.running() && live.transport.position().value > 400, "A seek during the change was lost");
+    live.transport.expect_version();
+    live.undo();
+    live.run(3);
+    live.transport.pause();
+    live.run(3);
+    require(!live.transport.running(), "A pause during the change was lost");
+    require(live.transport.start_playback() == TransportError::none, "Playback did not go on");
+    live.run(200);
+    require(live.transport.running(), "The version before does not play after an undo");
+    change(live, faster);
+    // An edit waits for the change, then follows it.
+    live.state = live.session.commit(live.state.revision, std::array<Command, 1>{AddTrack{"Extra"}}).state;
+    live.transport.update(live.state.project);
+    require(!live.transport.plan_ready(), "An edit interrupted the change");
+    live.run(200);
+    live.settle();
+    live.run(20);
+    require(live.transport.running() && !live.transport.playback_failed(), "An edit during the change stopped playback");
+}
+
 void verify_parameter_edits(const DeviceCatalog& catalog) {
     const Setup setup = with({SetDeviceParameter{track, "filter-type", std::int32_t{1}}, SetDeviceParameter{track, "filter-cutoff", 800.0}},
                              {note(0, 4'000, 48)});
@@ -498,6 +592,7 @@ int verify_continuity() {
     };
     check("note edits", verify_note_edits);
     check("song switch", verify_song_switch);
+    check("warm song switch", verify_warm_switch);
     check("parameter edits", verify_parameter_edits);
     check("effect edits", verify_effect_edits);
     check("chain switch", verify_chain_switch);

@@ -29,4 +29,16 @@ The old version kept playing until the new one was ready. No callback took longe
 
 **Choice for the next step.** Prepare the new version on the worker as a second schedule. Start it silently at the first note that still sounds at the switch, within a limit, then change over with a short crossfade. The present handoff alone is not enough.
 
-**Not run.** VST3 instruments, whose speed ahead of real time and memory for a second instance are unknown. Native memory use. The switch through the desktop, a real audio device and listening. The crossfade does not exist yet. The probe was not added to the repository. Its cases belong in the desktop verification of the implementation.
+**After the change.** The same method on December 29, 2026 with [ADR-122](../decisions/0122-a-version-takes-over-while-it-plays.md):
+
+| New version | Until heard | Silence | Level in the first 250 ms |
+| --- | --- | --- | --- |
+| Other notes under the playhead, a removed track, one of four instruments replaced | 131 ms | None | Within 0.1 dB of the new version alone |
+| Limiter added to one track, Wave Synth and Poly Synth | 153 and 155 ms | None | Equal |
+| Another tempo, Wave Synth and Poly Synth | 115 and 110 ms | None | Within 0.1 dB |
+| Every instrument replaced, both ways | 131 ms | None | Within 0.1 dB |
+| Glass Amen, fewer notes | 131 ms | None | Equal |
+
+No step in the waveform was larger than the usual ones. The longest callback took 0.38 ms of its 5.3 ms. `--verify-continuity` checks silence, clicks and equality with the version played alone.
+
+**Not run.** VST3 instruments, whose speed ahead of real time and memory for a second instance are unknown. Native memory use. The switch through the desktop, a real audio device and listening. The probe was not added to the repository.
