@@ -376,7 +376,7 @@ TEST_CASE("A session over the memory budget plays the rest from the disk", "[per
         }
     }
     const auto one = audio_asset_memory(load_project(file).assets.front().metadata);
-    const BudgetOverride budget(5 * one);
+    const BudgetOverride budget(5 * (one + 1000)); // With the headers of the files.
     const auto project = load_project(file);
     for (std::size_t i = 0; i < recordings; ++i) {
         REQUIRE(project.assets[i].content);

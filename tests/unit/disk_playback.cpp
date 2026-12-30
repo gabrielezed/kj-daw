@@ -255,7 +255,8 @@ TEST_CASE("ADR-130 a recording on the disk is heard alone", "[disk][audio]") {
     CHECK(same);
 }
 
-// Not in CI: 1.4 GB on the disk, and as long as it sounds. KJ_COLD_CACHE names a command that empties the file cache.
+// Not in CI: 1.4 GB on the disk, and as long as it sounds. On Linux, KJ_COLD_CACHE names a command
+// that empties the file cache.
 TEST_CASE("ADR-130 a large session plays in real time from the disk", "[.][disk-long]") {
     constexpr unsigned rate = 48'000, tracks = 24, block = 128;
     constexpr std::uint64_t frames = std::uint64_t{rate} * 300;
@@ -268,7 +269,9 @@ TEST_CASE("ADR-130 a large session plays in real time from the disk", "[.][disk-
     const auto catalog = make_application_devices();
     DiskReader reader;
     auto plan = prepare_playback(project, rate, catalog);
+#ifndef _WIN32
     if (const auto* empty = std::getenv("KJ_COLD_CACHE")) REQUIRE(std::system(empty) == 0);
+#endif
     reader.follow(plan, {});
     const auto mix = prepare_mix(project, plan, false);
     const auto live = std::make_unique<MixScratch>();
