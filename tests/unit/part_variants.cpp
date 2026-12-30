@@ -1,81 +1,13 @@
 // VARIANT-001 (ADR-118): variants of a track or of a range of a track.
-#include "project_fixture.hpp"
-
-#include <kj/persistence.hpp>
-#include <kj/project_diff.hpp>
-#include <kj/queries.hpp>
-#include <kj/playback.hpp>
-#include <kj/render.hpp>
+#include "variant_song.hpp"
 
 #include <catch2/generators/catch_generators.hpp>
-
-#include <cmath>
-#include <memory>
-#include <span>
 
 using namespace kj;
 using namespace kj::test;
 
 namespace {
 
-// A mono tone that never repeats a sample, so that any shift or gap shows.
-std::shared_ptr<const AudioAssetContent> sweep(std::uint32_t rate, std::uint32_t frames) {
-    std::string bytes;
-    const auto put = [&](std::uint32_t value, int size) { while (size--) { bytes += static_cast<char>(value & 255); value >>= 8; } };
-    bytes += "RIFF"; put(36 + frames * 2, 4);
-    bytes += "WAVEfmt "; put(16, 4); put(1, 2); put(1, 2); put(rate, 4); put(rate * 2, 4); put(2, 2); put(16, 2);
-    bytes += "data"; put(frames * 2, 4);
-    for (std::uint32_t i = 0; i < frames; ++i) {
-        const auto at = static_cast<double>(i) / rate;
-        put(static_cast<std::uint16_t>(static_cast<std::int16_t>(9000 * std::sin(at * (400 + 300 * at)))), 2);
-    }
-    const auto path = std::filesystem::current_path() / ("sweep-" + std::to_string(std::random_device{}()) + ".wav");
-    std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    auto content = AssetMedia::import(path);
-    std::error_code ignored;
-    std::filesystem::remove(path, ignored);
-    return content;
-}
-
-struct Song {
-    DeviceCatalog devices = make_application_devices();
-    Session session{Project{"Song", 120'000, 1, {}}, devices, application_media_services()};
-
-    const Project& project() const { return *session.snapshot().project; }
-    EditResult run(const std::string& lines) {
-        INFO(lines);
-        std::istringstream input("KJ-EDIT 1\n" + lines + "\n");
-        return session.commit(session.snapshot().revision, read_batch(input));
-    }
-    std::string add(const std::string& line) { return std::to_string(run(line).created.front()); }
-    std::string read(std::string_view kind, const ValueMap& fields = {}) const {
-        std::ostringstream out;
-        write_client_json(out, read_project(kind, project(), devices, fields));
-        return out.str();
-    }
-    // Six seconds at 48 kHz, both sides.
-    std::vector<float> render() const {
-        const auto plan = prepare_playback(project(), 48'000, devices);
-        const auto mix = prepare_mix(project(), plan, true);
-        auto scratch = std::make_unique<MixScratch>();
-        constexpr std::size_t block = 256, frames = 1125 * block;
-        std::vector<float> sound(2 * frames);
-        const std::span left(sound.data(), frames), right(sound.data() + frames, frames);
-        for (std::size_t at = 0; at < frames; at += block)
-            REQUIRE(mix_stereo(plan, mix, at, left.subspan(at, block), right.subspan(at, block), *scratch));
-        return sound;
-    }
-};
-
-std::string saved(const Project& project) {
-    std::ostringstream out;
-    write_project(out, project);
-    return out.str();
-}
-Project loaded(const std::string& text) {
-    std::istringstream in(text);
-    return read_project(in);
-}
 // The audible project without the versions that wait.
 std::size_t audible_notes(const Project& project) {
     std::size_t notes = 0;
@@ -385,7 +317,7 @@ TEST_CASE("Format 36 keeps variants and refuses damaged ones", "[persistence][va
     song.run("variants.try " + track + " 0 1920 \"Heavy \\\"2\\\"\"");
     song.run("variants.try " + track + " 960 0 \"Third\"");
     const auto text = saved(song.project());
-    CHECK(text.starts_with("KJ-PROJECT 36\n"));
+    CHECK(text.starts_with("KJ-PROJECT 37\n"));
     const auto again = loaded(text);
     CHECK(again == song.project());
     CHECK(saved(again) == text);
@@ -397,7 +329,7 @@ TEST_CASE("Format 36 keeps variants and refuses damaged ones", "[persistence][va
         copy.replace(at, from.size(), to);
         return copy;
     };
-    CHECK_THROWS_AS(loaded(damaged("KJ-PROJECT 36", "KJ-PROJECT 35")), Error);
+    CHECK_THROWS_AS(loaded(damaged("KJ-PROJECT 37", "KJ-PROJECT 35")), Error);
     CHECK_THROWS_AS(loaded(damaged("\npart-version 0\n", "\npart-version 9999\n")), Error);
     CHECK_THROWS_AS(loaded(damaged("\npart-version 0\n", "\npart-version 0\ntrack 9999 \"X\" 0 0 0 0 \"\" 0 0 0\n")), Error);
     CHECK_THROWS_AS(loaded(damaged("\npart-version 0\n", "\npart-version 0\npart-version 0\n")), Error);
@@ -415,7 +347,7 @@ TEST_CASE("Reads and comparison cover the versions that wait", "[unit][variants]
     const auto part = song.project().parts.front().id.value;
     const auto id = song.project().sources.front().notes.front().id.value;
     song.run("midi.edit-note " + std::to_string(id) + " 0 480 72 100");
-    CHECK(song.read("variants") == "[{\"id\":\"" + variant + "\",\"name\":\"Heavy\",\"colour\":0,\"away\":false,\"partCount\":1,\"playingPartCount\":1}]");
+    CHECK(song.read("variants") == "[{\"id\":\"" + variant + "\",\"name\":\"Heavy\",\"colour\":0,\"away\":false,\"partCount\":1,\"playingPartCount\":1,\"soundCount\":0,\"playingSoundCount\":0}]");
     const auto parts = song.read("variant_parts");
     CHECK(parts.find("\"name\":\"Original\",\"playing\":false,\"clipCount\":1,\"noteCount\":2") != std::string::npos);
     const auto content = song.read("variant_content", {{"part", {part}}});

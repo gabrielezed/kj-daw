@@ -88,7 +88,30 @@ Project read_records(std::istream& stream, unsigned format) {
     PartVersion* version = nullptr;
     Track waiting;
     bool in_parts = false;
+    // Format 37: the same for the versions of sounds. What equals the channel or an earlier version is named, not written.
+    struct { SoundPart* part{}; VariantId variant{}; bool open{}, mixer{}, instrument{}; } sound;
+    SoundContent playing;
+    std::size_t sound_bytes{}, sound_records{};
+    const auto equal_sound = [&](std::uint64_t variant) -> const SoundContent& {
+        if (variant == sound.part->active.value) return playing;
+        const auto found = std::ranges::find(sound.part->versions, VariantId{variant}, &SoundVersion::variant);
+        if (found == sound.part->versions.end()) throw Error(ErrorCode::format, "A sound names a version that does not come before it");
+        return *found->content;
+    };
     const auto close_version = [&] {
+        if (sound.open) {
+            if (!sound.mixer) throw Error(ErrorCode::format, "A sound has no mixer settings");
+            sound.part->versions.push_back({sound.variant, StoredSound({std::move(waiting.instrument), std::move(waiting.instrument_tags),
+                waiting.mix.gain, waiting.mix.pan, waiting.mix.inverted, waiting.output, std::move(waiting.sends), std::move(waiting.inserts),
+                waiting.effects_bypass, std::move(waiting.automation)})});
+            // A version that only names what others have is short in the file, but not in memory.
+            sound_records += sound.part->versions.back().content.facts().records;
+            if (sound_records > max_waiting_sound_records) throw Error(ErrorCode::limit, "The sounds that are not playing are too large");
+            waiting = {};
+            sound = {sound.part, {}, false, false, false};
+            track = nullptr;
+            lane = nullptr;
+        }
         if (!version) return;
         auto& content = version->content;
         content.clips = std::exchange(waiting.clips, {});
@@ -103,7 +126,8 @@ Project read_records(std::istream& stream, unsigned format) {
     std::size_t device_bytes{};
     const auto record_limit = (format == 1 ? max_entities : (format >= 10 ? 5 : format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points) +
         (format >= 11 ? max_automation_lanes + max_automation_points : 0) + (format >= 22 ? 2 * max_control_points : 0) +
-        (format >= 36 ? 2 * max_waiting_entities + max_part_variants * (max_part_versions + 1) : 0);
+        (format >= 36 ? 2 * max_waiting_entities + max_part_variants * (max_part_versions + 1) : 0) +
+        (format >= 37 ? max_waiting_sound_records : 0);
     for (std::size_t count = 0;; ++count) {
         auto record = next(stream);
         const auto kind = record.word();
@@ -111,8 +135,9 @@ Project read_records(std::istream& stream, unsigned format) {
             if (device.audio_bindings.size() == device_max_audio_bindings)
                 throw Error(ErrorCode::limit, "Too many audio bindings on one device");
             auto id = record.word();
-            device_bytes += id.size() + device_parameter_weight;
-            if (device_bytes > max_project_device_bytes)
+            auto& total = sound.open ? sound_bytes : device_bytes;
+            total += id.size() + device_parameter_weight;
+            if (total > (sound.open ? max_waiting_sound_bytes : max_project_device_bytes))
                 throw Error(ErrorCode::limit, "Project device state exceeds its limit");
             device.audio_bindings.push_back({std::move(id), {record.integer<std::uint64_t>()}});
         };
@@ -131,7 +156,7 @@ Project read_records(std::istream& stream, unsigned format) {
             break;
         }
         if (count == record_limit) throw Error(ErrorCode::limit, "Too many project records");
-        if (version && !track && (kind == "clip" || kind == "region" || kind == "automation")) {
+        if (version && !track && (kind == "clip" || kind == "region" || kind == "automation" || kind == "asleep")) {
             // The sources of a version come first. What plays them reads like the records of a track.
             track = &waiting;
             source = nullptr;
@@ -149,11 +174,56 @@ Project read_records(std::istream& stream, unsigned format) {
             lane = nullptr;
             if (project.part_variants.size() == max_part_variants) throw Error(ErrorCode::limit, "Too many variants (1,024)");
             project.part_variants.push_back({{record.integer<std::uint64_t>()}, record.name(), record.integer<std::uint32_t>(), flag(record)});
-        } else if (in_parts && kind == "part") {
+        } else if (format >= 37 && in_parts && kind == "sound") {
+            // Format 37 follows the parts with the sounds of channels and their versions that do not sound.
+            close_version();
+            const PartId id{record.integer<std::uint64_t>()};
+            const auto channel = record.integer<std::uint64_t>();
+            project.sounds.push_back({id, channel, {record.integer<std::uint64_t>()}, {}});
+            if (project.sounds.size() > max_entities) throw Error(ErrorCode::limit, "Too many sounds");
+            sound = {&project.sounds.back(), {}, false, false, false};
+            playing = sound_of(project, channel);
+        } else if (sound.part && kind == "sound-version") {
+            close_version();
+            if (sound.part->versions.size() == max_part_versions) throw Error(ErrorCode::limit, "A part has at most 32 versions");
+            sound.variant = {record.integer<std::uint64_t>()};
+            sound.open = true;
+            track = &waiting;
+        } else if (sound.open && kind == "sound-mixer" && !sound.mixer) {
+            sound.mixer = true;
+            waiting.mix.gain = record.integer<int>();
+            waiting.mix.pan = record.integer<int>();
+            waiting.mix.inverted = flag(record);
+            waiting.output = {record.integer<std::uint64_t>()};
+        } else if (sound.open && kind == "sound-instrument" && !sound.instrument) {
+            sound.instrument = true;
+            waiting.instrument = read_device(record, stream, sound_bytes, max_waiting_sound_bytes);
+        } else if (sound.open && kind == "same-instrument" && !sound.instrument) {
+            sound.instrument = true;
+            const auto& same = equal_sound(record.integer<std::uint64_t>());
+            waiting.instrument = same.instrument;
+            waiting.instrument_tags = same.instrument_tags;
+        } else if (sound.open && kind == "same-insert") {
+            if (waiting.inserts.size() >= max_chain) throw Error(ErrorCode::limit, "Too many inserts");
+            const SlotId id{record.integer<std::uint64_t>()};
+            const auto& same = equal_sound(record.integer<std::uint64_t>());
+            const auto found = std::ranges::find(same.inserts, id, &Insert::id);
+            if (found == same.inserts.end()) throw Error(ErrorCode::format, "A sound names an effect that the other version does not have");
+            waiting.inserts.push_back(*found);
+        } else if (sound.open && kind == "same-automation") {
+            if (waiting.automation.size() >= max_automation_lanes) throw Error(ErrorCode::limit, "Too much automation");
+            const SlotId id{record.integer<std::uint64_t>()};
+            const auto parameter = record.name();
+            const auto& same = equal_sound(record.integer<std::uint64_t>());
+            const auto found = std::ranges::find_if(same.automation, [&](const Automation& item) { return item.slot == id && item.parameter == parameter; });
+            if (found == same.automation.end()) throw Error(ErrorCode::format, "A sound names a lane that the other version does not have");
+            waiting.automation.push_back(*found);
+            lane = nullptr;
+        } else if (in_parts && !sound.part && kind == "part") {
             close_version();
             project.parts.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::uint64_t>()}, {record.integer<std::int64_t>()},
                                      {record.integer<std::int64_t>()}, {record.integer<std::uint64_t>()}, {}});
-        } else if (in_parts && kind == "part-version" && !project.parts.empty()) {
+        } else if (in_parts && !sound.part && kind == "part-version" && !project.parts.empty()) {
             close_version();
             auto& versions = project.parts.back().versions;
             if (versions.size() == max_part_versions) throw Error(ErrorCode::limit, "A part has at most 32 versions");
@@ -164,13 +234,23 @@ Project read_records(std::istream& stream, unsigned format) {
             stored.push_back({{record.integer<std::uint64_t>()}, record.name(), {record.integer<std::int64_t>()}, {}});
             source = &stored.back();
             control = nullptr;
-        } else if (in_parts && (!version || (kind != "note" && kind != "control" && kind != "point" && kind != "clip" && kind != "region" && kind != "automation"))) {
+        } else if (sound.open ? kind != "automation" && kind != "point" && kind != "insert" && kind != "insert-audio" && kind != "insert-label" &&
+                                    kind != "insert-preset" && kind != "effects-bypass" && kind != "send" && kind != "audio-binding" &&
+                                    kind != "instrument-label" && kind != "instrument-preset"
+                              : in_parts && (!version || (kind != "note" && kind != "control" && kind != "point" && kind != "clip" && kind != "region" && kind != "automation" && kind != "asleep"))) {
             throw Error(ErrorCode::format, "Unexpected record in the parts section");
         } else if (format >= 11 && kind == "automation" && (track || group || master) && !pattern_section) {
             // Formats 11+: an automation lane of the current track, group or master, followed by its points.
             auto& lanes = track ? track->automation : group ? group->automation : project.master_automation;
             if (lanes.size() >= max_automation_lanes) throw Error(ErrorCode::limit, "Too much automation");
             lanes.push_back({{record.integer<std::uint64_t>()}, record.name(), {}});
+            lane = &lanes.back();
+        } else if (format >= 37 && kind == "asleep" && track && !sound.open && !pattern_section) {
+            // Format 37: a lane for the instrument of a sound that waits, after its type.
+            auto& lanes = version ? track->automation : track->asleep;
+            if (lanes.size() >= max_automation_lanes) throw Error(ErrorCode::limit, "Too much automation");
+            auto type = record.name();
+            lanes.push_back({{}, record.name(), {}, std::move(type)});
             lane = &lanes.back();
         } else if (format >= 11 && kind == "point" && lane) {
             if (lane->points.size() >= max_automation_points) throw Error(ErrorCode::limit, "Too much automation");
@@ -237,7 +317,8 @@ Project read_records(std::istream& stream, unsigned format) {
                     record.end();
                     auto device = next(stream);
                     if (device.word() != "insert-device") throw Error(ErrorCode::format, "Expected insert device state");
-                    chain.back().state = read_device(device, stream, device_bytes);
+                    chain.back().state = sound.open ? read_device(device, stream, sound_bytes, max_waiting_sound_bytes)
+                                                    : read_device(device, stream, device_bytes);
                     device.end();
                     bound = &chain.back().state;
                     continue;
@@ -541,25 +622,30 @@ void write_project(std::ostream& stream, const Project& project) {
         write("label", tags.label);
         write("preset", tags.preset);
     };
+    const auto write_insert = [&](const Insert& slot) {
+        emit([&](auto& line) {
+            line << "insert " << slot.id.value << ' ' << std::quoted(slot.type) << ' '
+                 << slot.value << ' ' << slot.bypass << ' ' << !slot.state.type.empty();
+            if (slot.key.channel || slot.notes.value) line << ' ' << slot.key.channel << ' ' << slot.key.pre;
+            if (slot.notes.value) line << ' ' << slot.notes.value;
+            line << '\n';
+        });
+        if (!slot.state.type.empty()) write_device("insert-device", slot.state);
+        for (const auto& binding : slot.state.audio_bindings)
+            emit([&](auto& line) { line << "insert-audio " << binding.id << ' ' << binding.asset.value << '\n'; });
+        write_tags("insert", slot.tags);
+    };
     const auto inserts = [&](const std::vector<Insert>& slots, bool bypass) {
         if (bypass) emit([](auto& line) { line << "effects-bypass\n"; });
-        for (const auto& slot : slots) {
-            emit([&](auto& line) {
-                line << "insert " << slot.id.value << ' ' << std::quoted(slot.type) << ' '
-                     << slot.value << ' ' << slot.bypass << ' ' << !slot.state.type.empty();
-                if (slot.key.channel || slot.notes.value) line << ' ' << slot.key.channel << ' ' << slot.key.pre;
-                if (slot.notes.value) line << ' ' << slot.notes.value;
-                line << '\n';
-            });
-            if (!slot.state.type.empty()) write_device("insert-device", slot.state);
-            for (const auto& binding : slot.state.audio_bindings)
-                emit([&](auto& line) { line << "insert-audio " << binding.id << ' ' << binding.asset.value << '\n'; });
-            write_tags("insert", slot.tags);
-        }
+        for (const auto& slot : slots) write_insert(slot);
     };
     const auto automation = [&](const std::vector<Automation>& lanes) {
         for (const auto& item : lanes) {
-            emit([&](auto& line) { line << "automation " << item.slot.value << ' ' << std::quoted(item.parameter) << '\n'; });
+            emit([&](auto& line) {
+                if (item.instrument.empty()) line << "automation " << item.slot.value;
+                else line << "asleep " << std::quoted(item.instrument);
+                line << ' ' << std::quoted(item.parameter) << '\n';
+            });
             curve_points(item.points);
         }
     };
@@ -583,6 +669,17 @@ void write_project(std::ostream& stream, const Project& project) {
                      << clip.start.value << ' ' << clip.length.value << ' ' << clip.source.value << '\n';
             });
     };
+    const auto write_sends = [&](const std::vector<Send>& sends) {
+        for (const auto& send : sends)
+            emit([&](auto& line) {
+                line << "send " << send.id.value << ' ' << send.destination.value << ' ' << send.gain << ' ' << send.pre
+                     << ' ' << send.enabled << '\n';
+            });
+    };
+    const auto write_bindings = [&](const DeviceState& device) {
+        for (const auto& binding : device.audio_bindings)
+            emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
+    };
     for (const auto& track : project.tracks) {
         const auto& device = track.instrument;
         emit([&](auto& line) {
@@ -594,8 +691,7 @@ void write_project(std::ostream& stream, const Project& project) {
             line << '\n';
         });
         device_body(device);
-        for (const auto& binding : device.audio_bindings)
-            emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
+        write_bindings(device);
         write_tags("instrument", track.instrument_tags);
         if (const auto& port = track.midi_output; !port.device.empty())
             emit([&](auto& line) { line << "midi-output " << std::quoted(port.device) << ' ' << std::quoted(port.name)
@@ -615,14 +711,11 @@ void write_project(std::ostream& stream, const Project& project) {
         write_regions(track.regions);
         if (track.output.value)
             emit([&](auto& line) { line << "route " << track.output.value << '\n'; });
-        for (const auto& send : track.sends)
-            emit([&](auto& line) {
-                line << "send " << send.id.value << ' ' << send.destination.value << ' ' << send.gain << ' ' << send.pre
-                     << ' ' << send.enabled << '\n';
-            });
+        write_sends(track.sends);
         inserts(track.inserts, track.effects_bypass);
         write_clips(track.clips);
         automation(track.automation);
+        automation(track.asleep);
     }
     for (const auto& group : project.groups) {
         emit([&](auto& line) {
@@ -667,6 +760,44 @@ void write_project(std::ostream& stream, const Project& project) {
             write_regions(version.content.regions);
             write_clips(version.content.clips);
             automation(version.content.automation);
+        }
+    }
+    for (const auto& sound : project.sounds) {
+        emit([&](auto& line) { line << "sound " << sound.id.value << ' ' << sound.channel << ' ' << sound.active.value << '\n'; });
+        const auto playing = sound_of(project, sound.channel);
+        std::vector<std::pair<VariantId, const SoundContent*>> written{{sound.active, &playing}};
+        // Most of a sound equals the one that plays. The version that has the same is named instead.
+        const auto same = [&](const auto& has) {
+            const auto found = std::ranges::find_if(written, [&](const auto& entry) { return has(*entry.second); });
+            return found == written.end() ? std::optional<VariantId>{} : found->first;
+        };
+        for (const auto& [variant, content] : sound.versions) {
+            emit([&](auto& line) { line << "sound-version " << variant.value << '\n'; });
+            emit([&](auto& line) {
+                line << "sound-mixer " << content->gain << ' ' << content->pan << ' ' << content->inverted << ' ' << content->output.value << '\n';
+            });
+            if (const auto equal = same([&](const SoundContent& other) {
+                    return other.instrument == content->instrument && other.instrument_tags == content->instrument_tags; })) {
+                emit([&](auto& line) { line << "same-instrument " << equal->value << '\n'; });
+            } else {
+                write_device("sound-instrument", content->instrument);
+                write_bindings(content->instrument);
+                write_tags("instrument", content->instrument_tags);
+            }
+            write_sends(content->sends);
+            if (content->effects_bypass) emit([](auto& line) { line << "effects-bypass\n"; });
+            for (const auto& slot : content->inserts) {
+                const auto equal = same([&](const SoundContent& other) { return std::ranges::find(other.inserts, slot) != other.inserts.end(); });
+                if (equal) emit([&](auto& line) { line << "same-insert " << slot.id.value << ' ' << equal->value << '\n'; });
+                else write_insert(slot);
+            }
+            for (const auto& item : content->automation) {
+                const auto equal = same([&](const SoundContent& other) { return std::ranges::find(other.automation, item) != other.automation.end(); });
+                if (equal)
+                    emit([&](auto& line) { line << "same-automation " << item.slot.value << ' ' << std::quoted(item.parameter) << ' ' << equal->value << '\n'; });
+                else automation({item});
+            }
+            written.emplace_back(variant, &*content);
         }
     }
     stream.write("end\n", 4);

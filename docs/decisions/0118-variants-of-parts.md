@@ -1,6 +1,6 @@
 # ADR-118 | Variants of parts live in the project
 
-Status: in development under VARIANT-001. Variants of what a track plays work, for a whole track or a range. The sound of a channel, sections and the pattern row are open. The owner approved the direction of the prototype on December 28, 2026. The [specification](../specifications/19-variants-and-history.md) describes the behavior.
+Status: in development under VARIANT-001. Variants of what a track plays work, for a whole track or a range. The sound of a channel follows in [ADR-128](0128-variants-of-the-sound.md). Sections and the pattern row are open. The owner approved the direction of the prototype on December 28, 2026. The [specification](../specifications/19-variants-and-history.md) describes the behavior.
 
 **Context.** Whole-project variants live beside the project as checkpoints ([ADR-032](0032-checkpoints-and-variants.md)). A second bass line for eight bars does not deserve a copy of the song, must switch during playback and must undo like any edit. Takes already solve this for one audio item: the active take is the item itself, the others wait beside it ([ADR-034](0034-item-takes.md)).
 

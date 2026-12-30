@@ -31,6 +31,8 @@ constexpr std::array queries{
     ProjectQuery{"variants", ""},
     ProjectQuery{"variant_parts", ""},
     ProjectQuery{"variant_content", "part:partId"},
+    ProjectQuery{"variant_sounds", ""},
+    ProjectQuery{"variant_sound_content", "sound:partId"},
     ProjectQuery{"production", ""},
     ProjectQuery{"devices", ""},
     ProjectQuery{"assets", ""},
@@ -221,12 +223,15 @@ ValueMap region_row(const Project& project, const AudioRegion& region) {
                  field("levels", written([&](std::ostream& out) { write_item_levels(out, project, region); })));
 }
 
+ValueMap send_row(const Send& send) {
+    return table(field("id", id(send.id.value)), field("destination", id(send.destination.value)), field("gain", send.gain),
+                 field("pre", send.pre), field("enabled", send.enabled));
+}
+
 ValueMap track_routing(const Project& project, const DeviceCatalog& devices, const Track& track) {
     ValueList regions, sends;
     for (const auto& region : track.regions) regions.push_back({region_row(project, region)});
-    for (const auto& send : track.sends)
-        sends.push_back({table(field("id", id(send.id.value)), field("destination", id(send.destination.value)),
-                               field("gain", send.gain), field("pre", send.pre), field("enabled", send.enabled))});
+    for (const auto& send : track.sends) sends.push_back({send_row(send)});
     const auto* lead = track.regions.empty() ? nullptr : &track.regions.front();
     const auto* first = track.sends.empty() ? nullptr : &track.sends.front(); // Clients from before ADR-076 read one send.
     return table(field("kind", "track"), field("id", id(track.id.value)), field("name", track.name), field("parent", id(track.parent.value)),
@@ -288,7 +293,8 @@ std::string automation_unit(const Project& project, const DeviceCatalog& devices
     if (const auto driven = instrument_parameter(*item.lane); !driven.empty()) {
         parameter = driven;
         const auto track = std::ranges::find(project.tracks, TrackId{item.channel}, &Track::id);
-        const auto* provider = track == project.tracks.end() ? nullptr : devices.resolve(track->instrument);
+        const auto* provider = !item.lane->instrument.empty() ? devices.find(item.lane->instrument)
+            : track == project.tracks.end() ? nullptr : devices.resolve(track->instrument);
         if (provider) parameters = provider->parameters;
     } else {
         if (!item.lane->slot.value) return parameter == "pan" ? "permille" : "centi-dB";
@@ -308,7 +314,8 @@ std::string automation_unit(const Project& project, const DeviceCatalog& devices
 QueryRows automation(const Project& project, const DeviceCatalog& devices, std::optional<std::uint64_t> channel) {
     std::vector<AutomationLane> lanes;
     for (const auto& track : project.tracks)
-        for (const auto& lane : track.automation) lanes.push_back({track.id.value, "track", &lane});
+        for (const auto* list : {&track.automation, &track.asleep})
+            for (const auto& lane : *list) lanes.push_back({track.id.value, "track", &lane});
     for (const auto& group : project.groups)
         for (const auto& lane : group.automation) lanes.push_back({group.id.value, "group", &lane});
     for (const auto& lane : project.master_automation) lanes.push_back({0, "master", &lane});
@@ -322,8 +329,11 @@ QueryRows automation(const Project& project, const DeviceCatalog& devices, std::
         ValueList points;
         for (const auto& point : item.lane->points) // The public form of this tick has always been text.
             points.push_back({table(field("tick", id(static_cast<std::uint64_t>(point.at.value))), field("value", point.value), field("curve", point.curve))});
-        return table(field("channelId", id(item.channel)), field("channelKind", item.kind), field("slotId", id(item.lane->slot.value)),
-                     field("parameter", item.lane->parameter), field("unit", automation_unit(project, devices, item)), field("points", std::move(points)));
+        auto row = table(field("channelId", id(item.channel)), field("channelKind", item.kind), field("slotId", id(item.lane->slot.value)),
+                         field("parameter", item.lane->parameter), field("unit", automation_unit(project, devices, item)), field("points", std::move(points)));
+        // ADR-128: it does not play now. It returns with a sound that has this instrument.
+        if (!item.lane->instrument.empty()) row.emplace_back("asleep", one(item.lane->instrument));
+        return row;
     });
 }
 
@@ -470,8 +480,13 @@ QueryRows variants(const Project& project) {
             playing += part.active == variant.id;
             parts += part.active == variant.id || std::ranges::find(part.versions, variant.id, &PartVersion::variant) != part.versions.end();
         }
+        std::size_t sounds = 0, heard = 0;
+        for (const auto& sound : project.sounds) {
+            heard += sound.active == variant.id;
+            sounds += sound.active == variant.id || std::ranges::find(sound.versions, variant.id, &SoundVersion::variant) != sound.versions.end();
+        }
         return table(field("id", id(variant.id.value)), field("name", variant.name), field("colour", variant.colour), field("away", variant.away),
-                     field("partCount", parts), field("playingPartCount", playing));
+                     field("partCount", parts), field("playingPartCount", playing), field("soundCount", sounds), field("playingSoundCount", heard));
     });
 }
 
@@ -487,11 +502,12 @@ std::vector<NamedContent> versions_of(const Project& project, const Part& part) 
     const auto inside = [&](Tick at) { return at >= part.start && at < part.end(); };
     for (const auto& clip : track->clips) if (inside(clip.start)) playing.content.clips.push_back(clip);
     for (const auto& region : track->regions) if (inside(region.start)) playing.content.regions.push_back(region);
-    for (auto lane : track->automation) {
-        if (instrument_parameter(lane).empty()) continue;
-        std::erase_if(lane.points, [&](const AutomationPoint& point) { return !inside(point.at); });
-        if (!lane.points.empty()) playing.content.automation.push_back(std::move(lane));
-    }
+    for (const auto* list : {&track->automation, &track->asleep})
+        for (auto lane : *list) {
+            if (instrument_parameter(lane).empty()) continue;
+            std::erase_if(lane.points, [&](const AutomationPoint& point) { return !inside(point.at); });
+            if (!lane.points.empty()) playing.content.automation.push_back(std::move(lane));
+        }
     std::vector<NamedContent> versions;
     for (const auto& [variant, content] : part.versions) {
         auto& version = versions.emplace_back(variant, content);
@@ -554,8 +570,81 @@ QueryRows variant_content(const Project& project, PartId wanted) {
         }
         for (const auto& region : content.regions) add("audioItem", region_row(project, region));
         for (const auto& lane : content.automation)
+            for (const auto& point : lane.points) {
+                auto row = table(field("parameter", lane.parameter), field("tick", at(point.at)), field("value", point.value), field("curve", point.curve));
+                if (!lane.instrument.empty()) row.emplace_back("asleep", one(lane.instrument));
+                add("automation", std::move(row));
+            }
+    }
+    return rows_of(std::move(rows), [](const ValueMap& row) { return row; });
+}
+
+// ADR-128: every version of the sound of a channel, ordered by variant, with the one that plays read from its channel.
+std::vector<std::pair<VariantId, SoundContent>> versions_of(const Project& project, const SoundPart& sound) {
+    std::vector<std::pair<VariantId, SoundContent>> versions{{sound.active, sound_of(project, sound.channel)}};
+    for (const auto& [variant, content] : sound.versions) versions.emplace_back(variant, *content);
+    std::ranges::sort(versions, {}, [](const auto& version) { return version.first; });
+    return versions;
+}
+
+const char* channel_kind(const Project& project, std::uint64_t channel) {
+    if (!channel) return "master";
+    return std::ranges::find(project.groups, GroupId{channel}, &Group::id) != project.groups.end() ? "group" : "track";
+}
+
+QueryRows variant_sounds(const Project& project, const DeviceCatalog& devices) {
+    return rows_of(project.sounds, [&project, &devices](const SoundPart& sound) {
+        const std::string kind = channel_kind(project, sound.channel);
+        ValueList versions;
+        for (const auto& [variant, content] : versions_of(project, sound)) {
+            std::size_t points = 0;
+            for (const auto& lane : content.automation) points += lane.points.size();
+            auto row = table(field("variant", id(variant.value)), field("name", variant_name(project, variant)), field("playing", variant == sound.active),
+                             field("gain", content.gain), field("effectCount", content.inserts.size()), field("automationPointCount", points));
+            if (kind == "track") row.emplace_back("instrument", one(std::string(device_label(devices, content.instrument))));
+            versions.push_back({std::move(row)});
+        }
+        return table(field("id", id(sound.id.value)), field("channelId", id(sound.channel)), field("channelKind", kind),
+                     field("playing", id(sound.active.value)), field("versions", std::move(versions)));
+    });
+}
+
+// The complete settings of each version, whether it plays or not. One row for the mixer, the instrument, each send and effect
+// and each automation point.
+QueryRows variant_sound_content(const Project& project, const DeviceCatalog& devices, PartId wanted) {
+    const auto sound = std::ranges::find(project.sounds, wanted, &SoundPart::id);
+    if (sound == project.sounds.end()) throw Error(ErrorCode::missing, "Sound does not exist");
+    const bool track = std::string_view(channel_kind(project, sound->channel)) == "track";
+    std::vector<ValueMap> rows;
+    for (const auto& [variant, content] : versions_of(project, *sound)) {
+        const auto add = [&](const char* kind, ValueMap fields) {
+            auto& row = rows.emplace_back(table(field("variant", id(variant.value)), field("kind", kind)));
+            row.insert(row.end(), std::make_move_iterator(fields.begin()), std::make_move_iterator(fields.end()));
+        };
+        auto mixer = table(field("gain", content.gain), field("effectsBypass", content.effects_bypass));
+        if (track) {
+            mixer.emplace_back("pan", one(content.pan));
+            mixer.emplace_back("inverted", one(content.inverted));
+            mixer.emplace_back("output", id(content.output.value));
+        }
+        add("mixer", std::move(mixer));
+        if (track) {
+            const auto* provider = devices.resolve(content.instrument);
+            auto row = table(field("device", device_with_audio([&](std::ostream& out) {
+                write_effect_state(out, content.instrument, provider && !provider->audio_bindings.empty()); })));
+            add_tags(row, content.instrument_tags, content.instrument);
+            add("instrument", std::move(row));
+        }
+        for (const auto& send : content.sends) add("send", send_row(send));
+        for (auto& insert : inserts(content.inserts, devices)) {
+            auto& fields = std::get<ValueMap>(insert.data);
+            for (auto& [name, value] : fields) if (name == "kind") name = "effectKind";
+            add("insert", std::move(fields));
+        }
+        for (const auto& lane : content.automation)
             for (const auto& point : lane.points)
-                add("automation", table(field("parameter", lane.parameter), field("tick", at(point.at)), field("value", point.value), field("curve", point.curve)));
+                add("automation", table(field("slotId", id(lane.slot.value)), field("parameter", lane.parameter), field("tick", at(point.at)),
+                                        field("value", point.value), field("curve", point.curve)));
     }
     return rows_of(std::move(rows), [](const ValueMap& row) { return row; });
 }
@@ -624,6 +713,8 @@ QueryRows project_rows(std::string_view kind, const Project& project, const Devi
     if (kind == "variants") return variants(project);
     if (kind == "variant_parts") return variant_parts(project);
     if (kind == "variant_content") return variant_content(project, PartId{parent});
+    if (kind == "variant_sounds") return variant_sounds(project, devices);
+    if (kind == "variant_sound_content") return variant_sound_content(project, devices, PartId{parent});
     if (kind == "production" || kind == "devices" || kind == "resources")
         return track_devices(project, devices, kind == "production", kind == "resources");
     if (kind == "assets")
@@ -672,7 +763,7 @@ Value read_project(std::string_view kind, const Project& project, const DeviceCa
     if (query == queries.end()) throw Error(ErrorCode::format, "Unknown query", {0, std::string(kind), {}, {}, {}});
     auto fields = given;
     const auto first = query->fields.substr(0, query->fields.find(':'));
-    const bool owned = first == "track" || first == "clip" || first == "source" || first == "pattern" || first == "part";
+    const bool owned = first == "track" || first == "clip" || first == "source" || first == "pattern" || first == "part" || first == "sound";
     if (owned && !find_value(fields, first))
         for (auto& field : fields) if (field.first == "parent") field.first = first;
     try {

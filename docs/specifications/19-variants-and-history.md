@@ -8,7 +8,7 @@
 
 | Exists | Missing |
 | --- | --- |
-| Up to 16 takes of an audio item, chosen with arrows on the item ([ADR-034](../decisions/0034-item-takes.md)), and variants of what a track plays, whole or in a range ([ADR-118](../decisions/0118-variants-of-parts.md)) | Alternatives of a section and of the sound of a channel |
+| Up to 16 takes of an audio item, chosen with arrows on the item ([ADR-034](../decisions/0034-item-takes.md)), and variants of what a track plays, whole or in a range ([ADR-118](../decisions/0118-variants-of-parts.md)), or how a channel sounds ([ADR-128](../decisions/0128-variants-of-the-sound.md)) | Alternatives of a section |
 | Whole-project variants and checkpoints in a separate window ([ADR-032](../decisions/0032-checkpoints-and-variants.md)) | A switch where the music is. Today a name must be typed first |
 | Opening a variant as a new session ([ADR-037](../decisions/0037-live-musical-history.md)) | A switch that keeps playback, undo and agent access |
 | Comparison by entity and three-way combination ([ADR-041](../decisions/0041-semantic-project-diff.md), [ADR-042](../decisions/0042-three-way-combination.md)) | A way to choose parts by ear |
@@ -149,6 +149,8 @@ All are registered, previewable and shared by desktop, CLI, live session and MCP
 | `variants.apply-change` | A change of one version into others, with the settings that conflict |
 | `variants.list`, `variants.parts` | Variants with their state and the number of parts; parts with their versions and the active one. Author, time and the difference from Original come with the tray |
 | `variants.content` | Pages of the notes, items and automation in every version of a part, active or not |
+| `variants.try-sound`, `variants.select-sound` | The same for the sound of channels, one or `all` |
+| `variants.sounds`, `variants.sound-content` | Channels with versions of their sound; the complete settings of each version, active or not |
 | History `select` with the session kept, `moments` | Extend the present history methods |
 
 A candidate render with `variants.select` in its batch lets an agent hear a version without choosing it. Holding O and playing a past moment are listening states, like Solo: they change no revision.

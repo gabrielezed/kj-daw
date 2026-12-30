@@ -2,6 +2,7 @@
 #include <kj/session.hpp>
 #include "curve_cut.hpp"
 #include "part_versions.hpp"
+#include "sound_versions.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -388,8 +389,15 @@ struct Apply {
     }
     // ADR-091: a track that played through its parent follows the new one, and a root track that went to the master
     // goes through the parent it moves into. Any other output was chosen and stays.
-    static void nest(Track& track, TrackId parent) {
+    void nest(Track& track, TrackId parent) {
         if (track.parent == parent) return;
+        // The sounds that wait follow by the same rule.
+        edit_waiting_sounds(project, [&](std::uint64_t channel, SoundContent& content) {
+            if (channel != track.id.value) return false;
+            const bool follows = track.parent.value ? content.output.value == track.parent.value : !content.output.value;
+            if (follows) content.output = {parent.value};
+            return follows;
+        });
         if (plays_into_parent(track) || (!track.parent.value && !track.output.value)) track.output = {parent.value};
         track.parent = parent;
     }
@@ -790,23 +798,26 @@ struct Apply {
     void operator()(const AssignInstrument& cmd) {
         auto& track = get(project.tracks, cmd.track);
         const auto replacement = devices.defaults(cmd.type);
-        if (track.instrument.type != cmd.type) drop_instrument_automation(track);
+        const auto before = type_of(track.instrument);
         if (track.instrument.type != cmd.type || !devices.resolve(track.instrument)) {
             track.instrument = replacement;
             track.instrument_tags = {};
+            sound_editor().change_lanes(track, before);
         }
     }
     void operator()(const RemoveInstrument& cmd) {
         auto& track = get(project.tracks, cmd.track);
-        drop_instrument_automation(track);
+        const auto before = type_of(track.instrument);
         track.instrument = audio_only_device;
         track.instrument_tags = {};
+        sound_editor().change_lanes(track, before);
     }
-    void drop_instrument_automation(Track& track) {
-        std::erase_if(track.automation, [](const Automation& lane) { return !instrument_parameter(lane).empty(); });
-        for (auto& part : project.parts)
-            if (part.track == track.id)
-                for (auto& version : part.versions) version.content.automation.clear();
+    std::string type_of(const DeviceState& state) const {
+        const auto* provider = state.type.empty() ? devices.resolve(state) : nullptr;
+        return provider ? std::string(provider->id) : state.type;
+    }
+    SoundEditor sound_editor() {
+        return {project, [this] { return allocate(); }, [this](const DeviceState& state) { return type_of(state); }};
     }
     static void write_parameter(DeviceState& candidate, const ParameterDescriptor& descriptor, const auto& cmd) {
         const auto value = cmd.quantity ? resolve_quantity(descriptor, *cmd.quantity) : cmd.value;
@@ -884,7 +895,7 @@ struct Apply {
         track.instrument_tags.label = label(cmd.text, cmd.outdated, track.instrument);
     }
     void operator()(const SetInsertLabel& cmd) {
-        auto& slot = get(chain(cmd.channel), cmd.slot);
+        auto& slot = slot_of(cmd.channel, cmd.slot);
         slot.tags.label = label(cmd.text, cmd.outdated, slot.state, slot.value);
     }
     void operator()(const ResetDeviceParameters& cmd) {
@@ -943,11 +954,23 @@ struct Apply {
         for (auto& track : project.tracks) release(track.inserts);
         for (auto& group : project.groups) release(group.inserts);
         release(project.master_inserts);
+        edit_waiting_sounds(project, [&](std::uint64_t, SoundContent& content) {
+            auto released = content.inserts;
+            release(released);
+            const bool changed = released != content.inserts;
+            content.inserts = std::move(released);
+            return changed;
+        });
     }
     std::vector<Insert>& chain(std::uint64_t channel) {
         if (channel == 0) return project.master_inserts; // Channel 0 addresses the master bus.
         for (auto& group : project.groups) if (group.id.value == channel) return group.inserts;
         return get(project.tracks, TrackId{channel}).inserts;
+    }
+    Insert& slot_of(std::uint64_t channel, SlotId id) {
+        auto& inserts = chain(channel);
+        if (const auto found = find(inserts, id); found != inserts.end()) return *found;
+        refuse_missing(project, id.value, "Entity does not exist");
     }
     void check_effect(std::string_view type, int value) const {
         const auto* effect = devices.effect(type);
@@ -958,7 +981,7 @@ struct Apply {
         effect->checked_kernel(value);
     }
     Insert& processor_slot(std::uint64_t channel, SlotId id) {
-        auto& slot = get(chain(channel), id);
+        auto& slot = slot_of(channel, id);
         if (slot.state.type.empty()) throw Error(ErrorCode::invalid, "This insert has no device parameters");
         return slot;
     }
@@ -967,6 +990,14 @@ struct Apply {
         auto name = get(project.groups, cmd.group).name;
         erase(project.groups, cmd.group);
         release_key(cmd.group.value);
+        std::erase_if(project.sounds, [&](const SoundPart& sound) { return sound.channel == cmd.group.value; });
+        // Nobody sees the routing of a sound that waits, so it does not keep a group. It plays into the master instead.
+        edit_waiting_sounds(project, [&](std::uint64_t, SoundContent& content) {
+            const bool routed = content.output == cmd.group;
+            if (routed) content.output = {};
+            return std::erase_if(content.sends, [&](const Send& send) { return send.destination == cmd.group; }) || routed;
+        });
+        drop_unused_variants();
         trace.groups.push_back({cmd.group, std::move(name), trace.command}); // Tracks can move away later in the batch.
     }
     void operator()(const SetGroupGain& cmd) { get(project.groups, cmd.group).gain = cmd.gain; }
@@ -992,7 +1023,7 @@ struct Apply {
     Track& send_owner(SendId id) {
         for (auto& track : project.tracks)
             if (std::ranges::find(track.sends, id, &Send::id) != track.sends.end()) return track;
-        throw Error(ErrorCode::missing, "Send does not exist");
+        refuse_missing(project, id.value, "Send does not exist");
     }
     void operator()(const RemoveSend& cmd) { erase(send_owner(cmd.send).sends, cmd.send); }
     void operator()(const SetSendGain& cmd) { get(send_owner(cmd.send).sends, cmd.send).gain = cmd.gain; }
@@ -1028,6 +1059,7 @@ struct Apply {
         return get(project.tracks, TrackId{channel}).automation;
     }
     void operator()(const RemoveInsert& cmd) {
+        slot_of(cmd.channel, cmd.slot);
         erase(chain(cmd.channel), cmd.slot);
         std::erase_if(automation(cmd.channel), [&](const Automation& lane) { return lane.slot == cmd.slot; });
     }
@@ -1078,7 +1110,7 @@ struct Apply {
         if (const auto id = instrument_parameter(slot, parameter); !id.empty()) {
             provider = devices.resolve(get(project.tracks, TrackId{channel}).instrument);
             parameter = id;
-        } else if (slot.value != 0) provider = devices.processor_effect(get(chain(channel), slot).state.type);
+        } else if (slot.value != 0) provider = devices.processor_effect(slot_of(channel, slot).state.type);
         if (!provider) return nullptr;
         const auto found = std::ranges::find(provider->parameters, parameter, &ParameterDescriptor::id);
         return found == provider->parameters.end() ? nullptr : &*found;
@@ -1276,7 +1308,7 @@ struct Apply {
         slots.insert(slots.begin() + cmd.position, std::move(slot));
     }
     void operator()(const BypassInsert& cmd) {
-        auto& slot = get(chain(cmd.channel), cmd.slot);
+        auto& slot = slot_of(cmd.channel, cmd.slot);
         if (!cmd.bypass && devices.effect(slot.type)) check_effect(slot.type, slot.value);
         slot.bypass = cmd.bypass;
     }
@@ -1311,7 +1343,7 @@ struct Apply {
         slot.notes = get(project.tracks, cmd.source).id;
     }
     void operator()(const SetInsert& cmd) {
-        auto& slot = get(chain(cmd.channel), cmd.slot);
+        auto& slot = slot_of(cmd.channel, cmd.slot);
         check_effect(slot.type, cmd.value);
         slot.value = cmd.value;
     }
@@ -1384,14 +1416,19 @@ struct Apply {
         release_key(cmd.track.value);
         std::erase_if(project.relations, [&](const Relation& relation) { return relation.from == cmd.track || relation.to == cmd.track; });
         std::erase_if(project.parts, [&](const Part& part) { return part.track == cmd.track; });
+        std::erase_if(project.sounds, [&](const SoundPart& sound) { return sound.channel == cmd.track.value; });
         drop_unused_variants();
     }
-    // A variant goes with the last part that had it.
+    // A variant goes with the last part or sound that had it.
     void drop_unused_variants() {
         std::set<VariantId> used;
         for (const auto& part : project.parts) {
             used.insert(part.active);
             for (const auto& version : part.versions) used.insert(version.variant);
+        }
+        for (const auto& sound : project.sounds) {
+            used.insert(sound.active);
+            for (const auto& version : sound.versions) used.insert(version.variant);
         }
         std::erase_if(project.part_variants, [&](const PartVariant& variant) { return !used.contains(variant.id); });
     }
@@ -1408,18 +1445,49 @@ struct Apply {
         if (length.value < 0 || length.value > max_tick - start.value)
             throw Error(ErrorCode::invalid, "The range ends outside the song", {0, {}, "length", {}, {}});
     }
+    VariantId add_variant(std::string name, const std::string& otherwise) {
+        if (project.part_variants.size() >= max_part_variants) throw Error(ErrorCode::limit, "Too many variants (1,024)");
+        const VariantId variant{allocate()};
+        for (unsigned number = 2; name.empty(); ++number) {
+            auto candidate = otherwise + std::to_string(number);
+            if (std::ranges::find(project.part_variants, candidate, &PartVariant::name) == project.part_variants.end()) name = std::move(candidate);
+        }
+        project.part_variants.push_back({variant, std::move(name)});
+        return variant;
+    }
+    std::vector<std::uint64_t> sound_channels(const std::vector<std::uint64_t>& wanted) {
+        const auto all = SoundEditor::channels(project);
+        if (wanted.empty()) return all;
+        if (std::set(wanted.begin(), wanted.end()).size() != wanted.size())
+            throw Error(ErrorCode::invalid, "Duplicate channel ID", {0, {}, "channels", {}, {}});
+        for (const auto channel : wanted)
+            if (std::ranges::find(all, channel) == all.end())
+                throw Error(ErrorCode::missing, "Channel " + std::to_string(channel) + " does not exist", {0, {}, "channels", {}, {}});
+        return wanted;
+    }
+    // Devices that this batch changed become valid before they are kept or replaced.
+    void settle_devices() {
+        finish();
+        trace.devices.clear();
+    }
+    void operator()(const TrySound& cmd) {
+        const auto channels = sound_channels(cmd.channels);
+        settle_devices();
+        sound_editor().try_variant(channels, add_variant(cmd.name, channels.size() > 1 ? "Mix " : "Sound "));
+    }
+    void operator()(const SelectSound& cmd) {
+        const auto channels = sound_channels(cmd.channels);
+        if (cmd.variant.value) get(project.part_variants, cmd.variant);
+        settle_devices();
+        if (!sound_editor().select_variant(channels, cmd.variant))
+            throw Error(ErrorCode::missing, "The sound of these channels does not have that variant", {0, {}, "variant", {}, {}});
+        upgrade_effects(project, devices); // The sound may have waited since an older version of an effect.
+    }
     void operator()(const TryVariant& cmd) {
         auto length = cmd.length;
         check_scope(cmd.tracks, cmd.start, length);
         for (const auto track : cmd.tracks) get(project.tracks, track);
-        if (project.part_variants.size() >= max_part_variants) throw Error(ErrorCode::limit, "Too many variants (1,024)");
-        const VariantId variant{allocate()};
-        auto name = cmd.name;
-        for (unsigned number = 2; name.empty(); ++number) {
-            auto candidate = "Variant " + std::to_string(number);
-            if (std::ranges::find(project.part_variants, candidate, &PartVariant::name) == project.part_variants.end()) name = std::move(candidate);
-        }
-        project.part_variants.push_back({variant, std::move(name)});
+        const auto variant = add_variant(cmd.name, "Variant ");
         part_editor().try_variant(cmd.tracks, cmd.start, {cmd.start.value + length.value}, variant);
     }
     void operator()(const SelectVariant& cmd) {
@@ -1438,10 +1506,17 @@ struct Apply {
         if (std::ranges::find(project.parts, cmd.variant, &Part::active) != project.parts.end())
             throw Error(ErrorCode::invalid, "Variant \"" + variant.name + "\" is playing. Choose another one there first: variants.select",
                         {0, {}, "variant", {}, {}});
+        if (std::ranges::find(project.sounds, cmd.variant, &SoundPart::active) != project.sounds.end())
+            throw Error(ErrorCode::invalid, "Variant \"" + variant.name + "\" is playing. Choose another sound there first: variants.select-sound",
+                        {0, {}, "variant", {}, {}});
         for (auto& part : project.parts)
             std::erase_if(part.versions, [&](const PartVersion& version) { return version.variant == cmd.variant; });
         // With Original alone there is nothing to choose.
         std::erase_if(project.parts, [](const Part& part) { return part.versions.empty(); });
+        for (auto& sound : project.sounds)
+            std::erase_if(sound.versions, [&](const SoundVersion& version) { return version.variant == cmd.variant; });
+        std::erase_if(project.sounds, [](const SoundPart& sound) { return sound.versions.empty(); });
+        for (auto& track : project.tracks) sound_editor().forget_lanes(track);
         drop_unused_variants();
     }
     void operator()(const AddClip& cmd) {
@@ -1658,11 +1733,13 @@ std::size_t estimated_bytes(const Project& project) {
         for (const auto& [variant, content] : part.versions)
             bytes += sizeof(PartVersion) + sources(content.sources) + content.clips.size() * sizeof(MidiClip) + regions(content.regions) + lanes(content.automation);
     }
+    // Every step shares the content of the sounds that wait.
+    for (const auto& sound : project.sounds) bytes += sizeof(SoundPart) + sound.versions.size() * sizeof(SoundVersion);
     for (const auto& pattern : project.patterns) bytes += sizeof(Pattern) + pattern.lanes.size() * sizeof(PatternLane);
     for (const auto& group : project.groups) bytes += sizeof(Group) + lanes(group.automation) + chain(group.inserts);
     for (const auto& track : project.tracks) {
         bytes += sizeof(Track) + track.clips.size() * sizeof(MidiClip) + regions(track.regions) +
-            track.instrument.parameters.size() * sizeof(DeviceParameter) + lanes(track.automation) + chain(track.inserts);
+            track.instrument.parameters.size() * sizeof(DeviceParameter) + lanes(track.automation) + lanes(track.asleep) + chain(track.inserts);
     }
     return bytes;
 }

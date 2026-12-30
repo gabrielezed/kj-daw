@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #283: **variants of the sound**, for agents and scripts first. Trying one keeps the fader, effects with all plug-in settings, sends, instrument and automation of a track, a group, the master or the whole mix, and goes on with an equal copy. Takes and mixes are chosen independently. Projects are saved in format 37, where another mix takes a few lines until something changes ([ADR-128](docs/decisions/0128-variants-of-the-sound.md)).
+- #283: KJ no longer saves a project whose effects hold more settings than it can open again. The edit is refused instead.
 - #170: enable Send clock per MIDI output so external sequencers follow KJ tempo, start, stop and song position. Configure the receiving device for external sync.
 - #281: **`+` and `‹ name 2/3 ›` on tracks and on parts of them**. Press **V** to try something on the time selection, the selected items or the track. **T** and **Shift+T** switch, also while the song plays, and holding **O** lets you hear Original without changing anything. The name lists the variants, with Rename and Put Away. An audio item with several takes still changes take with T.
 - #283: **variants of a track or of a few bars**. Trying one keeps what you had as Original and goes on with a copy that sounds the same. Each version has its own notes, audio items and instrument automation, and one Undo takes a choice back. Projects are saved in format 36 ([ADR-118](docs/decisions/0118-variants-of-parts.md)).
