@@ -37,16 +37,24 @@ std::vector<float> noise(std::uint64_t frames, unsigned channels, unsigned seed)
 // Too small for the samples and large enough for the peak cache.
 constexpr std::uint64_t small_budget = 1024 * 1024;
 
+// The smallest budget that takes the recording beside what other tests still hold sends it to the disk.
 std::shared_ptr<const AudioAssetContent> on_disk(unsigned rate, unsigned channels, const std::vector<float>& samples) {
-    const BudgetOverride budget(small_budget);
-    auto content = AssetMedia::create(rate, channels, samples);
-    REQUIRE(content->on_disk());
-    return content;
+    for (std::uint64_t bytes = small_budget;; bytes += small_budget / 4) {
+        const BudgetOverride budget(bytes);
+        try {
+            auto content = AssetMedia::create(rate, channels, samples);
+            REQUIRE(content->on_disk());
+            return content;
+        } catch (const Error&) {
+            if (bytes > std::uint64_t{1} << 32) throw;
+        }
+    }
 }
 
 std::uint64_t only_id(Session& session, const Command& command) {
     const Command commands[]{command};
     const auto result = session.commit(session.snapshot().revision, commands);
+    if (!result.created_assets.empty()) return result.created_assets.front().value;
     return result.created.empty() ? 0 : result.created.front();
 }
 

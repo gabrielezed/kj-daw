@@ -407,13 +407,18 @@ TEST_CASE("A session without room in memory or on the disk says what it needs", 
             const Command commands[]{AdmitAudioAsset{"Take " + std::to_string(i), content}};
             session.commit(session.snapshot().revision, commands);
         }
+        const auto last = session.snapshot().project->assets.back().id;
+        const Command track[]{AddTrack{"Voice"}};
+        const auto voice = TrackId{session.commit(session.snapshot().revision, track).created.front()};
+        const Command region[]{AddAudioRegion{voice, last, {}, 0, 48'000}};
+        session.commit(session.snapshot().revision, region);
         save_project(file, *session.snapshot().project);
     }
     struct NoFolder {
         explicit NoFolder(const std::filesystem::path& path) { override_scratch_folder(path); }
         ~NoFolder() { override_scratch_folder({}); }
     } folder(dir.path / "missing");
-    const BudgetOverride budget(one);
+    const BudgetOverride budget(one + 1000); // With the header of its file.
     const auto project = load_project(file);
     CHECK(project.assets[0].availability() == AssetAvailability::available);
     CHECK(project.assets[1].availability() == AssetAvailability::resource_limit);
