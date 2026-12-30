@@ -1091,3 +1091,31 @@ TEST_CASE("Clock continues through an audio tail beyond the last project tick", 
     for (std::size_t i = 1; i < pulses.size(); ++i)
         CHECK(std::abs((pulses[i] - pulses[i-1]) - 20833) <= 2);
 }
+
+TEST_CASE("A pattern shorter than a block keeps its seam in the callback timeline", "[unit][midi-clock]") {
+    using namespace kj;
+    Project song{"Clock", 120000, 1, {}};
+    const TempoPoint tempo{{1}, {}, 120000};
+    PlaybackPlan plan{48000, TempoIndex({&tempo, 1}, 48000), {3}, 75, {}, {}, {}};
+    auto port = std::make_shared<MidiOutbox<>>();
+    MidiRouting routing;
+    MidiRouting::Connections ports{{"x", {port, 0, true}}};
+    auto table = routing.prepare(song, ports, nullptr);
+    routing.begin(table.get(), 1000000, 128, 48000, true);
+    routing.render(plan, 0, 75, 0, 0, 0, 75, true, 75, 1, MidiClockLoop::pattern, 0);
+    routing.render(plan, 0, 53, 75, 0, 0, 75, false, 75, 1, MidiClockLoop::pattern, 0);
+    routing.finish();
+    std::vector<std::pair<MidiPacket, std::int64_t>> sent;
+    port->dispatch(0, [&](auto p) { sent.emplace_back(p, 0); });
+    while (const auto when = port->next_clock_deadline())
+        port->dispatch(*when, [&](auto p) { sent.emplace_back(p, *when); });
+    REQUIRE(sent.size() == 5);
+    CHECK(sent[0].first == MidiPacket{0xfa, 0, 0});
+    CHECK(sent[1].first == MidiPacket{0xf8, 0, 0});
+    CHECK(sent[2].first == MidiPacket{0xfc, 0, 0});
+    CHECK(sent[3].first == MidiPacket{0xfa, 0, 0});
+    CHECK(sent[4].first == MidiPacket{0xf8, 0, 0});
+    CHECK(sent[2].second == sent[3].second);
+    CHECK(sent[3].second == sent[4].second);
+    CHECK(std::abs(sent[4].second - 1001563) <= 1);
+}
