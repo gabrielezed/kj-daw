@@ -1,6 +1,8 @@
 // ADR-065: editing an instrument in place while the transport plays it. Runs the real transport without an audio device.
 #include "transport/Transport.hpp"
+#include <kj/asset_media.hpp>
 #include <kj/composition.hpp>
+#include <kj/mix_comparison.hpp>
 #include <kj/session.hpp>
 
 #include <cmath>
@@ -728,6 +730,56 @@ void verify_midi_clock(const DeviceCatalog& catalog) {
     got = take();
     require(got == std::vector{halt}, "Stop needed another callback:" + text(got));
 }
+
+// ADR-129: the other mix takes over at the same sample, and the change is a short fade with no gap and no click.
+void verify_mix_comparison(const DeviceCatalog& catalog) {
+    constexpr int blocks = 240, at = 100;
+    const auto tone = [](double hertz, float peak) {
+        std::vector<float> samples(rate * 2 * 2);
+        for (std::size_t i = 0; i < samples.size(); ++i)
+            samples[i] = peak * static_cast<float>(std::sin(2 * 3.141592653589793 * hertz * static_cast<double>(i / 2) / rate));
+        return AssetMedia::create(rate, 2, std::move(samples));
+    };
+    const ComparedMixes mixes{ComparedMix{"A", tone(200, 0.2f), -20.0}, ComparedMix{"B", tone(300, 0.4f), -14.0}};
+    const auto listen = [&](std::size_t first, std::optional<std::size_t> then, bool match) {
+        Live live(catalog, {});
+        const auto hear = [&](std::size_t side) {
+            const auto music = listening_project(*live.state.project, {}, mixes, side, match);
+            for (int i = 0; i < 20'000; ++i) {
+                live.transport.update(music);
+                if (live.transport.plan_ready()) return;
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+            throw Failure{"The mix was not prepared: " + live.transport.error().toStdString()};
+        };
+        live.transport.stop();
+        hear(first);
+        require(live.transport.start_playback() == TransportError::none, "The comparison did not start");
+        live.run(at);
+        if (then) {
+            const auto position = live.transport.position();
+            hear(*then);
+            require(live.transport.running() && live.transport.position() == position, "The change moved or stopped playback");
+        }
+        live.run(blocks - at);
+        return std::move(live.stream);
+    };
+    for (const bool match : {false, true}) {
+        const auto a = listen(0, {}, match), b = listen(1, {}, match), changed = listen(0, 1, match);
+        require(std::ranges::any_of(a, [](float v) { return std::abs(v) > 0.05f; }), "The first mix is silent");
+        constexpr std::size_t from = at * block, settled = from + 9'600;
+        for (std::size_t i = 0; i < changed.size(); ++i) {
+            if (i < from) require(changed[i] == a[i], "The first mix changed before the switch");
+            if (i >= settled) require(std::abs(changed[i] - b[i]) < 1e-4f, "The second mix is not at the same place, frame " + std::to_string(i));
+        }
+        for (std::size_t i = from; i + 480 <= changed.size(); i += 480) { // Two cycles or more of either tone.
+            float peak = 0;
+            for (const auto v : std::span(changed).subspan(i, 480)) peak = std::max(peak, std::abs(v));
+            require(peak > 0.05f, "The change left a gap at frame " + std::to_string(i) + " (peak " + std::to_string(peak) + ")");
+        }
+        require(steepest(std::span(changed).subspan(from - 1)) < (steepest(a) + steepest(b)) * 1.05f, "The change clicks");
+    }
+}
 } // namespace
 
 int verify_continuity() {
@@ -748,6 +800,7 @@ int verify_continuity() {
     check("note edits", verify_note_edits);
     check("song switch", verify_song_switch);
     check("warm song switch", verify_warm_switch);
+    check("mix comparison", verify_mix_comparison);
     check("plug-in notes", verify_plugin_notes);
     check("parameter edits", verify_parameter_edits);
     check("effect edits", verify_effect_edits);

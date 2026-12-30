@@ -96,6 +96,7 @@ public:
     int lanes_top() const { return lane_top(); }
     std::function<void(Tick)> seek;
     std::function<void(const juce::String&)> report;
+    std::function<void(const Command&, const juce::String& now, const juce::String& other)> compare; // What plays beside another version.
     std::function<void(const juce::String&)> notice; // What was done, without asking for attention.
     std::function<void()> pianoOpened;
     std::function<void()> rackOpened;

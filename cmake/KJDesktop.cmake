@@ -65,6 +65,7 @@ set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Opening.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
+    "${PROJECT_SOURCE_DIR}/modules/ui/workspace/WorkspaceCompare.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/workspace/WorkspaceRecording.cpp"
 )
 target_sources(kj-desktop PRIVATE ${KJ_DESKTOP_SOURCES})
@@ -221,7 +222,7 @@ if(BUILD_TESTING)
     set_tests_properties(effect-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 45)
     add_test(NAME desktop-workflow
         COMMAND kj-desktop --verify-ui "${CMAKE_BINARY_DIR}/desktop-verification")
-    set_tests_properties(desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
+    set_tests_properties(desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 45)
     add_test(NAME production-desktop-workflow
         COMMAND kj-desktop --verify-production-ui "${CMAKE_BINARY_DIR}/production-verification")
     set_tests_properties(production-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
@@ -257,6 +258,7 @@ if(BUILD_TESTING)
             "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Opening.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/workspace/WorkspaceCompare.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/workspace/WorkspaceRecording.cpp"
             "${PROJECT_SOURCE_DIR}/tests/providers/desktop.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp"
