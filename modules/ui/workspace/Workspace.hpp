@@ -486,6 +486,7 @@ private:
     std::optional<HeardOriginal> heard_original;
     void hear_original(int key);
     void stop_original();
+    void show_heard();
     const std::shared_ptr<const Project>& sounding() const {
         return heard_original && heard_original->base == state.view.project ? heard_original->music : state.view.project;
     }

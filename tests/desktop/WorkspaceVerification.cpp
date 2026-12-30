@@ -1574,6 +1574,7 @@ bool Workspace::verify_production(const juce::File& folder) {
                     state.publish();
                 }
                 // Implode Items into Takes turns the pieces into one item with an alternate take; T switches takes.
+                if (show_mixer) dispatch(mixer_view); // There T would switch the sound of the channel.
                 state.commit({SplitAudioRegion{item.id, middle}});
                 state.selection.regions = {state.view.project->tracks[0].regions[0].id, state.view.project->tracks[0].regions[1].id};
                 dispatch(implode_takes);
@@ -3496,6 +3497,101 @@ bool Workspace::verify(const juce::File& folder) {
             while (state.view.project->tracks != before->tracks || !state.view.project->parts.empty()) dispatch(undo);
             arrangement.timeline = view;
             arrangement.automation = automation;
+        }
+        {
+            // VARIANT-002 (ADR-128): each strip, the master and the whole mix have the switch for their sound.
+            const auto before = state.view.project;
+            if (!show_mixer) dispatch(mixer_view);
+            const TrackId voice{state.commit({AddTrack{"Voice"}}).front()};
+            state.commit({SetTrackGain{voice, -300}});
+            state.selection.choose(voice, {}, false);
+            state.selection.piano = false;
+            state.publish();
+            const auto track = [&]() -> const Track& { return *std::ranges::find(state.view.project->tracks, voice, &Track::id); };
+            const auto key = [&](char value, int modifiers = 0) { return keyPressed(juce::KeyPress(value, modifiers, 0)); };
+            const auto switch_of = [&](std::optional<std::uint64_t> channel) {
+                SoundSwitch* found{};
+                const auto search = [&](const auto& self, juce::Component& parent) -> void {
+                    for (auto* child : parent.getChildren()) {
+                        if (auto* each = dynamic_cast<SoundSwitch*>(child); each && each->isVisible() && each->channel == channel) found = each;
+                        self(self, *child);
+                    }
+                };
+                search(search, mixer);
+                require(found, "A channel has no switch for its sound");
+                return found;
+            };
+            const auto press = [&](SoundSwitch& control, int x) {
+                control.mouseUp(mouse(control, {x, control.getHeight() / 2}));
+            };
+            require(!switch_of(voice.value)->several() && !switch_of(0)->several() && !switch_of(std::nullopt)->several(),
+                    "A channel with one sound does not show only a plus");
+            require(key('v') && switch_of(voice.value)->several() && track().mix.gain == -300, "V did not try a sound of the channel");
+            const auto sound = state.view.project->sounds.front().active;
+            state.commit({SetTrackGain{voice, 200}});
+            const auto edited = state.view.revision;
+            hear_original('o');
+            require(heard_original && state.view.revision == edited &&
+                        std::ranges::find(sounding()->tracks, voice, &Track::id)->mix.gain == -300, "O does not play the Original sound");
+            stop_original();
+            require(sounding() == state.view.project && track().mix.gain == 200, "Releasing O did not return to the sound");
+            press(*switch_of(voice.value), 4);
+            require(track().mix.gain == -300 && !state.view.project->sounds.front().active.value, "The arrow did not choose the Original sound");
+            require(key('t') && track().mix.gain == 200 && key('t', juce::ModifierKeys::shiftModifier) && track().mix.gain == -300,
+                    "T and Shift+T did not switch the sound");
+            dispatch(undo);
+            require(track().mix.gain == 200 && state.view.project->sounds.front().active == sound, "Consecutive switches are more than one undo step");
+            {
+                // The settings in an open plug-in window stay with the sound that is left. Another client is refused instead.
+                auto kept = std::exchange(editor_session, EditorSession{});
+                bool captured{};
+                editor_session.checkpoint = [&] { if (!std::exchange(captured, true)) state.commit({SetTrackGain{voice, 150}}); };
+                press(*switch_of(voice.value), 4);
+                editor_session.checkpoint = {};
+                require(captured && track().mix.gain == -300, "A switch did not read the open editor first");
+                require(key('t') && track().mix.gain == 150, "The settings of the open editor were lost with the switch");
+                const auto owner = std::exchange(edited_track, voice);
+                editor_session.phase = [] { return EditorPhase::open; };
+                editor_session.differs = [] { return true; };
+                const auto refused = [&](Command command) {
+                    try { state.commit(std::span(&command, 1), state.view.revision); }
+                    catch (const EditorConflict&) { return true; }
+                    return false;
+                };
+                require(refused(SelectSound{{voice.value}, {}}) && refused(TrySound{{}, {}}), "A switch dropped the changes of an open editor");
+                edited_track = owner;
+                editor_session = std::move(kept);
+                dispatch(undo);
+                dispatch(undo);
+                require(track().mix.gain == 200, "The sound did not return");
+            }
+            // The mix plays Original everywhere but here. That mix gets a name before the new one.
+            press(*switch_of(std::nullopt), 8);
+            auto* whole = switch_of(std::nullopt);
+            const auto mixes = sound_choice(*state.view.project, std::nullopt);
+            require(whole->several() && mixes.offered.size() == 3 && mixes.index() == 2 && track().mix.gain == 200, "The mix that played was not kept");
+            state.commit({SetTrackGain{voice, -900}, SetMasterGain{-100}});
+            press(*whole, 4);
+            require(track().mix.gain == 200 && state.view.project->master_gain == before->master_gain, "The previous mix is not the one that played");
+            press(*whole, whole->getWidth() - 4);
+            require(track().mix.gain == -900 && state.view.project->master_gain == -100, "The next arrow did not change the whole mix");
+            mixer.choose_sound(voice.value, sound);
+            require(!sound_choice(*state.view.project, std::nullopt).active && whole->several(), "A mix of several variants takes the name of one");
+            require(mixer.sound_menu(std::nullopt, sound_choice(*state.view.project, std::nullopt)).getNumItems() == 4, "The list of the mix misses a variant or an action");
+            require(image(*this, run.getChildFile("mixer-sounds.png"), 1.0f), "Cannot capture the sounds in the mixer");
+            {
+                // The smallest docked mixer has no line for it, so the switch takes the place of the output.
+                const auto full = mixer.getBounds();
+                mixer.set_docked(true);
+                mixer.setBounds(full.withHeight(220));
+                require(mixer.getLocalBounds().contains(mixer.getLocalArea(switch_of(voice.value), switch_of(voice.value)->getLocalBounds())),
+                        "The smallest docked mixer hides the switch");
+                require(image(mixer, run.getChildFile("mixer-sounds-docked.png"), 1.0f), "Cannot capture the sounds in the docked mixer");
+                mixer.setBounds(full);
+                mixer.set_docked(false);
+            }
+            while (state.view.project->tracks != before->tracks || !state.view.project->sounds.empty()) dispatch(undo);
+            if (show_mixer) dispatch(mixer_view);
         }
         {
             // #148: Ctrl+Alt+R opens the Render window, which writes the chosen format and reports the result.

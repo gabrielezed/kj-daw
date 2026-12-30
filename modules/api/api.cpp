@@ -573,10 +573,8 @@ constexpr std::array operations{
     operation<[](Input& r) { return MeasureRelation{entity<RelationId>(r)}; }>("relations.measure", "relation:relationId"),
     operation<[](Input& r) { return RemoveRelation{entity<RelationId>(r)}; }>("relations.remove", "relation:relationId"),
     operation<[](Input& r) {
-        AddScript edit{r.name(), long_text(r), {}, {}};
-        if (r.given()) edit.arguments = long_text(r);
-        edit.seed = r.integer_or<std::uint64_t>(0);
-        return edit;
+        const auto name = r.name(), source = long_text(r), arguments = r.given() ? long_text(r) : std::string{};
+        return AddScript{name, source, arguments, r.integer_or<std::uint64_t>(0)};
     }>("scripts.add", "name:string source:text arguments:text? seed:u64?", "script"),
     operation<[](Input& r) { return RenameScript{entity<ScriptId>(r), r.name()}; }>("scripts.rename", "script:scriptId name:string"),
     operation<[](Input& r) { return SetScriptSource{entity<ScriptId>(r), long_text(r)}; }>("scripts.set-source", "script:scriptId source:text"),
