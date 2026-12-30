@@ -209,13 +209,14 @@ AudioAssetMetadata describe(Bytes bytes, const Wave& wave) {
 AudioAssetMetadata inspect_wave(std::span<const std::uint8_t> bytes) { return describe(bytes, inspect(bytes)); }
 
 std::shared_ptr<const AudioAssetContent> AssetMedia::admit(std::vector<std::uint8_t> bytes,
-                                                           const AudioAssetMetadata* expected, bool to_disk) {
+                                                           const AudioAssetMetadata* expected, std::optional<bool> planned) {
     const auto wave = inspect(bytes);
     auto metadata = describe(bytes, wave);
     if (expected && metadata != *expected)
         throw Error(ErrorCode::format, "Media does not match the expected immutable audio object");
 
     std::optional<Reservation> reservation;
+    bool to_disk{};
     {
         std::lock_guard lock(media_mutex);
         if (auto content = find_retained(metadata.digest)) return content;
@@ -231,13 +232,15 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::admit(std::vector<std::uint
         auto needed = audio_asset_memory(metadata) +
             (samples_rebuild_file(wave) ? bytes.size() - wave.data.size() : bytes.size());
         auto budget = audio_memory_budget();
-        // What does not fit in memory plays from the disk. Only the peak cache and the rest of the file stay.
-        to_disk |= used > budget || needed > budget - used;
-        // Those may go past the budget by a quarter, because it is full when recordings go to the disk.
-        if (to_disk) {
-            needed -= metadata.frames * metadata.channels * sizeof(float);
-            budget += budget / 4;
-        }
+        const auto past = budget + budget / 4;
+        // A session plans which recordings stay in memory. They may go past the budget by a quarter, so that the plan holds
+        // whichever of them loads first.
+        const auto room = planned ? past : budget;
+        to_disk = planned.value_or(false) || used > room || needed > room - used;
+        // From the disk, only the peak cache and the rest of the file stay in memory. They may go past the budget too,
+        // because it is full when recordings go there.
+        if (to_disk) needed -= metadata.frames * metadata.channels * sizeof(float);
+        budget = past;
         if (used > budget || needed > budget - used)
             throw Error(ErrorCode::limit, "This recording needs " + memory_text(needed) + " of memory and " +
                         memory_text(used < budget ? budget - used : 0) + " of the " + memory_text(budget) +
@@ -313,8 +316,9 @@ void AssetMedia::load_all(std::span<AssetLoad> assets, std::span<const std::file
     std::vector<AssetLoad*> queue;
     for (auto& asset : assets) {
         const auto memory = audio_asset_memory(*asset.metadata);
-        asset.to_disk = needed + memory > audio_memory_budget();
-        if (!asset.to_disk) needed += memory;
+        const bool to_disk = needed + memory > audio_memory_budget();
+        asset.to_disk = to_disk;
+        if (!to_disk) needed += memory;
         queue.push_back(&asset);
     }
     const auto load_one = [&](AssetLoad& asset) {
@@ -358,7 +362,7 @@ void AssetMedia::load_all(std::span<AssetLoad> assets, std::span<const std::file
     if (failure) std::rethrow_exception(failure);
 }
 
-ImportedAudio AssetMedia::read(const std::filesystem::path& file, const AudioAssetMetadata* expected, Converter convert, bool to_disk) try {
+ImportedAudio AssetMedia::read(const std::filesystem::path& file, const AudioAssetMetadata* expected, Converter convert, std::optional<bool> to_disk) try {
     std::unique_lock lock(import_mutex, std::defer_lock);
     if (!expected && !lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
     std::unique_lock large(large_mutex, std::defer_lock);
