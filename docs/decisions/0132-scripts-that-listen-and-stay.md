@@ -1,4 +1,4 @@
-# ADR-130: Scripts that listen and scripts that stay
+# ADR-132: Scripts that listen and scripts that stay
 
 Status: in development under SCRIPT-001 (#133). It adds packages S6 and S7 of the [specification](../specifications/12-scripting-runtime.md). On December 30, 2026 the owner asked to complete both, and decided that a project keeps a script only on request: a throwaway program leaves nothing behind, while a randomizer or a generator can stay for the next time.
 

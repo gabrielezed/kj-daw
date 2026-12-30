@@ -1,4 +1,4 @@
-// SCRIPT-001 S7 (ADR-130): scripts that a project keeps, only when somebody asks, and the modules made of them.
+// SCRIPT-001 S7 (ADR-132): scripts that a project keeps, only when somebody asks, and the modules made of them.
 #include "project_fixture.hpp"
 
 #include <kj/combine.hpp>

@@ -112,7 +112,7 @@
 | [ADR-116](0116-detected-tags-of-library-sounds.md) | Kind, class, root, key and tempo of library sounds with measured confidence, corrections and filters | Proposed, implemented, #249 |
 | [ADR-117](0117-punch-and-loop-recording.md) | Punch and loop recording in the time selection, every pass a take of one item | Proposed, implemented, #197 |
 | [ADR-118](0118-variants-of-parts.md) | Variants of parts, tracks and sections stored in the project, active content where it is today | In development, VARIANT-001 |
-| [ADR-130](0130-scripts-that-listen-and-stay.md) | Listening inside a script, saved scripts and modules | In development, SCRIPT-001 |
+| [ADR-132](0132-scripts-that-listen-and-stay.md) | Listening inside a script, saved scripts and modules | In development, SCRIPT-001 |
 | [ADR-119](0119-compact-history.md) | History as patches in one append-only file, with thinning and migration | In development, HISTORY-005 |
 | [ADR-120](0120-song-switch-in-the-open-session.md) | A song switch as one undo step that keeps playback and grants | Implemented, HISTORY-006 |
 | [ADR-121](0121-presets-that-keep-their-sound.md) | A preset names its sounds, the library keeps them, applying brings them back | Proposed, implemented, #249, #210. Replaces the bound audio rule of ADR-079 |

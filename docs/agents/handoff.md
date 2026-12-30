@@ -15,7 +15,7 @@ Preserve projects, listening archives and builds.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
 - **API-004-EXPORT, TIME-003** (#78, #82, #255): check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), [FLAC/OGG/MP3](../decisions/0111-audio-export-formats.md) in independent players.
-- **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133), [listening, saved scripts](../decisions/0130-scripts-that-listen-and-stay.md): agent use.
+- **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133), [listening, saved scripts](../decisions/0132-scripts-that-listen-and-stay.md): agent use.
 - **CHOP-002, AGENT-003** (#222, #223, #228, #243-#245): owner check with commercial editors.
 - **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): owner check.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).

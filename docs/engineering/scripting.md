@@ -35,7 +35,7 @@ return { track = track }
 
 ## Listening
 
-A script can hear its own changes and search for a result ([ADR-130](../decisions/0130-scripts-that-listen-and-stay.md)):
+A script can hear its own changes and search for a result ([ADR-132](../decisions/0132-scripts-that-listen-and-stay.md)):
 
 ```lua
 local gain = 0

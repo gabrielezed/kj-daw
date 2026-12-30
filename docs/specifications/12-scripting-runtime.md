@@ -292,7 +292,7 @@ The first form writes a new project, like `apply`. `discover-script` prints type
 
 ## 12. Listening and reuse
 
-[ADR-130](../decisions/0130-scripts-that-listen-and-stay.md) records both.
+[ADR-132](../decisions/0132-scripts-that-listen-and-stay.md) records both.
 
 ### 12.1 Listening inside a script (S6)
 

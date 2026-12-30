@@ -161,7 +161,7 @@ struct Relation {
     bool operator==(const Relation&) const = default;
 };
 
-// SCRIPT-001 S7 (ADR-130): a Lua program that travels with the project. It never runs by itself, and the music that it
+// SCRIPT-001 S7 (ADR-132): a Lua program that travels with the project. It never runs by itself, and the music that it
 // made is ordinary music that does not need it.
 struct SavedScript {
     // What its last saved run made. A run takes IDs in a row and nobody uses them again, so two ranges say it all. What

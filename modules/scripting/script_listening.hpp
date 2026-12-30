@@ -11,7 +11,7 @@ namespace kj {
 struct ReferenceSignal;
 }
 
-// SCRIPT-001 S6 (ADR-130): a script hears its own candidate. Everything runs on the thread of the run.
+// SCRIPT-001 S6 (ADR-132): a script hears its own candidate. Everything runs on the thread of the run.
 namespace kj::script {
 
 // The music as a render hears it.

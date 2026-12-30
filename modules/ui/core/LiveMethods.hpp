@@ -125,7 +125,7 @@ inline constexpr struct MethodInfo {
     {"markers.list", "project.read", "revision offset limit", "markers"},
     {"relations.list", "project.read", "revision offset limit", "relations"},
     {"tracks.connections", "project.read", "revision trackId offset limit", "connections"},
-    // SCRIPT-001 (ADR-130): the scripts saved in the project, their text in pieces, and what they made.
+    // SCRIPT-001 (ADR-132): the scripts saved in the project, their text in pieces, and what they made.
     {"scripts.list", "project.read", "revision offset limit", "scripts"},
     {"scripts.text", "project.read", "revision scriptId offset limit", "script_text"},
     {"scripts.results", "project.read", "revision scriptId offset limit", "script_results"},

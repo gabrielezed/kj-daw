@@ -481,7 +481,7 @@ const SavedScript& script_with(const Project& project, ScriptId wanted) {
     return *script;
 }
 
-// SCRIPT-001 S7 (ADR-130).
+// SCRIPT-001 S7 (ADR-132).
 ValueMap script_row(const SavedScript& script) {
     const auto& made = script.results;
     return table(field("id", id(script.id.value)), field("name", script.name), field("runtime", script.runtime), field("sourceBytes", script.source.size()),

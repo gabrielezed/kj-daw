@@ -1,4 +1,4 @@
-// SCRIPT-001 S6 (ADR-130): a script renders and measures its own candidate.
+// SCRIPT-001 S6 (ADR-132): a script renders and measures its own candidate.
 #include <kj/composition.hpp>
 #include <kj/listening.hpp>
 #include <kj/media_services.hpp>
