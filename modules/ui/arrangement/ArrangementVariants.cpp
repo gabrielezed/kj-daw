@@ -245,6 +245,15 @@ juce::PopupMenu Arrangement::variant_menu(const VariantPlace& place) {
     for (const auto id : choice.offered)
         m.addItem(name_of(*project, id), true, choice.active == id, act([place, id](Arrangement& view) { view.choose_variant(place, id); }));
     m.addSeparator();
+    if (choice.several()) {
+        juce::PopupMenu beside;
+        for (const auto id : choice.offered)
+            if (choice.active != id) beside.addItem(name_of(*project, id), act([place, id, now = choice.active](Arrangement& view) {
+                const auto& music = *view.state.view.project;
+                if (view.compare) view.compare(SelectVariant{place.tracks, place.start, place.length, id}, now ? name_of(music, *now) : juce::String("Mix"), name_of(music, id));
+            }));
+        m.addSubMenu("Compare With", beside);
+    }
     m.addItem("New Variant    V", act([place](Arrangement& view) { view.try_variant(place); }));
     if (choice.active && choice.active->value) {
         const auto id = *choice.active;

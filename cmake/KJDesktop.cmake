@@ -65,6 +65,7 @@ set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Opening.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
+    "${PROJECT_SOURCE_DIR}/modules/ui/workspace/WorkspaceCompare.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/workspace/WorkspaceRecording.cpp"
 )
 target_sources(kj-desktop PRIVATE ${KJ_DESKTOP_SOURCES})
@@ -257,6 +258,7 @@ if(BUILD_TESTING)
             "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Opening.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/workspace/WorkspaceCompare.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/workspace/WorkspaceRecording.cpp"
             "${PROJECT_SOURCE_DIR}/tests/providers/desktop.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp"

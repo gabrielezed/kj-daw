@@ -10,6 +10,8 @@
 #include "../transport/Transport.hpp"
 #include "Mixer.hpp"
 #include "FxChain.hpp"
+#include "CompareBar.hpp"
+#include "../core/CompareTask.hpp"
 #include "../components/PanelFrame.hpp"
 #include "../components/KeyWatch.hpp"
 #include "../components/KeysLamp.hpp"
@@ -437,6 +439,23 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     std::shared_ptr<WaveExportTask> active_export;
     std::shared_ptr<AudioRenderTask> active_render; // Shares export_job and the progress row with exports.
+    // VARIANT-004: while it is set, the renders play in place of the song.
+    struct Comparison {
+        std::shared_ptr<CompareTask> task;
+        std::size_t heard{};
+        bool match{true};
+        std::shared_ptr<const Project> music;
+    };
+    std::shared_ptr<CompareTask> active_compare; // Shares export_job and the progress row too.
+    std::optional<Comparison> comparison;
+    CompareBar compare_bar{theme};
+    // Beside what plays now, the song after `choice`.
+    void compare(const Command& choice, const juce::String& now, const juce::String& other);
+    void finish_compare(std::shared_ptr<CompareTask>);
+    void hear_mix(std::size_t side);
+    void match_mixes(bool);
+    void refresh_compare();
+    void stop_comparing(bool use = false);
     std::function<void()> close_after_export;
     std::jthread export_job;
     std::jthread asset_job;
@@ -488,6 +507,7 @@ private:
     void stop_original();
     void show_heard();
     const std::shared_ptr<const Project>& sounding() const {
+        if (comparison && comparison->music) return comparison->music;
         return heard_original && heard_original->base == state.view.project ? heard_original->music : state.view.project;
     }
     juce::Rectangle<int> title_area; // Shared by the project name and the switch.

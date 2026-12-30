@@ -199,6 +199,24 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     export_status.setTitle("Export status");
     export_progress.setTitle("Export progress");
     export_cancel.onClick = [this] { cancel_wave_export(); };
+    addChildComponent(compare_bar);
+    compare_bar.hear = [this](std::size_t side) { hear_mix(side); };
+    compare_bar.set_match = [this](bool match) { match_mixes(match); };
+    compare_bar.render_again = [this] {
+        if (!comparison) return;
+        const auto task = comparison->task;
+        try { compare(task->choice, juce::String::fromUTF8(task->mixes[0].name.c_str()), juce::String::fromUTF8(task->mixes[1].name.c_str())); }
+        catch (const std::exception& e) { report(error_text(e)); }
+    };
+    compare_bar.keep = [this] { stop_comparing(true); };
+    compare_bar.finish = [this] {
+        stop_comparing();
+        report("Comparison closed  /  Playing the song", false);
+    };
+    mixer.compare = arrangement.compare = [this](const Command& choice, const juce::String& now, const juce::String& other) {
+        try { compare(choice, now, other); }
+        catch (const std::exception& e) { report(error_text(e)); }
+    };
 
     play_button.onClick = [this] { dispatch(play); };
     stop_button.onClick = [this] { dispatch(stop); };
@@ -390,6 +408,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         arrangement.reveal_automation(channel);
     };
     mixer.preview = [this](const Command* command) {
+        if (comparison) return; // The renders play, and a fader is not heard in them.
         if (command) transport.preview_level(*command);
         else transport.end_level_preview();
     };
@@ -706,6 +725,7 @@ void Workspace::resized() {
         export_progress.setBounds(row.removeFromRight(std::min(getWidth() / 4, 200)).reduced(6, 4));
         export_status.setBounds(row.reduced(4, 0));
     }
+    if (comparison) compare_bar.setBounds(bounds.removeFromBottom(CompareBar::height));
     const auto target = state.selection.editing(*state.view.project);
     const bool piano = show_piano && target.source && !show_mixer;
     // The docked mixer steps aside while the Piano Roll is open, in every layout, and returns when it closes.
@@ -872,6 +892,8 @@ void Workspace::refresh() {
             }
         }
     }
+    if (current_generation != state.generation) stop_comparing(); // It belongs to the project before.
+    refresh_compare();
     if (current_generation != state.generation) {
         transport.midi.outputs.reopen();
         arrangement.reset_track_heights();
@@ -1011,7 +1033,7 @@ void Workspace::report(juce::String value, bool error) {
 
 void Workspace::timerCallback() {
     if (close_after_export) {
-        if (!transport.drained() || active_export || active_render) return;
+        if (!transport.drained() || active_export || active_render || active_compare) return;
 #ifdef _WIN32
         if (!live.drained() || transport.domain().outstanding()) return;
 #endif
@@ -1395,6 +1417,10 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         dispatch(quantize_notes);
         return true;
     }
+    if (comparison && !key.getModifiers().isAnyModifierKeyDown() && (code == 't' || code == 'T')) {
+        hear_mix(1 - comparison->heard);
+        return true;
+    }
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 't' || code == 'T') && !state.selection.piano) {
         dispatch(key.getModifiers().isShiftDown() ? previous_take : next_take);
         return true;
@@ -1433,6 +1459,7 @@ bool Workspace::keyStateChanged(bool) {
 
 void Workspace::hear_original(int key) {
     if (heard_original || state.opening) return; // The key repeats while it is held.
+    if (comparison) return report("Close the comparison to hear Original");
     if (transport.recording() || pending_midi) return report("Stop recording before listening to Original");
     try {
         const auto channel = mixer.chosen_channel(); // The full mixer hides the arrangement, so the keys are about its channels.
@@ -2337,7 +2364,7 @@ void Workspace::request_app_close(std::function<void()> continuation) {
         live.stop();
 #endif
         transport.begin_shutdown();
-        if (active_export || active_render) cancel_wave_export();
+        if (active_export || active_render || active_compare) cancel_wave_export();
     });
 }
 
@@ -2598,6 +2625,10 @@ void Workspace::cancel_wave_export() {
         export_status.setText("Cancelling render...", juce::dontSendNotification);
         export_cancel.setEnabled(false);
     }
+    if (active_compare) {
+        active_compare->stop.request_stop();
+        export_cancel.setEnabled(false);
+    }
 }
 
 void Workspace::update_export_progress() {
@@ -2609,6 +2640,13 @@ void Workspace::update_export_progress() {
         export_fraction = total ? std::min(1.0, static_cast<double>(completed) / static_cast<double>(total)) : -1.0;
         export_status.setText("Rendering to audio  /  " + juce::String::fromUTF8(active_render->placement.name.c_str()),
                               juce::dontSendNotification);
+    }
+    if (active_compare && export_cancel.isEnabled()) {
+        if (active_compare->generation != state.generation) { cancel_wave_export(); return; }
+        const auto total = active_compare->total.load(std::memory_order_relaxed);
+        export_fraction = total ? std::min(1.0, static_cast<double>(active_compare->completed.load(std::memory_order_relaxed)) / static_cast<double>(total)) : -1.0;
+        export_status.setText("Rendering both to compare  /  " + juce::String::fromUTF8(active_compare->mixes[0].name.c_str()) + " and " +
+                              juce::String::fromUTF8(active_compare->mixes[1].name.c_str()), juce::dontSendNotification);
     }
     if (!active_export || !export_cancel.isEnabled()) return;
     const auto& task = *active_export;
@@ -2708,7 +2746,7 @@ const Insert* Workspace::find_insert(std::uint64_t channel, SlotId slot) const {
 // Panels stay between the menu and the transport, so both can always be reached.
 juce::Rectangle<int> Workspace::panel_room() const {
     return getLocalBounds().withTrimmedTop(menu_size + header_size)
-        .withTrimmedBottom(transport_size + footer_size + (export_busy ? export_row_size : 0)).reduced(8);
+        .withTrimmedBottom(transport_size + footer_size + (export_busy ? export_row_size : 0) + (comparison ? CompareBar::height : 0)).reduced(8);
 }
 
 void Workspace::show_fx(std::uint64_t channel) {
