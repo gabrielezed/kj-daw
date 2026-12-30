@@ -31,7 +31,11 @@ std::string literal(const Value& value) {
         std::string operator()(std::int64_t item) const { return std::to_string(item); }
         std::string operator()(std::uint64_t item) const { return std::to_string(item); }
         std::string operator()(double item) const { return std::to_string(item); }
-        std::string operator()(const std::string& item) const { return json_quote(item); }
+        std::string operator()(const std::string& item) const {
+            std::string text = "\"";
+            for (const auto c : item) text += c == '\n' ? "\\n" : c == '\t' ? "\\t" : c == '"' || c == '\\' ? std::string{'\\', c} : std::string{c};
+            return text + '"';
+        }
         std::string operator()(const ValueList& items) const {
             std::string text = "{";
             for (const auto& item : items) text += literal(item) + ',';
@@ -86,6 +90,7 @@ TEST_CASE("Every project query answers a script", "[scripting]") {
     const auto snapshot = fixture.session.snapshot();
     const auto id = [&](const char* name) { return fixture.ids.at(name); };
     const std::map<std::string_view, std::string> given{
+        {"script_text", "script = " + id("script")}, {"script_results", "script = " + id("script")},
         {"ordinary_clips", "track = " + id("track")}, {"connections", "track = " + id("track")}, {"variant_content", "part = " + id("part")}, {"variant_sound_content", "sound = " + id("sound")}, {"notes", "clip = " + id("clip")}, {"source_notes", "source = " + id("source")},
         {"source_controls", "source = " + id("source")}, {"pattern_lanes", "pattern = " + id("pattern")}, {"timing", "tick = 960"},
         {"device_type", "type = 'kj.sampler'"}, {"instrument_from_item", "region = " + id("region") + ", type = 'kj.sampler'"}, {"device_operation", "channel = " + id("track") + ", slot = 0, operation = 'count-attacks', arguments = {}"},

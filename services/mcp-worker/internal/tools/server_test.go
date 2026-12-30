@@ -225,6 +225,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 				obj{"name": "script.run", "permission": "project.read", "sequence": "write", "fields": []any{base,
 					obj{"name": "mode", "type": "enum", "enum": []any{"check", "read", "preview", "commit"}, "default": "preview"},
 					obj{"name": "seed", "type": "integer", "optional": true}, obj{"name": "step", "type": "string", "optional": true},
+					obj{"name": "save", "type": "string", "optional": true}, obj{"name": "saved", "type": "string", "optional": true},
 					obj{"name": "source", "type": "string", "maxUtf8Bytes": 65536}, obj{"name": "args", "type": "string", "maxUtf8Bytes": 65536, "optional": true}}},
 				obj{"name": "script.status", "permission": "authorized", "fields": []any{obj{"name": "runId", "type": "digest"}}},
 				obj{"name": "script.commit", "permission": "project.write", "sequence": "write", "fields": []any{obj{"name": "runId", "type": "digest"}}},
@@ -1234,6 +1235,13 @@ func TestRunScript(t *testing.T) {
 	if got := p.call("run_script", run, ""); got["result"] != "7 commit 5 \"Hats\"\nKJ-SCRIPT 1\n15 15\nreturn 'però'\n{\"density\":0.5}" {
 		t.Fatalf("unexpected script options: %#v", got)
 	}
+	// Kept only when asked, and called by name afterwards.
+	if got := p.call("run_script", obj{"session": session, "base": "7", "source": "return 1", "save": "Hat maker"}, ""); got["result"] != "7 preview - \"Script\" save \"Hat maker\"\nKJ-SCRIPT 1\n8 0\nreturn 1" {
+		t.Fatalf("unexpected saving run: %#v", got)
+	}
+	if got := p.call("run_script", obj{"session": session, "base": "7", "saved": "Hat maker", "seed": 9, "step": "More hats"}, ""); got["result"] != "7 preview 9 \"More hats\" saved \"Hat maker\"\nKJ-SCRIPT 1\n0 0\n" {
+		t.Fatalf("unexpected run of a saved script: %#v", got)
+	}
 	if got := p.call("run_script", obj{"session": session, "run_id": session, "action": "commit"}, ""); got["state"] != "committed" || got["revision"] != "8" {
 		t.Fatalf("unexpected commit of a run: %#v", got)
 	}
@@ -1243,6 +1251,7 @@ func TestRunScript(t *testing.T) {
 	for _, wrong := range []obj{
 		{"base": "7"}, {"source": "return 1"}, {"base": "7", "source": "return 1", "mode": "publish"}, {"base": "7", "source": "return 1", "args": "x"},
 		{"action": "commit"}, {"run_id": session, "source": "return 1"}, {"run_id": session, "action": "pause"},
+		{"base": "7", "source": "return 1", "saved": "Hat maker"}, {"base": "7", "saved": ""}, {"run_id": session, "save": "Hat maker"},
 	} {
 		wrong["session"] = session
 		p.call("run_script", wrong, "arguments")

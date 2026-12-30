@@ -443,6 +443,21 @@ Project read_records(std::istream& stream, unsigned format) {
                                      record.integer<unsigned>(), record.integer<unsigned>(), record.integer<std::uint64_t>(),
                                      record.integer<std::uint64_t>(), record.integer<unsigned>()};
             project.relations.push_back(std::move(relation));
+        } else if (format >= 38 && kind == "script" && !source && !track) {
+            // Format 38 writes the saved scripts after the relations, each with its text in pieces.
+            if (project.scripts.size() == max_scripts) throw Error(ErrorCode::limit, "Too many scripts");
+            SavedScript script;
+            script.id = {record.integer<std::uint64_t>()};
+            script.name = record.name();
+            script.runtime = record.name();
+            script.seed = record.integer<std::uint64_t>();
+            script.results = {record.integer<std::uint64_t>(), record.integer<std::uint64_t>(), record.integer<std::uint64_t>(), record.integer<std::uint64_t>()};
+            project.scripts.push_back(std::move(script));
+        } else if (format >= 38 && (kind == "script-arguments" || kind == "script-source") && !project.scripts.empty() && !source && !track) {
+            const bool arguments = kind == "script-arguments";
+            auto& text = arguments ? project.scripts.back().arguments : project.scripts.back().source;
+            text += unescape_lines(record.name());
+            if (text.size() > (arguments ? max_script_argument_bytes : max_script_bytes)) throw Error(ErrorCode::limit, "A script is too long");
         } else if (format >= 35 && kind == "midi-output" && track && track->clips.empty() && track->midi_output == MidiOutputRoute{}) {
             track->midi_output = {record.name(), record.name(), record.integer<unsigned>(), record.integer<unsigned>(),
                                   record.integer<unsigned>(), record.integer<unsigned>()};
@@ -578,6 +593,17 @@ void write_project(std::ostream& stream, const Project& project) {
                      << ' ' << m->start << ' ' << m->frames << ' ' << m->version;
             line << '\n';
         });
+    for (const auto& script : project.scripts) {
+        const auto& made = script.results;
+        emit([&](auto& line) {
+            line << "script " << script.id.value << ' ' << std::quoted(script.name) << ' ' << std::quoted(script.runtime) << ' ' << script.seed << ' '
+                 << made.first << ' ' << made.end << ' ' << made.first_source << ' ' << made.end_source << '\n';
+        });
+        constexpr std::size_t piece = 240; // Both ways of quoting can double a byte, and the record holds 1,024.
+        for (const auto& [kind, text] : {std::pair{"script-arguments", &script.arguments}, {"script-source", &script.source}})
+            for (const auto part : text_pieces(*text, piece))
+                emit([&](auto& line) { line << kind << ' ' << std::quoted(escape_lines(part)) << '\n'; });
+    }
     const auto curve_points = [&](const std::vector<AutomationPoint>& points) {
         for (const auto& point : points)
             emit([&](auto& line) {

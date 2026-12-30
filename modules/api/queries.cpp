@@ -28,6 +28,9 @@ constexpr std::array queries{
     ProjectQuery{"markers", ""},
     ProjectQuery{"relations", ""},
     ProjectQuery{"connections", "track:trackId"},
+    ProjectQuery{"scripts", ""},
+    ProjectQuery{"script_text", "script:scriptId"},
+    ProjectQuery{"script_results", "script:scriptId"},
     ProjectQuery{"variants", ""},
     ProjectQuery{"variant_parts", ""},
     ProjectQuery{"variant_content", "part:partId"},
@@ -472,6 +475,57 @@ QueryRows connections(const Project& project, TrackId id_of_track) {
     return rows_of(std::move(rows), [](const ValueMap& row) { return row; });
 }
 
+const SavedScript& script_with(const Project& project, ScriptId wanted) {
+    const auto script = std::ranges::find(project.scripts, wanted, &SavedScript::id);
+    if (script == project.scripts.end()) throw Error(ErrorCode::missing, "Script does not exist");
+    return *script;
+}
+
+// SCRIPT-001 S7 (ADR-130).
+ValueMap script_row(const SavedScript& script) {
+    const auto& made = script.results;
+    return table(field("id", id(script.id.value)), field("name", script.name), field("runtime", script.runtime), field("sourceBytes", script.source.size()),
+                 field("argumentBytes", script.arguments.size()), field("seed", id(script.seed)), field("first", id(made.first)), field("end", id(made.end)),
+                 field("firstSource", id(made.first_source)), field("endSource", id(made.end_source)));
+}
+
+// What the last saved run made and still exists, without notes and automation, which belong to these.
+QueryRows script_results(const Project& project, const SavedScript& script) {
+    std::vector<ValueMap> rows;
+    const auto add = [&](const char* kind, const auto& items, std::uint64_t first, std::uint64_t end) {
+        for (const auto& item : items) {
+            if (item.id.value < first || item.id.value >= end) continue;
+            rows.push_back(table(field("kind", kind), field("id", id(item.id.value))));
+            if constexpr (requires { item.name; }) rows.back().emplace_back("name", one(item.name));
+        }
+    };
+    const auto& made = script.results;
+    const auto entities = [&](const char* kind, const auto& items) { add(kind, items, made.first, made.end); };
+    entities("track", project.tracks);
+    entities("group", project.groups);
+    for (const auto& track : project.tracks) {
+        entities("clip", track.clips);
+        entities("audioItem", track.regions);
+        entities("insert", track.inserts);
+    }
+    for (const auto& group : project.groups) entities("insert", group.inserts);
+    entities("insert", project.master_inserts);
+    entities("pattern", project.patterns);
+    entities("patternPlacement", project.pattern_placements);
+    entities("marker", project.markers);
+    add("source", project.sources, made.first_source, made.end_source);
+    return rows_of(std::move(rows), [](const ValueMap& row) { return row; });
+}
+
+// The rows of one part, joined, are its exact text.
+QueryRows script_text(const SavedScript& script) {
+    constexpr std::size_t row = 512;
+    std::vector<std::pair<const char*, std::string>> rows;
+    for (const auto& [part, text] : {std::pair{"arguments", &script.arguments}, {"source", &script.source}})
+        for (const auto piece : text_pieces(*text, row)) rows.emplace_back(part, piece);
+    return rows_of(std::move(rows), [](const auto& each) { return table(field("part", each.first), field("text", each.second)); });
+}
+
 // VARIANT-001: Original is not a row here. It is on every part, with ID 0.
 QueryRows variants(const Project& project) {
     return rows_of(project.part_variants, [&project](const PartVariant& variant) {
@@ -710,6 +764,9 @@ QueryRows project_rows(std::string_view kind, const Project& project, const Devi
         });
     if (kind == "relations") return rows_of(project.relations, [&project](const Relation& relation) { return relation_row(project, relation); });
     if (kind == "connections") return connections(project, TrackId{parent});
+    if (kind == "scripts") return rows_of(project.scripts, script_row);
+    if (kind == "script_text") return script_text(script_with(project, ScriptId{parent}));
+    if (kind == "script_results") return script_results(project, script_with(project, ScriptId{parent}));
     if (kind == "variants") return variants(project);
     if (kind == "variant_parts") return variant_parts(project);
     if (kind == "variant_content") return variant_content(project, PartId{parent});
@@ -763,7 +820,7 @@ Value read_project(std::string_view kind, const Project& project, const DeviceCa
     if (query == queries.end()) throw Error(ErrorCode::format, "Unknown query", {0, std::string(kind), {}, {}, {}});
     auto fields = given;
     const auto first = query->fields.substr(0, query->fields.find(':'));
-    const bool owned = first == "track" || first == "clip" || first == "source" || first == "pattern" || first == "part" || first == "sound";
+    const bool owned = first == "track" || first == "clip" || first == "source" || first == "pattern" || first == "part" || first == "sound" || first == "script";
     if (owned && !find_value(fields, first))
         for (auto& field : fields) if (field.first == "parent") field.first = first;
     try {

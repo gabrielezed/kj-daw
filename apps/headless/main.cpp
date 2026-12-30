@@ -86,8 +86,8 @@ constexpr auto usage =
     "kj-headless export-midi PROJECT MIDI\n"
     "kj-headless preview PROJECT BATCH [--report [--short]]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
-    "kj-headless script PROJECT SCRIPT.lua OUTPUT [--args JSON] [--seed N] [--report]\n"
-    "kj-headless script PROJECT SCRIPT.lua --preview [--args JSON] [--seed N]\n"
+    "kj-headless script PROJECT SCRIPT.lua|saved:NAME OUTPUT [--args JSON] [--seed N] [--save NAME] [--report]\n"
+    "kj-headless script PROJECT SCRIPT.lua|saved:NAME --preview [--args JSON] [--seed N] [--save NAME]\n"
     "kj-headless discover-script\n"
     "kj-headless render PROJECT OUTPUT [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--solo | --only-tracks ID[,ID...]] [--overwrite | --keep-both] [--report [--loudness]]\n"
     "kj-headless render PROJECT FOLDER --stereo --tracks all|ID[,ID...] [--effects before|after|both] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--keep-both] [--report]\n"
@@ -663,17 +663,28 @@ int run_script(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         if (args[i] == "--report") report = true;
         else if (args[i] == "--args" && i + 1 < args.size()) request.args = read_json(args[++i]);
         else if (args[i] == "--seed" && i + 1 < args.size()) request.seed = static_cast<std::int64_t>(std::min(number(args[++i]), std::uint64_t{INT64_MAX}));
-        else throw Error(ErrorCode::format, "Usage: script PROJECT SCRIPT.lua OUTPUT|--preview [--args JSON] [--seed N] [--report]");
+        else if (args[i] == "--save" && i + 1 < args.size()) request.save = args[++i];
+        else throw Error(ErrorCode::format, "Usage: script PROJECT SCRIPT.lua|saved:NAME OUTPUT|--preview [--args JSON] [--seed N] [--save NAME] [--report]");
     }
     if (!script::isolation_available()) throw Error(ErrorCode::version, "Scripts cannot run on this system yet, because their isolation is not available");
-    const auto source = path(args[1]), program = path(args[2]);
-    if (!preview && (same_file(source, path(args[3])) || same_file(program, path(args[3]))))
-        throw Error(ErrorCode::invalid, "A script requires a separate output file");
-    std::ifstream file(program, std::ios::binary);
-    if (!file) throw Error(ErrorCode::io, "Cannot open the script");
-    request.source.resize(script::max_source_bytes + 1); // One more, so a longer file is refused and not cut.
-    file.read(request.source.data(), static_cast<std::streamsize>(request.source.size()));
-    request.source.resize(static_cast<std::size_t>(file.gcount()));
+    constexpr std::string_view saved = "saved:";
+    const auto source = path(args[1]);
+    const auto refuse_output = [&](const std::filesystem::path& input) {
+        if (!preview && same_file(input, path(args[3]))) throw Error(ErrorCode::invalid, "A script requires a separate output file");
+    };
+    refuse_output(source);
+    if (args[2].starts_with(saved)) {
+        request.saved = args[2].substr(saved.size());
+        if (request.saved.empty()) throw Error(ErrorCode::format, "Name a script of the project after saved:");
+    } else {
+        const auto program = path(args[2]);
+        refuse_output(program);
+        std::ifstream file(program, std::ios::binary);
+        if (!file) throw Error(ErrorCode::io, "Cannot open the script");
+        request.source.resize(script::max_source_bytes + 1); // One more, so a longer file is refused and not cut.
+        file.read(request.source.data(), static_cast<std::streamsize>(request.source.size()));
+        request.source.resize(static_cast<std::size_t>(file.gcount()));
+    }
 
     Session session(load_project(source), devices, application_media_services());
     const auto base = session.snapshot();

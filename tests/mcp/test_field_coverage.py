@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 37
+RECORDS = """KJ-PROJECT 38
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40 92308 5 4
@@ -10,6 +10,10 @@ tempo 1 0 120000
 meter 2 0 4 4
 marker 14 "Drop A" 960 1920
 relation 17 same-source 4 9 proposed agent "Close and far" 1 2 -350 1 910 640 0 40 1
+script 40 "Hat maker" "Lua 5.5" 7 7 9 1 2
+script-arguments "{\\"bars\\":2}"
+script-source "local a = \\"x\\\\\\\\y\\"\\\\n"
+script-source "return a"
 source 1 "Phrase" 1920
 note 3 0 480 60 100
 control cc11
@@ -92,6 +96,8 @@ def reads():
         "relations": [{"id": "17", "kind": "same-source", "from": "4", "to": "9", "state": "proposed", "author": "agent",
                        "note": "Close and far", "measured": {"from": "1", "to": "2", "delayUs": -350, "inverted": True, "clear": True,
                                                                   "strength": 910, "clarity": 640, "start": "0", "frames": "40", "version": 1}}],
+        "scripts": [{"id": "40", "name": "Hat maker", "runtime": "Lua 5.5", "seed": "7", "first": "7", "end": "9", "firstSource": "1", "endSource": "2"}],
+        "script_text": {"40": [{"part": "arguments", "text": '{"bars":2}'}, {"part": "source", "text": 'local a = "x\\y"\n'}, {"part": "source", "text": "return a"}]},
         "sources": [{"id": "1", "name": "Phrase", "length": 1920, "controls": ["cc11", "pitch-bend"]}],
         "source_controls": {"1": [{"control": "cc11", "tick": 0, "value": 90, "curve": 0},
                                   {"control": "pitch-bend", "tick": 0, "value": 0, "curve": 30},
@@ -178,6 +184,13 @@ class FieldCoverageTests(unittest.TestCase):
         changed["routing"][1]["effectsBypass"] = True
         problems = compare(RECORDS, changed)
         self.assertEqual(len(problems), 10, problems)
+
+    def test_saved_scripts_are_compared(self):
+        changed = reads()
+        changed["scripts"][0].update(seed="8", end="10")
+        changed["script_text"]["40"][1]["text"] = "local a = 1"
+        del changed["script_text"]["40"][0]
+        self.assertEqual(len(compare(RECORDS, changed)), 4, compare(RECORDS, changed))
 
     def test_versions_that_wait_are_compared(self):
         changed = reads()

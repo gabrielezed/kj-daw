@@ -246,6 +246,9 @@ std::vector<NoteData> note_list(Input& input, bool allow_none) {
     return notes;
 }
 
+// Text of any length and lines. A record holds one line, so it writes them with escapes.
+std::string long_text(Input& input) { return input.record() ? unescape_lines(input.name()) : input.name(); }
+
 struct Operation {
     std::string_view name;
     std::string_view input;
@@ -569,6 +572,24 @@ constexpr std::array operations{
         "relations.set-note", "relation:relationId note:string"),
     operation<[](Input& r) { return MeasureRelation{entity<RelationId>(r)}; }>("relations.measure", "relation:relationId"),
     operation<[](Input& r) { return RemoveRelation{entity<RelationId>(r)}; }>("relations.remove", "relation:relationId"),
+    operation<[](Input& r) {
+        AddScript edit{r.name(), long_text(r), {}, {}};
+        if (r.given()) edit.arguments = long_text(r);
+        edit.seed = r.integer_or<std::uint64_t>(0);
+        return edit;
+    }>("scripts.add", "name:string source:text arguments:text? seed:u64?", "script"),
+    operation<[](Input& r) { return RenameScript{entity<ScriptId>(r), r.name()}; }>("scripts.rename", "script:scriptId name:string"),
+    operation<[](Input& r) { return SetScriptSource{entity<ScriptId>(r), long_text(r)}; }>("scripts.set-source", "script:scriptId source:text"),
+    operation<[](Input& r) { return AppendScriptSource{entity<ScriptId>(r), long_text(r)}; }>("scripts.append-source", "script:scriptId source:text"),
+    operation<[](Input& r) { return SetScriptArguments{entity<ScriptId>(r), long_text(r), r.integer<std::uint64_t>()}; }>(
+        "scripts.set-arguments", "script:scriptId arguments:text seed:u64"),
+    operation<[](Input& r) {
+        const auto next = [&] { return r.integer<std::uint64_t>(); };
+        const auto script = entity<ScriptId>(r);
+        const auto first = next(), end = next(), first_source = next(), end_source = next();
+        return SetScriptResults{script, {first, end, first_source, end_source}};
+    }>("scripts.set-results", "script:scriptId first:u64 end:u64 firstSource:u64 endSource:u64"),
+    operation<[](Input& r) { return RemoveScript{entity<ScriptId>(r)}; }>("scripts.remove", "script:scriptId"),
     operation<[](Input& r) { return TryVariant{id_list<TrackId>(r), tick(r), tick(r), r.name()}; }>(
         "variants.try", "tracks:trackIds start:tick length:tick name:string", "variant"),
     operation<[](Input& r) { return SelectVariant{id_list<TrackId>(r), tick(r), tick(r), {r.integer<std::uint64_t>()}}; }>(
@@ -622,6 +643,17 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"unit\":\"asset-frame\",\"minimum\":" << (key == "frames" && !optional ? 1 : 0)
                 << ",\"maximum\":" << max_audio_asset_samples;
             if (optional) out << ",\"default\":0,\"meaning\":\"part of the item in frames of its source; without both, the whole item\"";
+        } else if (type == "text") {
+            const bool arguments = key == "arguments";
+            out << ",\"maxUtf8Bytes\":" << (arguments ? max_script_argument_bytes : max_script_bytes)
+                << ",\"encoding\":\"a quoted string with \\\\n for a new line, \\\\t, \\\\r and \\\\\\\\; record must fit within maxRecordBytes\"";
+            if (arguments) out << ",\"meaning\":\"a JSON object that the script reads as kj.args, or empty\"" << (optional ? ",\"default\":\"\"" : "");
+            else out << ",\"meaning\":\"" << (operation_name == "scripts.append-source" ? "more of the program, for one that does not fit in a record"
+                                                                                    : "the Lua program. It is saved, not run") << "\"";
+        } else if (type == "u64") {
+            out << ",\"minimum\":0,\"maximum\":" << max_entity_id;
+            if (key == "seed") out << (optional ? ",\"default\":0" : "") << ",\"meaning\":\"of math.random\"";
+            else out << ",\"meaning\":\"range of the " << (key.ends_with("Source") ? "source" : "entity") << " IDs that the script made, end excluded; 0 and 0 for none\"";
         } else if (type == "tick") {
             const bool scope = operation_name == "variants.try" || operation_name == "variants.select";
             const auto unit = (key == "at" || key == "end") ? "project-tick" : key != "start" ? "tick" : operation_name == "sources.add-note" ? "source-tick" :
@@ -1053,7 +1085,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
-                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-input" || op.name == "tracks.set-midi-output" || op.name == "tracks.set-midi-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name.starts_with("variants.") || op.name == "tracks.move" || op.name == "clips.split" ||
+                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-input" || op.name == "tracks.set-midi-output" || op.name == "tracks.set-midi-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name.starts_with("scripts.") || op.name.starts_with("variants.") || op.name == "tracks.move" || op.name == "clips.split" ||
                          op.name == "assets.add-from-library" || op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" || op.name == "devices.set-label" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
@@ -1095,7 +1127,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
     }
     stream << ",\"queries\":[\"project.snapshot\"";
     if (assets) stream << ",\"assets.list\",\"resources.tracks\"";
-    if (routing) stream << ",\"routing.list\",\"markers.list\",\"relations.list\",\"tracks.connections\",\"variants.list\",\"variants.parts\",\"variants.content\",\"variants.sounds\",\"variants.sound-content\"";
+    if (routing) stream << ",\"routing.list\",\"markers.list\",\"relations.list\",\"tracks.connections\",\"scripts.list\",\"scripts.text\",\"scripts.results\",\"variants.list\",\"variants.parts\",\"variants.content\",\"variants.sounds\",\"variants.sound-content\"";
     if (patterns)
         stream << ",\"patterns.list\",\"pattern-lanes.list\",\"pattern-placements.list\",\"clips.list-ordinary\"";
     stream << "],"
@@ -1205,6 +1237,7 @@ void write_short_receipt(std::ostream& out, Revision base, const EditResult& res
     keep("patternPlacements", project.pattern_placements, created);
     keep("markers", project.markers, created);
     keep("relations", project.relations, created);
+    keep("scripts", project.scripts, created);
     keep("variants", project.part_variants, created);
     keep("variantParts", project.parts, created);
     keep("variantSounds", project.sounds, created);

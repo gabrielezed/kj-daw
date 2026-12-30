@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #133: **a script can listen to its own changes and correct them**, for example until a chorus reaches a loudness. `kj.render`, `kj.analyze` and `kj.analyze_tracks` measure what the script has made so far, with up to 16 renders for each run.
+- #133: **a project can keep a script, only when you ask**. A randomizer or a generator saved with a name keeps its arguments and seed, runs again by name and can be shared by other scripts with `require`. A throwaway script leaves nothing but its music. Projects are saved in format 38 ([ADR-130](docs/decisions/0130-scripts-that-listen-and-stay.md)).
 - #283: **variants of the sound**, for agents and scripts first. Trying one keeps the fader, effects with all plug-in settings, sends, instrument and automation of a track, a group, the master or the whole mix, and goes on with an equal copy. Takes and mixes are chosen independently. Projects are saved in format 37, where another mix takes a few lines until something changes ([ADR-128](docs/decisions/0128-variants-of-the-sound.md)).
 - #283: KJ no longer saves a project whose effects hold more settings than it can open again. The edit is refused instead.
 - #170: enable Send clock per MIDI output so external sequencers follow KJ tempo, start, stop and song position. Configure the receiving device for external sync.

@@ -19,7 +19,7 @@ Start program(std::string source) {
     return start;
 }
 
-Answer respond(std::size_t function, const List& arguments) {
+Answer respond(std::size_t function, const List& arguments, std::stop_token) {
     if (function == 1) throw Error(ErrorCode::invalid, "The name is missing", {0, "tracks.add", "name", "nothing", "text"});
     if (function == 3) std::this_thread::sleep_for(700ms);
     return arguments;

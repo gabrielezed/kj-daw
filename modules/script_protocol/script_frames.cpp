@@ -202,6 +202,7 @@ void write_start(Writer& to, const Start& start) {
         to.integer(limit);
     to.list(start.functions.size());
     for (const auto& name : start.functions) to.text(name);
+    to.integer(static_cast<std::int64_t>(start.listening));
 }
 
 } // namespace kj::script

@@ -19,7 +19,7 @@ std::string lua_type(std::string_view name, std::string_view type, const std::st
     if (type == "noteList") return "KjNoteInput[]";
     if (type == "automationPoints") return "KjPointInput[]";
     if (type.ends_with("Ids")) return "integer[]";
-    if (type == "digest") return "string";
+    if (type == "digest" || type == "text") return "string";
     if (type == "string") {
         if (name == "value") return "number|boolean|string";
         if (name == "arguments") return "table<string, number|boolean>|string";
@@ -128,6 +128,44 @@ function kj.random(seed) end
 
 -- Raises an error when a commit would refuse the project as it is now.
 function kj.check() end
+
+-- Runs another script of this project once and returns what it returns.
+---@param name string
+---@return any
+function require(name) end
+
+---@class KjRange
+---@field start? integer
+---@field ["end"]? integer
+---@field section? string Instead of start and end
+---@field tracks? integer[] Hears only these tracks
+
+---@class KjRender
+---@field render integer
+---@field startTick integer
+---@field endTick integer
+---@field startFrame integer
+---@field frames integer
+---@field sampleRateHz integer
+---@field seconds number
+---@field overRangeSamples integer
+---@field tailFrames integer
+
+-- Renders the music as the script has made it so far, at most two minutes. A run renders and measures 16 times at most.
+---@param fields? KjRange
+---@return integer render
+---@return KjRender
+function kj.render(fields) end
+
+-- Measures a render, or the music as it is now when `render` is left out, in any length. Silence has no loudness, so its value is nil.
+---@param fields? { render?: integer, compare?: integer, start?: integer, ["end"]?: integer, section?: string, tracks?: integer[], analyzers?: string|string[], bars?: boolean, events?: boolean }
+---@return table
+function kj.analyze(fields) end
+
+-- Measures every track, group and the mix in each section of the song. `bars` sets the length of a section.
+---@param fields? { start?: integer, ["end"]?: integer, section?: string, tracks?: integer[], analyzers?: string|string[], bars?: integer, mix_only?: boolean }
+---@return table
+function kj.analyze_tracks(fields) end
 
 ---@param fraction number # 0 to 1
 ---@param text? string

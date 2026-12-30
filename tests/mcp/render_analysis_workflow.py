@@ -195,6 +195,12 @@ async def run_path(args):
             await job("render", "release", run_render["jobId"])
             await call(operator, "run_script", session=session, run_id=scripted["runId"], action="release")
             await call(operator, "render_audio", session=session, base=base, run_id=scripted["runId"], error="missing")
+            # SCRIPT-001 S6: a script hears its own change, with the numbers of the audio tools. A grant without audio cannot.
+            listening = "kj.midi.edit_note(kj.args)\nreturn kj.analyze{ analyzers = { 'loudness' } }"
+            own = await call(operator, "run_script", session=session, base=base, args=selected[0]["fields"], source=listening)
+            assert own["state"] == "finished" and own["renders"] == 1 and own["result"]["frames"] > 0, own
+            assert own["result"]["analyzers"][0]["id"] == "loudness", own
+            await call(operator, "run_script", session=session, run_id=own["runId"], action="release")
             # ANALYSIS-001: listening analyzers per bar, and the candidate measured against the baseline.
             heard = await analyze(baseline_id, analyzers=["loudness", "bands"], bars=True)
             assert heard["listening"]["analyzers"][0] == {"id": "loudness", "version": 1}
