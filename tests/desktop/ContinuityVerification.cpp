@@ -6,6 +6,7 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
+#include <mutex>
 #include <random>
 #include <thread>
 
@@ -640,6 +641,93 @@ void verify_loop_tempo(const DeviceCatalog& catalog) {
     live.settle();
     expect(140'000, LoopTempoSource::playhead, "The loop does not follow the playhead");
 }
+
+// ADR-127: the clock of one output through the real transport, with callbacks at the pace of a device.
+void verify_midi_clock(const DeviceCatalog& catalog) {
+    using Clock = std::chrono::steady_clock;
+    std::mutex lock;
+    std::vector<MidiPacket> sent;
+    Live live(catalog, {});
+    auto& transport = live.transport;
+    auto& outputs = transport.midi.outputs;
+    transport.stop();
+    outputs.verify_port("clock", [&](MidiPacket packet) { std::scoped_lock guard(lock); sent.push_back(packet); });
+    outputs.sync(live.state.project);
+    const auto run = [&](int blocks) {
+        auto next = Clock::now();
+        for (int i = 0; i < blocks; ++i) {
+            transport.verify_callback(live.left, live.right);
+            next += std::chrono::microseconds(1'000'000ull * block / rate);
+            std::this_thread::sleep_until(next);
+        }
+    };
+    const auto take = [&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        std::scoped_lock guard(lock);
+        return std::exchange(sent, {});
+    };
+    const auto text = [](const std::vector<MidiPacket>& packets) {
+        std::string result;
+        for (const auto& packet : packets)
+            result += " " + std::to_string(packet.status) + ":" + std::to_string(packet.first) + ":" + std::to_string(packet.second);
+        return result;
+    };
+    const auto begins = [&](const std::vector<MidiPacket>& got, std::vector<MidiPacket> wanted, const std::string& what) {
+        require(got.size() >= wanted.size() && std::equal(wanted.begin(), wanted.end(), got.begin()), what + ":" + text(got));
+    };
+    constexpr MidiPacket pulse{0xf8, 0, 0}, start{0xfa, 0, 0}, resume{0xfb, 0, 0}, halt{0xfc, 0, 0};
+
+    run(4);
+    require(take().empty(), "A stopped transport sent clock");
+    live.settle();
+    // No interface timer runs here. Every jump must join at its own place without one.
+    require(transport.start_playback() == TransportError::none, "Playback did not start");
+    run(20);
+    begins(take(), {start, pulse}, "Playing from the start did not send Start");
+    transport.seek({3'840});
+    run(10);
+    begins(take(), {halt, {0xf2, 16, 0}, resume, pulse}, "A seek to a bar line did not join there");
+    transport.seek({});
+    run(10);
+    begins(take(), {halt, start, pulse}, "A seek to the start did not send Start");
+    transport.pause();
+    transport.start_playback();
+    run(40);
+    auto got = take();
+    require(got.size() > 3 && got[0] == halt && got[1].status == 0xf2 && got[2] == resume && got[3] == pulse,
+            "Playing after a pause did not continue:" + text(got));
+
+    // Edits that keep the tempo, published while callbacks run.
+    transport.seek({});
+    run(10);
+    take();
+    {
+        std::jthread device([&] { run(240); });
+        for (int i = 0; i < 40; ++i) {
+            live.edit({AddNote{clip, note(200 * i, 100, 60)}});
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    got = take();
+    require(!got.empty() && std::ranges::all_of(got, [&](auto packet) { return packet == pulse; }),
+            "An edit interrupted the clock:" + text(got));
+    // From the last pulse before tick 80 to the one before the playhead.
+    const auto pulses = static_cast<std::int64_t>(got.size()), expected = transport.position().value / 40 - 1;
+    require(std::abs(pulses - expected) <= 1, "Edits changed the number of pulses: " + std::to_string(pulses) + " instead of " + std::to_string(expected));
+
+    transport.seek({9'360});
+    for (int i = 0; i < 1'000 && transport.running(); ++i) run(1);
+    run(4);
+    got = take();
+    require(!transport.running() && got.size() > 2 && got.back() == halt && std::ranges::count(got, halt) == 2,
+            "The song end did not send one Stop:" + text(got));
+    require(transport.start_playback() == TransportError::none, "Playback did not start again");
+    run(10);
+    begins(take(), {start, pulse}, "Playing again after the song end did not send Start");
+    transport.stop();
+    got = take();
+    require(got == std::vector{halt}, "Stop needed another callback:" + text(got));
+}
 } // namespace
 
 int verify_continuity() {
@@ -668,5 +756,6 @@ int verify_continuity() {
     check("concurrent edits", verify_concurrent_edits);
     check("capacity", verify_capacity);
     check("pattern loop tempo", verify_loop_tempo);
+    check("midi clock", verify_midi_clock);
     return failed;
 }

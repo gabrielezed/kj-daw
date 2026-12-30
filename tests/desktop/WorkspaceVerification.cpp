@@ -2328,6 +2328,55 @@ void Workspace::verify_settings(const juce::File& run) {
         require(type("midi outputs") == 1, "Search missed MIDI outputs");
         search->onReturnKey();
         require(panel.current().getName() == "MIDI" && !host->transport.attempted_open(), "Browsing MIDI outputs opened audio");
+        require(type("clock") == 1 && rows->getListBoxModel()->getNameForRow(0) == "MIDI outputs, MIDI", "Search missed Send clock");
+        // A saved pre-clock entry is shown without consulting any real port.
+        juce::XmlElement old_outputs("outputs");
+        auto* saved = old_outputs.createNewChildElement("port");
+        saved->setAttribute("id", "test");
+        saved->setAttribute("name", "Test output");
+        saved->setAttribute("enabled", false);
+        saved->setAttribute("offset", 17);
+        prefs.setValue("midiOutputs", &old_outputs);
+        host->transport.midi.outputs.verify_start(&prefs);
+        host->transport.midi.outputs.sync(project);
+        auto& output_rows = host->transport.midi.outputs.rows;
+        const auto find_test_output = [&] { return std::ranges::find(output_rows, std::string("test"), &MidiOutputs::Row::id); };
+        require(find_test_output() != output_rows.end() && !find_test_output()->clock &&
+                    find_test_output()->offset == 17, "An old output setting did not default clock to off");
+        panel.sync();
+        require(!lit(*host, "Send clock for Test output"), "Send clock starts enabled");
+        click(*host, "Send clock for Test output");
+        {
+            const auto xml = prefs.getXmlValue("midiOutputs");
+            const auto* entry = xml ? xml->getChildByAttribute("id", "test") : nullptr;
+            require(entry && entry->getBoolAttribute("clock") && entry->getIntAttribute("offset") == 17 &&
+                        !entry->getBoolAttribute("enabled"), "Changing clock lost other output settings");
+        }
+        auto* midi_offset = control<juce::Slider>(panel, "MIDI output offset for Test output");
+        require(midi_offset != nullptr, "MIDI output offset is missing");
+        midi_offset->setValue(23, juce::sendNotificationSync);
+        click(*host, "Out: Test output");
+        {
+            const auto xml = prefs.getXmlValue("midiOutputs");
+            const auto* entry = xml ? xml->getChildByAttribute("id", "test") : nullptr;
+            require(entry && entry->getBoolAttribute("clock") && entry->getIntAttribute("offset") == 23 &&
+                        entry->getBoolAttribute("enabled"), "Changing output or offset lost Send clock");
+        }
+        {
+            MidiOutputs reopened;
+            reopened.verify_start(&prefs);
+            reopened.sync(project);
+            const auto find_reopened = [&] { return std::ranges::find(reopened.rows, std::string("test"), &MidiOutputs::Row::id); };
+            require(find_reopened() != reopened.rows.end() && find_reopened()->clock && find_reopened()->enabled &&
+                        find_reopened()->offset == 23, "Send clock was not restored");
+        }
+        click(*host, "Restore Defaults");
+        {
+            const auto xml = prefs.getXmlValue("midiOutputs");
+            const auto* entry = xml ? xml->getChildByAttribute("id", "test") : nullptr;
+            require(entry && !entry->getBoolAttribute("clock") && entry->getIntAttribute("offset") == 0,
+                    "Restoring MIDI defaults did not turn clock off");
+        }
         require(type("midi inputs") == 1, "Search missed MIDI inputs");
         search->onReturnKey();
         require(panel.current().getName() == "MIDI" && !host->transport.attempted_open(), "Browsing MIDI opened audio");

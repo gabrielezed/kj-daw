@@ -557,3 +557,74 @@ TEST_CASE("A warm song switch cannot replay the departing schedule into the new 
     drain(1020000);
     CHECK(std::count(sent.begin(), sent.end(), MidiPacket{0x80, 70, 0}) == 1);
 }
+
+TEST_CASE("Clock routing in the audio callback allocates nothing", "[unit][midi-clock]") {
+    using namespace kj;
+    Project song{"Clock", 120000, 1, {}};
+    const TempoPoint tempo{{1}, {}, 120000};
+    PlaybackPlan plan{48000, TempoIndex({&tempo, 1}, 48000), {1920}, 48000, {}, {}, {}};
+    auto port = std::make_shared<MidiOutbox<>>();
+    MidiRouting routing;
+    MidiRouting::Connections ports{{"x", {port, -50, true}}};
+    auto table = routing.prepare(song, ports, nullptr);
+    begin_allocation_count();
+    for (std::uint64_t frame = 0; frame < 48000; frame += 128) {
+        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(128, 48000 - frame));
+        routing.begin(table.get(), 1000000 + frame * 1000000 / 48000, static_cast<unsigned>(count), 48000, true);
+        routing.render(plan, frame, count, 0, 256, 128, plan.frames, frame == 0, 0, 1);
+        routing.finish();
+    }
+    const auto allocations = end_allocation_count();
+    CHECK(allocations == 0);
+    CHECK_FALSE(routing.overload.load());
+}
+
+TEST_CASE("Clock does not change a live MIDI take", "[unit][midi-clock]") {
+    using namespace kj;
+    struct Recorded {
+        std::uint64_t frame;
+        ProcessorEventKind kind;
+        unsigned pitch, value;
+        bool on;
+        bool operator==(const Recorded&) const = default;
+    };
+    const auto record = [](bool clock) {
+        Project song{"Clock", 120000, 2, {{{1}, "A", {}, audio_only_device}}};
+        song.tracks[0].midi_output = {"x", "x", 1, 128, 128, 128};
+        const TempoPoint tempo{{1}, {}, 120000};
+        PlaybackPlan plan{48000, TempoIndex({&tempo, 1}, 48000), {9600}, 240000, {}, {}, {}};
+        auto port = std::make_shared<MidiOutbox<>>();
+        MidiRouting routing;
+        MidiRouting::Connections ports{{"x", {port, 0, clock}}};
+        auto table = routing.prepare(song, ports, nullptr);
+        auto bus = std::make_unique<LiveInputs>();
+        LivePerformance live;
+        MidiCapture capture(64);
+        capture.advance(4800);
+        bus->capture = &capture;
+        bus->context = &routing;
+        bus->forward = [](void* context, TrackId track, ProcessorEvent event) noexcept {
+            static_cast<MidiRouting*>(context)->live(track, event);
+        };
+        for (std::uint64_t frame = 0; frame < 6000; frame += 128) {
+            const auto stamp = 1000000 + frame * 1000000 / 48000;
+            if (frame == 256 || frame == 1024) {
+                const std::uint8_t bytes[]{static_cast<std::uint8_t>(frame == 256 ? 0x90 : 0x80), 60, 100};
+                bus->queues[1].push(*parse_midi_input(bytes, stamp - 500));
+            }
+            routing.begin(table.get(), stamp, 128, 48000, true);
+            capture.begin(stamp, 48000, 0);
+            live.collect(*bus, stamp, 48000, 128, false, {1});
+            routing.render(plan, frame, 128, 0, 0, 0, plan.frames, frame == 0, 0, 1);
+            routing.finish();
+            capture.advance(128);
+            while (port->dispatch(static_cast<std::int64_t>(stamp), [](auto) {})) {}
+        }
+        std::vector<Recorded> result;
+        for (const auto& event : capture.events()) result.push_back({event.frame, event.kind, event.pitch, event.value, event.on});
+        return result;
+    };
+    const auto without = record(false), with = record(true);
+    REQUIRE(without.size() == 2);
+    CHECK(with == without);
+}

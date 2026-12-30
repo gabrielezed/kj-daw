@@ -78,6 +78,7 @@ async def verify(exe, reports):
             assert ports["version"] == 1 and isinstance(ports["inputs"], list)
             outputs = await call(operator, "midi_outputs", session=session)
             assert outputs["version"] == 1 and isinstance(outputs["outputs"], list)
+            assert all(isinstance(port["clock"], bool) for port in outputs["outputs"])
             device = await call(operator, "device_status", session=session)
             assert device["state"] == "uninitialized" and initial["positionTicks"] == 0
             assert initial["state"] == "stopped" and initial["positionSource"] == "requested"
