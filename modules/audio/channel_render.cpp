@@ -60,7 +60,8 @@ Extent chosen_extent(const Project& project, const Track& track, const std::vect
     return extent;
 }
 
-// Stereo frames that still fit in memory beside the recordings of the project, and in one WAV file.
+// Stereo frames that still fit in memory beside the recordings of the project, and in one WAV file. A quarter of the budget
+// is always there for a result, because a session that fills the budget plays the rest from the disk (ADR-130).
 std::uint64_t free_frames(const Project& project) {
     std::set<const AudioAssetContent*> seen;
     std::uint64_t used{};
@@ -68,7 +69,7 @@ std::uint64_t free_frames(const Project& project) {
         if (asset.content && seen.insert(asset.content.get()).second) used += asset.content->memory_bytes();
     constexpr std::uint64_t stored = 2 * sizeof(float), loaded = stored + 1; // The peak cache takes half a byte per frame.
     const auto budget = audio_memory_budget();
-    return std::min<std::uint64_t>(used >= budget ? 0 : (budget - used) / loaded, (max_audio_asset_bytes - 44) / stored);
+    return std::min<std::uint64_t>(std::max(budget / 4, budget - std::min(used, budget)) / loaded, (max_audio_asset_bytes - 44) / stored);
 }
 
 void drop_insert_automation(std::vector<Automation>& lanes) { std::erase_if(lanes, [](const Automation& lane) { return lane.slot.value != 0; }); }

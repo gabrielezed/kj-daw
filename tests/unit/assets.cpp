@@ -1,6 +1,7 @@
 #include <kj/api.hpp>
 #include <kj/asset_media.hpp>
 #include <kj/memory_budget.hpp>
+#include <kj/scratch_file.hpp>
 #include <kj/composition.hpp>
 #include <kj/persistence.hpp>
 #include <kj/playback.hpp>
@@ -342,7 +343,7 @@ TEST_CASE("Asset snapshots survive undo, duplicate names, first save and portabl
     CHECK(page.str().find("\"nextAfter\":1") != std::string::npos);
 }
 
-TEST_CASE("A session over the memory budget opens in part and says what it needs", "[persistence][assets]") {
+TEST_CASE("A session over the memory budget plays the rest from the disk", "[persistence][assets]") {
     TestDirectory dir;
     const auto source = dir.path / "input.wav", file = dir.path / "first.kj";
     constexpr int recordings = 12;
@@ -377,8 +378,45 @@ TEST_CASE("A session over the memory budget opens in part and says what it needs
     const auto one = audio_asset_memory(load_project(file).assets.front().metadata);
     const BudgetOverride budget(5 * one);
     const auto project = load_project(file);
-    for (std::size_t i = 0; i < recordings; ++i)
-        CHECK(project.assets[i].availability() == (i < 5 ? AssetAvailability::available : AssetAvailability::resource_limit));
+    for (std::size_t i = 0; i < recordings; ++i) {
+        REQUIRE(project.assets[i].content);
+        CHECK(project.assets[i].content->on_disk() == (i >= 5));
+        CHECK(project.assets[i].content->encoded() == originals[i]);
+    }
+    RenderConfig config;
+    config.sample_rate = 48'000;
+    CHECK_NOTHROW(prepare_production_render(project, config, make_application_devices(), false, {}));
+    // The five in memory fill the budget, so an import goes to the disk too.
+    originals.back()[100] ^= 1;
+    put(source, originals.back());
+    CHECK(AssetMedia::import(source)->on_disk());
+}
+
+TEST_CASE("A session without room in memory or on the disk says what it needs", "[persistence][assets]") {
+    TestDirectory dir;
+    const auto source = dir.path / "input.wav", file = dir.path / "first.kj";
+    std::uint64_t one{};
+    {
+        Session session(Project{"Large", 120'000, 1, {}});
+        for (int i = 0; i < 2; ++i) {
+            WaveFile wave_file{.width = 3, .samples = {}};
+            for (std::uint32_t frame = 0; frame < 48'000; ++frame) append(wave_file.samples, frame * static_cast<std::uint32_t>(i + 21), 3);
+            put(source, wave_file.bytes());
+            const auto content = AssetMedia::import(source);
+            one = audio_asset_memory(content->metadata());
+            const Command commands[]{AdmitAudioAsset{"Take " + std::to_string(i), content}};
+            session.commit(session.snapshot().revision, commands);
+        }
+        save_project(file, *session.snapshot().project);
+    }
+    struct NoFolder {
+        explicit NoFolder(const std::filesystem::path& path) { override_scratch_folder(path); }
+        ~NoFolder() { override_scratch_folder({}); }
+    } folder(dir.path / "missing");
+    const BudgetOverride budget(one);
+    const auto project = load_project(file);
+    CHECK(project.assets[0].availability() == AssetAvailability::available);
+    CHECK(project.assets[1].availability() == AssetAvailability::resource_limit);
     RenderConfig config;
     config.sample_rate = 48'000;
     try {
@@ -386,17 +424,7 @@ TEST_CASE("A session over the memory budget opens in part and says what it needs
         FAIL("The export left out a recording");
     } catch (const Error& error) {
         CHECK(error.code == ErrorCode::limit);
-        CHECK(std::string(error.what()).find("need " + memory_text(recordings * one) + " of memory and " + memory_text(5 * one)) != std::string::npos);
-    }
-    // The five that loaded fill the budget, also for an import.
-    originals.back()[100] ^= 1;
-    put(source, originals.back());
-    try {
-        (void)AssetMedia::import(source);
-        FAIL("The import fit");
-    } catch (const Error& error) {
-        CHECK(error.code == ErrorCode::limit);
-        CHECK(std::string(error.what()).find("of the " + memory_text(5 * one) + " for recordings") != std::string::npos);
+        CHECK(std::string(error.what()).find("need " + memory_text(2 * one) + ". " + memory_text(one) + " of memory") != std::string::npos);
     }
 }
 

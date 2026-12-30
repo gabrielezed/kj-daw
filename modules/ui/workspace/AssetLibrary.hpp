@@ -137,10 +137,10 @@ private:
         juce::String detail = juce::String(static_cast<double>(media.frames) / media.rate, 3) + " s  /  " +
             (media.channels == 1 ? "Mono" : "Stereo");
         switch (asset->availability()) {
-        case AssetAvailability::available: break;
+        case AssetAvailability::available: if (asset->content->on_disk()) detail += "  /  Plays from disk"; break;
         case AssetAvailability::missing: detail += "  /  Missing"; break;
         case AssetAvailability::corrupt: detail += "  /  Corrupt"; break;
-        case AssetAvailability::resource_limit: detail += "  /  Memory limit"; break;
+        case AssetAvailability::resource_limit: detail += "  /  No room in memory or on the temporary disk"; break;
         }
         text(g, detail, {8, 20, width - 16, height - 20}, asset->content ? palette.muted : palette.danger, 11);
     }

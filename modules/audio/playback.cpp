@@ -35,7 +35,7 @@ PreparedInstrument prepare_instrument(const InstrumentProvider& provider, const 
         if (!asset || !asset->content || asset->metadata.channels > descriptor.max_channels)
             throw Error(ErrorCode::missing, "Assign or restore audio for " + std::string(descriptor.label));
         resources[count++] = {descriptor.id, asset->metadata.rate, asset->metadata.channels,
-                               asset->content->samples(), asset->content};
+                               asset->content->resident_samples(), asset->content};
     }
     return provider.prepare_with_audio(state, rate, std::span(resources).first(count));
 }
@@ -639,7 +639,8 @@ PreparedNote prepare_audition(const DeviceCatalog& devices, const DeviceState& s
     return note;
 }
 
-PreparedNote prepare_asset_audition(const AudioAsset& asset, unsigned rate, const AssetAudition& request) {
+PreparedNote prepare_asset_audition(const AudioAsset& asset, unsigned rate, const AssetAudition& request,
+                                    const std::shared_ptr<DiskStream>& stream) {
     if (!asset.content) throw Error(ErrorCode::missing, "Restore the audio asset before auditioning");
     if (rate == 0) return {};
     const auto& media = asset.metadata;
@@ -651,12 +652,9 @@ PreparedNote prepare_asset_audition(const AudioAsset& asset, unsigned rate, cons
         std::uint64_t start, end;
         unsigned channels, beats_per_bar, rate;
     };
-    const auto add = [](const Preview& preview, const void* owner, std::uint64_t offset,
-                        std::span<float> output) noexcept {
-        const auto samples = static_cast<const AudioAssetContent*>(owner)->samples();
+    static constexpr auto play = [](const Preview& preview, std::uint64_t offset, std::span<float> output, auto&& sample_at) noexcept {
         const auto mono = [&](std::uint64_t index) {
-            const auto base = static_cast<std::size_t>(index) * preview.channels;
-            return preview.channels == 1 ? samples[base] : (samples[base] + samples[base + 1]) * 0.5f;
+            return preview.channels == 1 ? sample_at(index, 0) : (sample_at(index, 0) + sample_at(index, 1)) * 0.5f;
         };
         for (std::size_t i = 0; i < output.size(); ++i) {
             const auto position = static_cast<double>(preview.start) + static_cast<double>(offset + i) * preview.step;
@@ -678,6 +676,15 @@ PreparedNote prepare_asset_audition(const AudioAsset& asset, unsigned rate, cons
             output[i] += sample;
         }
     };
+    const auto add = [](const Preview& preview, const void* owner, std::uint64_t offset, std::span<float> output) noexcept {
+        const auto samples = static_cast<const AudioAssetContent*>(owner)->samples();
+        play(preview, offset, output, [&](std::uint64_t frame, unsigned side) {
+            return samples[static_cast<std::size_t>(frame) * preview.channels + side];
+        });
+    };
+    const auto add_streamed = [](const Preview& preview, const void* owner, std::uint64_t offset, std::span<float> output) noexcept {
+        play(preview, offset, output, DiskSamples(*static_cast<DiskStream*>(const_cast<void*>(owner))));
+    };
     const auto length = part.end - part.start;
     const auto frames = (length * rate + media.rate - 1) / media.rate;
     Preview preview{static_cast<double>(media.rate) / rate, 0, 0, part.start, part.end, media.channels, 4, media.rate};
@@ -686,6 +693,7 @@ PreparedNote prepare_asset_audition(const AudioAsset& asset, unsigned rate, cons
         preview.beat = 60'000.0 * media.rate / request.clicks->milli_bpm;
         preview.beats_per_bar = std::max(1u, request.clicks->beats_per_bar);
     }
+    if (stream) return PreparedNote::make<Preview, +add_streamed>(frames, preview, stream);
     return PreparedNote::make<Preview, +add>(frames, preview, asset.content);
 }
 
@@ -1474,31 +1482,37 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 const bool moves = region == ramp.item.index;
                 if (item.gain == 0.0f && !moves) continue;
                 const auto& meta = item.content->metadata();
-                const auto samples = item.prepared ? std::span<const float>(*item.prepared) : item.content->samples();
                 const auto stop = item.offset + item.frames;
-                for (auto frame = std::max(first, item.begin); frame < std::min(last, item.end); ++frame) {
-                    const auto position_numerator = (frame - item.origin) * meta.rate;
-                    const auto at = position_numerator / plan.rate;
-                    if (at >= item.frames) break;
-                    // A reversed item reads its window from the end; fades follow the timeline position.
-                    const auto source = item.reversed ? stop - 1 - at : item.offset + at;
-                    const auto next = item.reversed ? (source > item.offset ? source - 1 : source) : std::min(source + 1, stop - 1);
-                    const auto fraction = static_cast<float>(position_numerator % plan.rate) / static_cast<float>(plan.rate);
-                    const auto sample = [&](unsigned side) {
-                        return std::lerp(samples[source * meta.channels + side], samples[next * meta.channels + side], fraction);
-                    };
-                    // AUDIO-002 equal-power fades, so overlapping fades crossfade at constant power.
-                    auto level = !moves ? item.gain : !smoothing ? ramp.item.target
-                        : std::lerp(ramp.item.from, ramp.item.target, position(static_cast<std::size_t>(frame - first)));
-                    const auto from_start = at, to_end = item.frames - at;
-                    if (from_start < item.fade_in)
-                        level *= std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(from_start) + fraction) /
-                                         static_cast<float>(item.fade_in));
-                    if (to_end <= item.fade_out)
-                        level *= std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(to_end) - fraction) /
-                                          static_cast<float>(item.fade_out));
-                    mono[frame - first] += sample(0) * level;
-                    other[frame - first] += sample(meta.channels - 1) * level;
+                const auto play_item = [&](auto&& sample_at) {
+                    for (auto frame = std::max(first, item.begin); frame < std::min(last, item.end); ++frame) {
+                        const auto position_numerator = (frame - item.origin) * meta.rate;
+                        const auto at = position_numerator / plan.rate;
+                        if (at >= item.frames) break;
+                        // A reversed item reads its window from the end; fades follow the timeline position.
+                        const auto source = item.reversed ? stop - 1 - at : item.offset + at;
+                        const auto next = item.reversed ? (source > item.offset ? source - 1 : source) : std::min(source + 1, stop - 1);
+                        const auto fraction = static_cast<float>(position_numerator % plan.rate) / static_cast<float>(plan.rate);
+                        const auto sample = [&](unsigned side) {
+                            return std::lerp(sample_at(source, side), sample_at(next, side), fraction);
+                        };
+                        // AUDIO-002 equal-power fades, so overlapping fades crossfade at constant power.
+                        auto level = !moves ? item.gain : !smoothing ? ramp.item.target
+                            : std::lerp(ramp.item.from, ramp.item.target, position(static_cast<std::size_t>(frame - first)));
+                        const auto from_start = at, to_end = item.frames - at;
+                        if (from_start < item.fade_in)
+                            level *= std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(from_start) + fraction) /
+                                             static_cast<float>(item.fade_in));
+                        if (to_end <= item.fade_out)
+                            level *= std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(to_end) - fraction) /
+                                              static_cast<float>(item.fade_out));
+                        mono[frame - first] += sample(0) * level;
+                        other[frame - first] += sample(meta.channels - 1) * level;
+                    }
+                };
+                if (work.realtime && item.stream) play_item(DiskSamples(*item.stream));
+                else {
+                    const auto samples = item.prepared ? std::span<const float>(*item.prepared) : item.content->samples();
+                    play_item([&](std::uint64_t frame, unsigned side) { return samples[frame * meta.channels + side]; });
                 }
             }
         }

@@ -35,19 +35,21 @@ std::uint64_t audio_asset_memory(const AudioAssetMetadata& value) noexcept {
     return sizeof(AudioAssetContent) + value.channels * (value.frames * sizeof(float) + bins * sizeof(WaveformPeak));
 }
 
-AudioAssetContent::AudioAssetContent(AudioAssetMetadata metadata, AudioAssetFile file, std::vector<float> samples)
-    : metadata_(std::move(metadata)), file_(std::move(file)), samples_(std::move(samples)) {
+AudioAssetContent::AudioAssetContent(AudioAssetMetadata metadata, AudioAssetFile file, std::vector<float> samples,
+                                     std::unique_ptr<const AudioSampleStore> store)
+    : metadata_(std::move(metadata)), file_(std::move(file)), samples_(std::move(samples)), store_(std::move(store)) {
+    const auto all = this->samples();
     const auto frames = static_cast<std::size_t>(metadata_.frames);
     for (std::size_t i = 0; i < waveform_.size(); ++i) {
         const auto first = i * frames / waveform_.size();
         const auto last = std::max(first + 1, (i + 1) * frames / waveform_.size());
-        const auto from = samples_.begin() + static_cast<std::ptrdiff_t>(first * metadata_.channels);
-        const auto to = samples_.begin() + static_cast<std::ptrdiff_t>(last * metadata_.channels);
+        const auto from = all.begin() + static_cast<std::ptrdiff_t>(first * metadata_.channels);
+        const auto to = all.begin() + static_cast<std::ptrdiff_t>(last * metadata_.channels);
         const auto bounds = std::minmax_element(from, to);
         waveform_[i] = {*bounds.first, *bounds.second};
     }
     const auto channels = metadata_.channels;
-    if (channels == 0 || samples_.size() < static_cast<std::size_t>(frames) * channels) return;
+    if (channels == 0 || all.size() < static_cast<std::size_t>(frames) * channels) return;
     std::vector<WaveformPeak> level((frames + waveform_peak_block - 1) / waveform_peak_block * channels);
     for (std::size_t bin = 0; bin * waveform_peak_block < frames; ++bin) {
         const auto first = bin * waveform_peak_block;
@@ -56,7 +58,7 @@ AudioAssetContent::AudioAssetContent(AudioAssetMetadata metadata, AudioAssetFile
             auto low = std::numeric_limits<float>::max(), high = std::numeric_limits<float>::lowest();
             double energy = 0;
             for (auto frame = first; frame < last; ++frame) {
-                const auto value = samples_[frame * channels + channel];
+                const auto value = all[frame * channels + channel];
                 low = std::min(low, value);
                 high = std::max(high, value);
                 energy += static_cast<double>(value) * value;
@@ -92,7 +94,8 @@ AudioAssetContent::AudioAssetContent(AudioAssetMetadata metadata, AudioAssetFile
 
 std::vector<std::uint8_t> AudioAssetContent::encoded() const {
     if (file_.width == 0) return file_.container;
-    const auto size = samples_.size() * file_.width;
+    const auto all = samples();
+    const auto size = all.size() * file_.width;
     const auto split = file_.container.begin() + static_cast<std::ptrdiff_t>(file_.samples_at);
     std::vector<std::uint8_t> bytes;
     bytes.reserve(file_.container.size() + size + size % 2);
@@ -102,7 +105,7 @@ std::vector<std::uint8_t> AudioAssetContent::encoded() const {
     auto* out = bytes.data() + file_.samples_at;
     // A float holds every integer sample of up to 24 bits exactly, so this inverts the decoder.
     const auto half = static_cast<float>(1u << (8 * std::min(file_.width, 3u) - 1));
-    for (const auto sample : samples_) {
+    for (const auto sample : all) {
         const auto word = file_.floating ? std::bit_cast<std::uint32_t>(sample)
             : static_cast<std::uint32_t>(static_cast<std::int32_t>(sample * half) + (file_.width == 1 ? 128 : 0));
         for (unsigned i = 0; i < file_.width; ++i) *out++ = static_cast<std::uint8_t>(word >> (8 * i));
@@ -113,7 +116,22 @@ std::vector<std::uint8_t> AudioAssetContent::encoded() const {
 }
 
 std::uint64_t AudioAssetContent::memory_bytes() const noexcept {
-    return sizeof(*this) + file_.container.size() + samples_.size() * sizeof(float) + peak_bytes();
+    std::lock_guard lock(resident_mutex_);
+    return sizeof(*this) + file_.container.size() + (samples_.size() + resident_.size()) * sizeof(float) + peak_bytes();
+}
+
+std::span<const float> AudioAssetContent::resident_samples() const {
+    if (!store_) return samples_;
+    std::lock_guard lock(resident_mutex_);
+    if (resident_.empty()) {
+        const auto all = store_->samples();
+        if (all.size_bytes() > max_resident_sample_bytes)
+            throw Error(ErrorCode::limit, "This recording plays from the disk and is too long for an instrument or effect. Use a shorter part of it");
+        std::vector<float> copy(all.size());
+        if (!store_->read(0, copy)) throw Error(ErrorCode::io, "Cannot read a recording back from the disk for temporary files");
+        resident_ = std::move(copy);
+    }
+    return resident_;
 }
 
 std::size_t AudioAssetContent::peak_bytes() const noexcept {
@@ -125,10 +143,11 @@ std::size_t AudioAssetContent::peak_bytes() const noexcept {
 void AudioAssetContent::accumulate(Accumulator& sum, unsigned channel, std::size_t level,
                                    std::uint64_t first, std::uint64_t last) const noexcept {
     const auto channels = metadata_.channels;
+    const auto all = samples();
     if (first >= last) return;
     if (level == 0 || peaks_.empty()) {
         for (auto frame = first; frame < last; ++frame) {
-            const auto value = samples_[static_cast<std::size_t>(frame * channels + channel)];
+            const auto value = all[static_cast<std::size_t>(frame * channels + channel)];
             sum.low = std::min(sum.low, value);
             sum.high = std::max(sum.high, value);
             sum.energy += static_cast<double>(value) * value;
