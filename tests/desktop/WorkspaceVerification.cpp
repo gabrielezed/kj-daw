@@ -3597,8 +3597,10 @@ bool Workspace::verify(const juce::File& folder) {
                 const auto note = state.commit({AddClip{voice, "Compared", {}, {3840}}}).front();
                 state.commit({AddNote{ClipId{note}, {{0}, {1920}, 60, 100}}});
                 const auto compared = state.view.project;
+                const auto selected = std::exchange(arrangement.time_selection, std::pair{Tick{0}, Tick{3840}}); // One bar: a debug build renders slowly.
                 mixer.compare(SelectSound{{}, mixes.offered[1]}, "Mixed", "Mix 2");
                 settle();
+                require(comparison->task->range.start == Tick{0} && comparison->task->range.end == Tick{3840}, "The comparison ignores the time selection");
                 require(comparison->heard == 1 && sounding() == comparison->music && sounding()->tracks.size() == 2 && state.view.project == compared,
                         "The comparison does not play the other mix");
                 require(image(*this, run.getChildFile("compare.png"), 1.0f), "Cannot capture the comparison");
@@ -3620,6 +3622,7 @@ bool Workspace::verify(const juce::File& folder) {
                             sound_choice(*state.view.project, std::nullopt).active == mixes.offered[1], "The chosen mix was not taken");
                 while (state.view.project->tracks != song->tracks || state.view.project->sounds != song->sounds) dispatch(undo);
                 require(state.view.revision != revision, "The comparison test made no edit");
+                arrangement.time_selection = selected;
             }
             {
                 // The smallest docked mixer has no line for it, so the switch takes the place of the output.
