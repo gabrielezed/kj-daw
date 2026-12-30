@@ -21,6 +21,10 @@ func TestV1Records(t *testing.T) {
 		{"noteIds", []any{"05"}, ""},
 		{"noteIds", []any{5}, ""},
 		{"audioRegionIds", []any{"7", "7"}, "7,7"}, // KJ decides whether duplicates are legal.
+		{"channelIds", "all", "all"},
+		{"channelIds", []any{"0", "7"}, "0,7"},
+		{"channelIds", "master", ""},
+		{"trackIds", "all", ""},
 		{"automationPoints", []any{}, "none"},
 		{"automationPoints", []any{obj{"value": json.Number("-4"), "tick": json.Number("8")}}, "8:-4"},
 		{"automationPoints", []any{obj{"tick": json.Number("8")}}, ""},
