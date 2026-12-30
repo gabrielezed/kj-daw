@@ -106,8 +106,7 @@ private:
             std::this_thread::sleep_for(std::chrono::milliseconds(125));
         }
     }
-public:
-    void start(juce::PropertiesFile* store) {
+    void load_preferences(juce::PropertiesFile* store) {
         preferences = store;
         if (store) if (auto xml = store->getXmlValue("midiOutputs"))
             for (auto* item : xml->getChildIterator()) {
@@ -116,8 +115,20 @@ public:
                                false, false, false, std::clamp(item->getIntAttribute("offset"), -250, 250),
                                item->getBoolAttribute("clock", false)};
             }
+    }
+public:
+    void start(juce::PropertiesFile* store) {
+        load_preferences(store);
         worker = std::jthread([this](std::stop_token stop) { poll(stop); });
     }
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+    // Exercise saved choices without enumerating a musician's devices.
+    void verify_start(juce::PropertiesFile* store) {
+        load_preferences(store);
+        for (const auto& [id, row] : choices) { (void)id; inventory.push_back(row); }
+        ++revision;
+    }
+#endif
     void configure(const Row& row, bool on, int offset, bool clock) {
         std::scoped_lock guard(lock);
         const auto prior = choices.find(row.id);

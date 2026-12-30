@@ -2337,13 +2337,10 @@ void Workspace::verify_settings(const juce::File& run) {
         saved->setAttribute("enabled", false);
         saved->setAttribute("offset", 17);
         prefs.setValue("midiOutputs", &old_outputs);
-        host->transport.midi.outputs.start(&prefs);
+        host->transport.midi.outputs.verify_start(&prefs);
+        host->transport.midi.outputs.sync(project);
         auto& output_rows = host->transport.midi.outputs.rows;
         const auto find_test_output = [&] { return std::ranges::find(output_rows, std::string("test"), &MidiOutputs::Row::id); };
-        for (int attempt = 0; attempt < 100 && find_test_output() == output_rows.end(); ++attempt) {
-            host->transport.midi.outputs.sync(project);
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
         require(find_test_output() != output_rows.end() && !find_test_output()->clock &&
                     find_test_output()->offset == 17, "An old output setting did not default clock to off");
         panel.sync();
@@ -2367,12 +2364,9 @@ void Workspace::verify_settings(const juce::File& run) {
         }
         {
             MidiOutputs reopened;
-            reopened.start(&prefs);
+            reopened.verify_start(&prefs);
+            reopened.sync(project);
             const auto find_reopened = [&] { return std::ranges::find(reopened.rows, std::string("test"), &MidiOutputs::Row::id); };
-            for (int attempt = 0; attempt < 100 && find_reopened() == reopened.rows.end(); ++attempt) {
-                reopened.sync(project);
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
             require(find_reopened() != reopened.rows.end() && find_reopened()->clock && find_reopened()->enabled &&
                         find_reopened()->offset == 23, "Send clock was not restored");
         }
