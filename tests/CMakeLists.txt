@@ -27,7 +27,7 @@ target_sources(kj-tests PRIVATE unit/transient_validation.cpp)
 target_sources(kj-tests PRIVATE unit/sample_library.cpp unit/sound_tags.cpp)
 target_sources(kj-tests PRIVATE unit/dynamics_effects.cpp)
 target_sources(kj-tests PRIVATE unit/midi_file.cpp unit/live_midi.cpp unit/midi_output.cpp unit/midi_take.cpp unit/request_notifications.cpp)
-target_sources(kj-tests PRIVATE unit/effect_units.cpp unit/rhythm_effects.cpp unit/sidechain.cpp unit/sends.cpp unit/parent_tracks.cpp unit/polarity.cpp unit/effects_bypass.cpp unit/relations.cpp unit/stretch.cpp unit/expression.cpp)
+target_sources(kj-tests PRIVATE unit/effect_units.cpp unit/rhythm_effects.cpp unit/sidechain.cpp unit/sends.cpp unit/parent_tracks.cpp unit/polarity.cpp unit/effects_bypass.cpp unit/relations.cpp unit/part_variants.cpp unit/stretch.cpp unit/expression.cpp)
 target_sources(kj-tests PRIVATE unit/markers.cpp unit/output_name.cpp unit/solo_listening.cpp unit/wave_export.cpp unit/track_export.cpp unit/channel_render.cpp)
 target_sources(kj-tests PRIVATE unit/render_options_tail.cpp)
 target_sources(kj-tests PRIVATE unit/audio_export_formats.cpp)
@@ -86,6 +86,9 @@ foreach(tier unit audio)
         set_tests_properties(${tier}-${shard} PROPERTIES LABELS "${tier}" COST 50)
     endforeach()
 endforeach()
+# A case without the tag of a tier would otherwise never run.
+add_test(NAME untiered COMMAND kj-tests "~[contract]~[persistence]~[unit]~[audio]~[scripting]~[isolation]~[architecture]")
+set_tests_properties(untiered PROPERTIES LABELS "unit" COST 20)
 
 # These cases start processes and measure deadlines, so nothing else may compete for the cores.
 add_test(NAME scripting COMMAND kj-tests "[scripting]")

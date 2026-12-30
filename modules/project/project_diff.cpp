@@ -118,6 +118,27 @@ private:
     std::vector<ProjectEntity> entities_;
 };
 
+// Changes with anything that a version of a part holds.
+std::string content_mark(const PartContent& content) {
+    Project held;
+    held.sources = content.sources;
+    held.tracks.push_back({{}, {}, content.clips});
+    held.tracks.front().regions = content.regions;
+    held.tracks.front().automation = content.automation;
+    std::uint64_t hash = 14695981039346656037ull;
+    const auto add = [&](std::string_view text) {
+        for (const auto c : text) hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+        hash = (hash ^ 0xffu) * 1099511628211ull;
+    };
+    for (const auto& entity : project_entities(held)) {
+        add(entity.key);
+        for (const auto& field : entity.fields) { add(field.name); add(field.value); }
+    }
+    std::ostringstream out;
+    out << std::hex << std::setw(16) << std::setfill('0') << hash;
+    return out.str();
+}
+
 std::string_view change_name(EntityChangeKind kind) {
     constexpr std::array names{"added", "removed", "changed"};
     return names[static_cast<std::size_t>(kind)];
@@ -265,6 +286,26 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         }
         b.inserts(owner, track.inserts);
         b.automation(owner, track.automation);
+    }
+    for (const auto& variant : project.part_variants) {
+        auto& e = b.add("variant", "variant:" + number(variant.id.value));
+        Builder::set(e, "name", json_text(variant.name));
+        Builder::set(e, "colour", number(std::uint64_t{variant.colour}));
+        Builder::set(e, "away", boolean(variant.away));
+    }
+    for (const auto& part : project.parts) {
+        auto& e = b.add("variantPart", "variantPart:" + number(part.id.value));
+        Builder::set(e, "track", number(part.track.value));
+        Builder::set(e, "start", number(part.start.value));
+        Builder::set(e, "length", number(part.length.value));
+        Builder::set(e, "active", number(part.active.value));
+        // The content that waits is one value for each version. Its count says how large, its mark that it changed.
+        for (const auto& [variant, content] : part.versions) {
+            std::size_t notes = 0;
+            for (const auto& source : content.sources) notes += source.notes.size();
+            Builder::set(e, "version." + number(variant.value), json_text(number(std::uint64_t{content.clips.size()}) + " clips, " +
+                number(std::uint64_t{notes}) + " notes, " + number(std::uint64_t{content.regions.size()}) + " audio items, mark " + content_mark(content)));
+        }
     }
     for (const auto& pattern : project.patterns) {
         auto& e = b.add("pattern", "pattern:" + number(pattern.id.value));

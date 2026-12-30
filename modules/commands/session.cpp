@@ -1,5 +1,7 @@
 #include <kj/item_instrument.hpp>
 #include <kj/session.hpp>
+#include "curve_cut.hpp"
+#include "part_versions.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -24,19 +26,10 @@ Entity& get(std::vector<Entity>& entities, Key id) {
     return *result;
 }
 
-template<class Parent, class Key, class Children>
-auto& owner(std::vector<Parent>& parents, Key id, Children children) {
-    for (auto& parent : parents) {
-        auto& candidates = parent.*children;
-        if (find(candidates, id) != candidates.end()) return candidates;
-    }
-    throw Error(ErrorCode::missing, "Entity does not exist");
-}
-
 auto& notes(Project& project, NoteId id) {
     for (auto& source : project.sources)
         if (find(source.notes, id) != source.notes.end()) return source.notes;
-    throw Error(ErrorCode::missing, "Note does not exist");
+    refuse_missing(project, id.value, "Note does not exist");
 }
 
 template<class Entity, class Key>
@@ -159,7 +152,21 @@ struct Apply {
         return id;
     }
 
-    auto& clips(ClipId id) { return owner(project.tracks, id, &Track::clips); }
+    // An ID for what a receipt does not list: notes of a copy, and what waits in a version.
+    std::uint64_t hidden() {
+        if (project.next_id > max_entity_id) throw Error(ErrorCode::limit, "Entity ID space exhausted");
+        return project.next_id++;
+    }
+    SourceId next_source() {
+        if (project.next_source_id > max_entity_id) throw Error(ErrorCode::limit, "Source ID space exhausted");
+        return {project.next_source_id++};
+    }
+
+    auto& clips(ClipId id) {
+        for (auto& track : project.tracks)
+            if (find(track.clips, id) != track.clips.end()) return track.clips;
+        refuse_missing(project, id.value, "Entity does not exist");
+    }
     auto& placement(ClipId id) { return get(clips(id), id); }
     MidiSource& source(SourceId id) {
         if (auto* found = find_source(project, id)) return *found;
@@ -169,8 +176,7 @@ struct Apply {
 
     SourceId add_source(MidiSource value) {
         require_capacity();
-        if (project.next_source_id > max_entity_id) throw Error(ErrorCode::limit, "Source ID space exhausted");
-        value.id = {project.next_source_id++};
+        value.id = next_source();
         const auto id = value.id;
         project.sources.push_back(std::move(value));
         created_sources.push_back(id);
@@ -212,6 +218,11 @@ struct Apply {
             for (const auto& clip : track.clips)
                 if (sources.contains(clip.source))
                     throw Error(ErrorCode::invalid, "Pattern resize requires sources unused by ordinary clips");
+        for (const auto& part : project.parts)
+            for (const auto& version : part.versions)
+                for (const auto& clip : version.content.clips)
+                    if (sources.contains(clip.source) && !std::ranges::binary_search(version.content.sources, clip.source, {}, &MidiSource::id))
+                        throw Error(ErrorCode::invalid, "Pattern resize requires sources unused by the variants that are not playing");
         for (const auto& other : project.patterns)
             if (other.id != pattern.id)
                 for (const auto& lane : other.lanes)
@@ -502,7 +513,7 @@ struct Apply {
                     if (owner) *owner = &track;
                     return item;
                 }
-        throw Error(ErrorCode::missing, "Audio region does not exist");
+        refuse_missing(project, id.value, "Audio region does not exist");
     }
     const AudioAsset& region_asset(AudioAssetId id) const {
         const auto* asset = find_asset(project, id);
@@ -791,8 +802,11 @@ struct Apply {
         track.instrument = audio_only_device;
         track.instrument_tags = {};
     }
-    static void drop_instrument_automation(Track& track) {
+    void drop_instrument_automation(Track& track) {
         std::erase_if(track.automation, [](const Automation& lane) { return !instrument_parameter(lane).empty(); });
+        for (auto& part : project.parts)
+            if (part.track == track.id)
+                for (auto& version : part.versions) version.content.automation.clear();
     }
     static void write_parameter(DeviceState& candidate, const ParameterDescriptor& descriptor, const auto& cmd) {
         const auto value = cmd.quantity ? resolve_quantity(descriptor, *cmd.quantity) : cmd.value;
@@ -1163,7 +1177,6 @@ struct Apply {
     }
     // The lane at `at` as a point: its value there and the curve of what remains of the segment. The part of
     // the segment before `at` keeps `before`, its share of the curve.
-    struct AutomationCut { AutomationPoint point; int before{}; };
     AutomationCut cut_automation(std::uint64_t channel, const Automation& lane, Tick at) {
         auto scale = ParameterScale::linear;
         double low = 0, high = 1;
@@ -1173,36 +1186,6 @@ struct Apply {
             high = automation_encode(*descriptor, descriptor->maximum);
         }
         return cut_points(lane.points, at, scale, low, high);
-    }
-    static AutomationCut cut_points(const std::vector<AutomationPoint>& points, Tick at,
-                                    ParameterScale scale = ParameterScale::linear, double low = 0, double high = 1) {
-        const auto next = std::ranges::upper_bound(points, at.value, {}, [](const AutomationPoint& p) { return p.at.value; });
-        if (next == points.begin()) return {{at, points.front().value}};
-        const auto& from = *std::prev(next);
-        if (from.at == at) return {from};
-        if (next == points.end()) return {{at, from.value}};
-        const auto share = static_cast<double>(at.value - from.at.value) / static_cast<double>(next->at.value - from.at.value);
-        const auto progress = automation_progress(from.curve, share);
-        // Points interpolate along the scale, so a cut through a frequency sweep falls on it.
-        const auto a = scale_position(scale, low, high, from.value), b = scale_position(scale, low, high, next->value);
-        const auto value = static_cast<int>(std::lround(scale_value(scale, low, high, a + progress * (b - a))));
-        return {{at, value, static_cast<int>(std::lround(from.curve * (1 - share)))},
-                static_cast<int>(std::lround(from.curve * share))};
-    }
-    // Drops the control points past the end of a source and closes the cut segment on its last tick.
-    static void fit_controls(MidiSource& source) {
-        const Tick last{source.length.value - 1};
-        for (auto& lane : source.controls) {
-            if (last.value < 0 || lane.points.back().at <= last) continue;
-            const auto cut = cut_points(lane.points, last);
-            while (!lane.points.empty() && lane.points.back().at > last) lane.points.pop_back();
-            if (!lane.points.empty() && lane.points.back().at == last) {
-                lane.points.back().curve = 0;
-                continue;
-            }
-            if (!lane.points.empty()) lane.points.back().curve = cut.before;
-            lane.points.push_back({last, cut.point.value});
-        }
     }
     void write_control(SourceId id, unsigned control, Tick start, Tick end, std::span<const AutomationPoint> points, bool units) {
         auto& target = source(id);
@@ -1400,6 +1383,66 @@ struct Apply {
         erase(project.tracks, cmd.track);
         release_key(cmd.track.value);
         std::erase_if(project.relations, [&](const Relation& relation) { return relation.from == cmd.track || relation.to == cmd.track; });
+        std::erase_if(project.parts, [&](const Part& part) { return part.track == cmd.track; });
+        drop_unused_variants();
+    }
+    // A variant goes with the last part that had it.
+    void drop_unused_variants() {
+        std::set<VariantId> used;
+        for (const auto& part : project.parts) {
+            used.insert(part.active);
+            for (const auto& version : part.versions) used.insert(version.variant);
+        }
+        std::erase_if(project.part_variants, [&](const PartVariant& variant) { return !used.contains(variant.id); });
+    }
+    PartEditor part_editor() {
+        return {project, [this] { return allocate(); }, [this] { return hidden(); }, [this] { return next_source(); },
+                [this](MidiSource value) { return add_source(std::move(value)); }};
+    }
+    static void check_scope(const std::vector<TrackId>& tracks, Tick start, Tick& length) {
+        if (tracks.empty() || tracks.size() > max_batch) throw Error(ErrorCode::limit, "Choose between 1 and 1024 tracks", {0, {}, "tracks", {}, {}});
+        if (std::set(tracks.begin(), tracks.end()).size() != tracks.size())
+            throw Error(ErrorCode::invalid, "Duplicate track ID", {0, {}, "tracks", {}, {}});
+        if (start.value < 0 || start.value >= max_tick) throw Error(ErrorCode::invalid, "The range starts outside the song", {0, {}, "start", {}, {}});
+        if (!length.value) length = {max_tick - start.value};
+        if (length.value < 0 || length.value > max_tick - start.value)
+            throw Error(ErrorCode::invalid, "The range ends outside the song", {0, {}, "length", {}, {}});
+    }
+    void operator()(const TryVariant& cmd) {
+        auto length = cmd.length;
+        check_scope(cmd.tracks, cmd.start, length);
+        for (const auto track : cmd.tracks) get(project.tracks, track);
+        if (project.part_variants.size() >= max_part_variants) throw Error(ErrorCode::limit, "Too many variants (1,024)");
+        const VariantId variant{allocate()};
+        auto name = cmd.name;
+        for (unsigned number = 2; name.empty(); ++number) {
+            auto candidate = "Variant " + std::to_string(number);
+            if (std::ranges::find(project.part_variants, candidate, &PartVariant::name) == project.part_variants.end()) name = std::move(candidate);
+        }
+        project.part_variants.push_back({variant, std::move(name)});
+        part_editor().try_variant(cmd.tracks, cmd.start, {cmd.start.value + length.value}, variant);
+    }
+    void operator()(const SelectVariant& cmd) {
+        auto length = cmd.length;
+        check_scope(cmd.tracks, cmd.start, length);
+        for (const auto track : cmd.tracks) get(project.tracks, track);
+        if (cmd.variant.value) get(project.part_variants, cmd.variant);
+        if (!part_editor().select_variant(cmd.tracks, cmd.start, {cmd.start.value + length.value}, cmd.variant))
+            throw Error(ErrorCode::missing, "No part of these tracks in this range has that variant", {0, {}, "variant", {}, {}});
+    }
+    void operator()(const RenameVariant& cmd) { get(project.part_variants, cmd.variant).name = cmd.name; }
+    void operator()(const SetVariantColour& cmd) { get(project.part_variants, cmd.variant).colour = cmd.colour; }
+    void operator()(const PutAwayVariant& cmd) { get(project.part_variants, cmd.variant).away = cmd.away; }
+    void operator()(const RemoveVariant& cmd) {
+        const auto& variant = get(project.part_variants, cmd.variant);
+        if (std::ranges::find(project.parts, cmd.variant, &Part::active) != project.parts.end())
+            throw Error(ErrorCode::invalid, "Variant \"" + variant.name + "\" is playing. Choose another one there first: variants.select",
+                        {0, {}, "variant", {}, {}});
+        for (auto& part : project.parts)
+            std::erase_if(part.versions, [&](const PartVersion& version) { return version.variant == cmd.variant; });
+        // With Original alone there is nothing to choose.
+        std::erase_if(project.parts, [](const Part& part) { return part.versions.empty(); });
+        drop_unused_variants();
     }
     void operator()(const AddClip& cmd) {
         auto& target = get(project.tracks, cmd.track).clips;
@@ -1459,6 +1502,11 @@ struct Apply {
         for (auto& track : project.tracks)
             for (auto& clip : track.clips)
                 if (clip.source == cmd.source) clip.length = cmd.length;
+        for (auto& part : project.parts)
+            for (auto& version : part.versions)
+                if (!std::ranges::binary_search(version.content.sources, cmd.source, {}, &MidiSource::id))
+                    for (auto& clip : version.content.clips)
+                        if (clip.source == cmd.source) clip.length = cmd.length;
     }
     void operator()(const DuplicateSource& cmd) { clone_source(cmd.source, &cmd.name); }
     void operator()(const RemoveSource& cmd) {
@@ -1472,7 +1520,7 @@ struct Apply {
                     if (clip.source == cmd.source && reported++ < 8)
                         references += " " + std::to_string(clip.id.value);
             throw Error(ErrorCode::invalid, "MIDI source has " + std::to_string(count) +
-                                            " clip or pattern lane reference(s). Clip IDs:" + references);
+                                            " clip or pattern lane reference(s), with the variants that are not playing. Clip IDs:" + references);
         }
         erase(project.sources, cmd.source);
     }
@@ -1589,19 +1637,32 @@ std::size_t estimated_bytes(const Project& project) {
         for (const auto& insert : list) total += insert.state.parameters.size() * sizeof(DeviceParameter);
         return total;
     };
-    std::size_t bytes = sizeof(Project) + lanes(project.master_automation) + chain(project.master_inserts) +
+    const auto sources = [](const std::vector<MidiSource>& list) {
+        std::size_t total = 0;
+        for (const auto& source : list) {
+            total += sizeof(MidiSource) + source.notes.size() * sizeof(Note);
+            for (const auto& lane : source.controls) total += sizeof(ControlLane) + lane.points.size() * sizeof(AutomationPoint);
+        }
+        return total;
+    };
+    const auto regions = [](const std::vector<AudioRegion>& list) {
+        std::size_t total = list.size() * sizeof(AudioRegion);
+        for (const auto& region : list) total += region.takes.size() * sizeof(AudioTake);
+        return total;
+    };
+    std::size_t bytes = sizeof(Project) + sources(project.sources) + project.part_variants.size() * sizeof(PartVariant) + lanes(project.master_automation) + chain(project.master_inserts) +
         project.assets.size() * sizeof(AudioAsset) + project.pattern_placements.size() * sizeof(PatternPlacement) +
         project.markers.size() * sizeof(Marker) + project.relations.size() * sizeof(Relation);
-    for (const auto& source : project.sources) {
-        bytes += sizeof(MidiSource) + source.notes.size() * sizeof(Note);
-        for (const auto& lane : source.controls) bytes += sizeof(ControlLane) + lane.points.size() * sizeof(AutomationPoint);
+    for (const auto& part : project.parts) {
+        bytes += sizeof(Part);
+        for (const auto& [variant, content] : part.versions)
+            bytes += sizeof(PartVersion) + sources(content.sources) + content.clips.size() * sizeof(MidiClip) + regions(content.regions) + lanes(content.automation);
     }
     for (const auto& pattern : project.patterns) bytes += sizeof(Pattern) + pattern.lanes.size() * sizeof(PatternLane);
     for (const auto& group : project.groups) bytes += sizeof(Group) + lanes(group.automation) + chain(group.inserts);
     for (const auto& track : project.tracks) {
-        bytes += sizeof(Track) + track.clips.size() * sizeof(MidiClip) + track.regions.size() * sizeof(AudioRegion) +
+        bytes += sizeof(Track) + track.clips.size() * sizeof(MidiClip) + regions(track.regions) +
             track.instrument.parameters.size() * sizeof(DeviceParameter) + lanes(track.automation) + chain(track.inserts);
-        for (const auto& region : track.regions) bytes += region.takes.size() * sizeof(AudioTake);
     }
     return bytes;
 }

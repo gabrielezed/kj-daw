@@ -337,7 +337,7 @@ TEST_CASE("SEND-009 combining and describing reach every send", "[plan]") {
         CHECK(plan.unsupported.empty());
         CHECK(plan.conflicts.empty());
         std::string batch;
-        for (const auto& step : plan.steps) batch += step.record + '\n';
+        for (const auto& step : plan.steps) batch += (batch.empty() ? "" : "\n") + step.record;
         return batch.empty() ? ours : edit(ours, batch);
     };
     const auto louder = edit(base, "routing.set-send-gain " + first + " -100");

@@ -280,9 +280,9 @@ public:
         const auto content = [](const Project& project) {
             const auto& [name, next_id, tracks, sources, next_source_id, tempos, meters, next_timing_id,
                          master_gain, assets, next_asset_id, patterns, placements, groups, master_inserts,
-                         master_automation, master_effects_bypass, markers, relations] = project;
+                         master_automation, master_effects_bypass, markers, relations, part_variants, parts] = project;
             return std::tie(name, tracks, sources, tempos, meters, master_gain, assets, patterns, placements,
-                            groups, master_inserts, master_automation, master_effects_bypass, markers, relations);
+                            groups, master_inserts, master_automation, master_effects_bypass, markers, relations, part_variants, parts);
         };
         const auto differs = [&](const Project& a, const Project& b) { return content(a) != content(b); };
         // Solo is saved with the project but is not an unsaved change (ADR-073).

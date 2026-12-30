@@ -123,6 +123,45 @@ bool uses_processor_effects(const Project& project, const DeviceCatalog& devices
            chain(project.master_inserts);
 }
 
+namespace {
+// What the pieces of a cut item play together, and where the piece ends that another one follows.
+struct UncutWindow {
+    Tick start;
+    std::uint64_t offset{}, frames{};
+    std::optional<Tick> next{};
+};
+
+// Pieces of one recording that still follow each other play on one clock. At another sample rate each piece would
+// otherwise start on a frame of its own, with a click at the cut.
+std::map<AudioRegionId, UncutWindow> uncut_windows(const Project& project, const Track& track, unsigned rate) {
+    std::map<AudioRegionId, UncutWindow> windows;
+    if (track.regions.size() < 2) return windows;
+    std::vector<const AudioRegion*> pieces;
+    for (const auto& region : track.regions)
+        if (region.stretch == unit_stretch && !region.pitch && find_asset(project, region.asset)->metadata.rate != rate) pieces.push_back(&region);
+    std::ranges::sort(pieces, {}, [](const AudioRegion* piece) { return std::pair(piece->asset, piece->start); });
+    std::map<unsigned, TempoIndex> clocks;
+    for (std::size_t first = 0; first < pieces.size();) {
+        const auto& clock = clocks.try_emplace(find_asset(project, pieces[first]->asset)->metadata.rate, project.tempos,
+                                               find_asset(project, pieces[first]->asset)->metadata.rate).first->second;
+        const auto follows = [&](const AudioRegion& a, const AudioRegion& b) {
+            return a.asset == b.asset && a.reversed == b.reversed && !a.fade_out && !b.fade_in &&
+                   (a.reversed ? a.offset == b.offset + b.frames : b.offset == a.offset + a.frames) &&
+                   clock.frame(b.start).value == clock.frame(a.start).value + a.frames;
+        };
+        auto last = first + 1;
+        auto frames = pieces[first]->frames;
+        while (last < pieces.size() && follows(*pieces[last - 1], *pieces[last])) frames += pieces[last++]->frames;
+        if (last - first > 1)
+            for (auto i = first; i < last; ++i)
+                windows[pieces[i]->id] = {pieces[first]->start, pieces[pieces[first]->reversed ? last - 1 : first]->offset, frames,
+                                          i + 1 < last ? std::optional(pieces[i + 1]->start) : std::nullopt};
+        first = last;
+    }
+    return windows;
+}
+} // namespace
+
 Tick playback_extent(const Project& project) {
     Tick extent{};
     const TempoIndex clock(project.tempos, 192000);
@@ -328,22 +367,27 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             continue;
         }
         bool missing = false;
+        const auto windows = uncut_windows(project, track, rate);
         for (const auto& region : track.regions) {
             const auto* media = find_asset(project, region.asset);
             if (!media->content) { missing = true; continue; }
             const auto begin = frame(region.start);
             const auto& meta = media->metadata;
-            const auto end = std::min(begin + (played_frames(region) * rate + meta.rate - 1) / meta.rate, last_frame);
+            const auto whole = windows.find(region.id);
+            const auto origin = whole == windows.end() ? begin : frame(whole->second.start);
+            const auto extent = whole == windows.end() ? played_frames(region) : whole->second.frames;
+            const auto end = std::min(whole != windows.end() && whole->second.next ? frame(*whole->second.next)
+                                          : origin + (extent * rate + meta.rate - 1) / meta.rate, last_frame);
             if (begin >= last_frame) continue;
             if (active_frames && (begin >= active_frames->second || end <= active_frames->first)) continue;
             if (channel >= playback_max_tracks)
                 throw RenderLimitError("tracks", std::to_string(channel + 1), std::to_string(playback_max_tracks));
             if (channel == plan.tracks.size()) plan.tracks.push_back(track.id);
             auto prepared = stretch_region(region, media->content, stop);
-            const auto offset = prepared ? 0 : region.offset;
-            plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), offset, played_frames(region),
+            const auto offset = prepared ? 0 : whole == windows.end() ? region.offset : whole->second.offset;
+            plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), offset, extent,
                                     region.fade_in, region.fade_out, region.muted ? 0.0f : linear_gain(region.gain) * linear_gain(region.take_gain),
-                                    region.reversed, std::move(prepared), region.id, linear_gain(region.take_gain), region.muted});
+                                    region.reversed, std::move(prepared), region.id, linear_gain(region.take_gain), region.muted, origin});
             plan.frames = std::max(plan.frames, end);
         }
         if (missing && (plan.unavailable.empty() || plan.unavailable.back() != track.id)) plan.unavailable.push_back(track.id);
@@ -1421,7 +1465,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 const auto samples = item.prepared ? std::span<const float>(*item.prepared) : item.content->samples();
                 const auto stop = item.offset + item.frames;
                 for (auto frame = std::max(first, item.begin); frame < std::min(last, item.end); ++frame) {
-                    const auto position_numerator = (frame - item.begin) * meta.rate;
+                    const auto position_numerator = (frame - item.origin) * meta.rate;
                     const auto at = position_numerator / plan.rate;
                     if (at >= item.frames) break;
                     // A reversed item reads its window from the end; fades follow the timeline position.

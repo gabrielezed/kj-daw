@@ -179,6 +179,7 @@ struct PreparedRegion {
     AudioRegionId id{};
     float take_gain{1.0f}; // Part of `gain`.
     bool muted{};
+    std::uint64_t origin{}; // The frame where the window starts. Before `begin` in the later pieces of a cut item.
 };
 
 // A channel that plays inputs of the audio device (ADR-101).

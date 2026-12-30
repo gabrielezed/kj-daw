@@ -410,6 +410,15 @@ async def routing_entities(tool, base, track):
         op("pattern-placements.add", pattern=pattern, start=0),
         op("devices.set-label", track=child, label="MCP pad"),
         op("master.set-gain", gain=-150)])
+    # VARIANT-001: a version that waits is stored and read like the one that plays.
+    kept = await tool("commit_transaction", base=edited["revision"], operations=[
+        op("clips.add", track=child, name="MCP Riff", start=0, length=3840)])
+    riff = kept["created"][0]
+    tried = await tool("commit_transaction", base=kept["revision"], operations=[
+        op("midi.add-notes", clip=riff, notes=[[0, 480, 60, 100], [1800, 480, 64, 90]]),
+        op("variants.try", tracks=[child], start=0, length=1920, name="MCP Variant"),
+        op("clips.rename", clip=riff, name="MCP Riff 2")])
+    edited = tried
     # #244: a label says what an insert holds, and the reads say when that may have changed.
     row = next(item for item in await pages(tool, "routing", edited["revision"]) if item["id"] == track)
     slot = row["inserts"][-1]["id"]
