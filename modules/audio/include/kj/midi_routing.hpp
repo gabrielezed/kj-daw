@@ -140,6 +140,9 @@ public:
         if (table) for (const auto& clock : table->clocks) clock->withdraw();
     }
     void cancel() noexcept { reset.store(true); clock_reset.store(true); }
+    // A replaced schedule at an unchanged transport position releases notes
+    // only. The clock carries its pulses into the new schedule.
+    void cancel_notes() noexcept { reset.store(true); }
 
     // ADR-122 can keep rendering an older version while the replacement
     // catches up. Never send that version through the replacement's routes.
@@ -157,12 +160,16 @@ public:
         if (jump) pending_clock_shift += time.adjustment();
         if (!current) {
             if (clear) reset.store(true);
-            if (reset_clock) clock_reset.store(true);
+            if (reset_clock || ending) clock_reset.store(true);
         }
         if (current) {
             for (auto& clock : current->clocks) {
                 if (!reset_clock && pending_clock_shift) clock->endpoint->shift_clock(pending_clock_shift);
-                if (reset_clock) { clock->endpoint->cancel_clock(); clock->cursor.reset(); }
+                if (reset_clock || ending) {
+                    // An edit can end the song before the pulses reached its end.
+                    if (reset_clock || !clock->cursor.ended()) clock->endpoint->cancel_clock();
+                    clock->cursor.reset();
+                }
             }
             pending_clock_shift = 0;
         }
@@ -199,7 +206,7 @@ public:
         if (current) for (auto& clock : current->clocks) {
             const auto retired = retired_through.load();
             if (clock->have_tempo && (clock->tempo_signature != plan.clock_tempo_signature ||
-                                      clock->publication != serial || clock->compensation != delay || clock->latency != latency))
+                                      restart || clock->publication != serial || clock->compensation != delay || clock->latency != latency))
                 clock->cursor.retime(*clock->endpoint,
                                      clock->tempo_signature == plan.clock_tempo_signature && clock->retired == retired);
             clock->retired = retired;

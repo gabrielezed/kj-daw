@@ -4,6 +4,7 @@
 #include <kj/midi_routing.hpp>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_data_structures/juce_data_structures.h>
+#include <functional>
 #include <map>
 #include <mutex>
 
@@ -29,10 +30,16 @@ private:
         std::unique_ptr<juce::MidiOutput> device;
         MidiEchoFilter* echo;
         std::atomic<std::uint64_t>* last;
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+        std::function<void(MidiPacket)> observer{};
+#endif
         void operator()(MidiPacket packet) {
             const auto time = micros();
             if (packet.status != 0xf8) last->store(time);
             if (packet.status < 0xf0) echo->remember(packet, time);
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+            if (observer) { observer(packet); return; }
+#endif
             const juce::uint8 bytes[]{packet.status, packet.first, packet.second};
             device->sendMessageNow(juce::MidiMessage(bytes, static_cast<int>(packet.size())));
         }
@@ -42,6 +49,10 @@ private:
         MidiSender<Sink> sender;
         Endpoint(std::unique_ptr<juce::MidiOutput> device, MidiEchoFilter& history)
             : sender(Sink{std::move(device), &history, &last}) {}
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+        Endpoint(std::function<void(MidiPacket)> observer, MidiEchoFilter& history)
+            : sender(Sink{{}, &history, &last, std::move(observer)}) {}
+#endif
     };
     using EndpointHandle = std::shared_ptr<Endpoint>;
     juce::PropertiesFile* preferences{};
@@ -128,6 +139,15 @@ public:
         for (const auto& [id, row] : choices) { (void)id; inventory.push_back(row); }
         ++revision;
     }
+    // A port with Send clock on that hands its messages to the caller, on the sender thread.
+    void verify_port(const std::string& id, std::function<void(MidiPacket)> observer) {
+        std::scoped_lock guard(lock);
+        const Row row{id, id, true, true, true, false, 0, true};
+        choices[id] = row;
+        inventory.push_back(row);
+        available[id] = std::make_shared<Endpoint>(std::move(observer), echo);
+        ++revision;
+    }
 #endif
     void configure(const Row& row, bool on, int offset, bool clock) {
         std::scoped_lock guard(lock);
@@ -170,6 +190,11 @@ public:
             ++revision;
         }
         MidiRouting::cancel();
+    }
+    // Follows cancel_now once the cursor has its new place. The next block can
+    // then join there, without waiting for the interface timer.
+    void resume() {
+        if (const auto project = previous.lock()) sync(project);
     }
     void reopen(std::uint64_t through = 0) noexcept {
         previous.reset();

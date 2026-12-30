@@ -46,6 +46,8 @@ Clock tests compare pulse counts and deadlines against the tempo map at 44.1 and
 | 5122c1fb | [CI](https://github.com/gabrielezed/kj-daw/actions/runs/52718338559), Linux release and ASan/UBSan, Windows core, desktop and VST3, MCP worker | PASS |
 | 5122c1fb | Windows package CI | FAIL, the cold release build reached the 45-minute job timeout. It saved the compiler cache for the next run. |
 | 5122c1fb | Sender with fake sink | PASS, Linux median 175 µs, p99 and maximum 279 µs. Windows median 294 µs, p99 590 µs and maximum 610 µs. |
+| 8446f40e | Review against the rules, with new tests that failed on this revision | FAIL. Playing after the song end sent no clock. An edit that ended the song sent no FC. An edit before the first pulse lost Start. In the desktop, a seek joined only after the next interface timer, one sixteenth late. Corrected in the pull request. |
+| Pull request | Linux release tests, clock cases and `kj-desktop --verify-continuity` built on Linux | PASS, 34 of 34 test programs, 32 fake-port clock cases, desktop transport with an observed port |
 | 5ba1765d | Windows real driver, MIDI cables, drum machine and listening | NOT RUN |
 
 ## Owner checklist

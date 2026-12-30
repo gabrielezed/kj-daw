@@ -1060,6 +1060,7 @@ public:
         cancel_intent();
         if (recording_request) drop_request();
         cursor.control([](auto& p) { if (p.mode == TransportMode::playing) p.mode = TransportMode::paused; });
+        midi.outputs.resume();
     }
 
     void stop() {
@@ -1068,6 +1069,7 @@ public:
         cancel_intent();
         if (recording_request) drop_request();
         cursor.control([](auto& p) { p.mode = TransportMode::stopped; p.tick = {}; p.processed = false; });
+        midi.outputs.resume();
         cancel_audition();
         if (preview_pattern.value != 0) {
             preview_pattern = {};
@@ -1179,6 +1181,7 @@ public:
             if (p.mode == TransportMode::playing && p.tick == extent) p.mode = TransportMode::ended;
             else if (p.mode == TransportMode::ended) p.mode = TransportMode::paused;
         });
+        midi.outputs.resume();
     }
 
     Tick position() const { return observation().tick; }
@@ -2448,7 +2451,10 @@ private:
             : std::max(origin, next_frame - std::min(next_frame, latency));
         if (!live.loop_frames && next_frame == end) midi.inputs.reset();
         if (!cursor.publish(position, playback_tick(plan, presented), !live.loop_frames && next_frame == end)) {
-            midi.outputs.cancel();
+            // An edit that replaces the schedule keeps the place, and the clock runs on.
+            const auto now = cursor.read();
+            if (now.tick == position.tick && now.mode == position.mode) midi.outputs.cancel_notes();
+            else midi.outputs.cancel();
             // A stale block is silent, but retained DSP already consumed its input.
             // A seek or schedule change explicitly resets the cursor on the next block.
             if (!plan.processors.empty() || !plan.effect_lanes.empty()) frame = next_frame;

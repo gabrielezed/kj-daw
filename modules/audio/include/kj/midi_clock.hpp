@@ -14,7 +14,7 @@ class MidiClockSchedule {
     bool active{}, joining{}, force_continue{};
     std::int64_t first_tick{}, minimum_tick{-1}, short_tick{}, short_first{}, short_base{}, short_present_base{};
     std::uint64_t invalidation{};
-    bool keep_continuity{}, present_seam{}, short_mode{};
+    bool keep_continuity{}, present_seam{}, short_mode{}, finished{};
 
     // TempoIndex bounds project ticks. An audio tail can extend past that
     // boundary, so continue at the last tempo without accumulating intervals.
@@ -49,7 +49,9 @@ class MidiClockSchedule {
         return ((tick + step - 1) / step) * step;
     }
 public:
-    void reset() noexcept { active = false; invalidation = 0; minimum_tick = -1; short_mode = false; }
+    void reset() noexcept { active = false; invalidation = 0; minimum_tick = -1; short_mode = finished = false; }
+    // The final Stop is queued at its own time, so the song end needs no other.
+    bool ended() const noexcept { return active && finished && !invalidation; }
     void retime(MidiOutbox<>& port, bool preserve) noexcept {
         if (active && !invalidation) {
             invalidation = port.invalidate_clock();
@@ -83,9 +85,11 @@ public:
             present_seam = false;
         }
         if (short_recording) present_seam = frame + count == end;
+        std::uint64_t gap{};
         if (invalidation) {
             if (!port.clock_invalidated(invalidation)) return true;
             invalidation = 0;
+            finished = false;
             const auto sent = port.last_clock_tick();
             if (short_recording) {
                 next = frame;
@@ -101,7 +105,25 @@ public:
                     frame < clock_frame(timing, sent, rate))
                     following = first_at(timing, loop_start, 40, rate);
                 const auto current = first_at(timing, frame, 40, rate);
-                if ((sent >= 0 && (current <= following || keep_continuity)) ||
+                const auto joined = clock_frame(timing, first_tick, rate);
+                // The queue held the messages of an uneven seam that audio has
+                // already passed. Only a new join can restore the phase.
+                const auto seam_lost = sent >= 0 && frame < clock_frame(timing, sent, rate) &&
+                    clock_frame(timing, sent + 40, rate) >= end &&
+                    (loop == MidiClockLoop::recording || (loop == MidiClockLoop::pattern &&
+                        (timing.tick({end}).value - timing.tick({loop_start}).value) % 240 != 0));
+                if (seam_lost) {
+                    active = false;
+                } else if (sent < 0 && !port.clock_is_running() && keep_continuity && first_tick <= 16383 * 240 && joined < end) {
+                    // Start and its pulses were still queued. Queue them again,
+                    // from their own place when audio is already past it.
+                    next = std::min(frame, joined);
+                    gap = frame - next;
+                    ahead = 0;
+                    expected = frame;
+                    minimum_tick = -1;
+                    active = joining = true;
+                } else if ((sent >= 0 && (current <= following || keep_continuity)) ||
                     (sent < 0 && port.clock_is_running())) {
                     next = frame;
                     ahead = 0;
@@ -113,8 +135,7 @@ public:
                 }
             }
         }
-        std::uint64_t gap{};
-        if (active && !restart && expected != frame) {
+        if (active && !restart && !gap && expected != frame) {
             // Audio compensation can restart a graph behind the already
             // published clock horizon. Do not duplicate those pulses.
             if (next >= frame) ahead = next - frame;
@@ -126,7 +147,9 @@ public:
             port.cancel_clock();
             next = frame;
             ahead = 0;
+            gap = 0;
             active = true;
+            finished = false;
             joining = true;
             force_continue = false;
             first_tick = first_at(timing, frame, 240, rate);
@@ -196,6 +219,7 @@ public:
             if (next == end) {
                 if (loop == MidiClockLoop::none) {
                     if (!push({0xfc, 0, 0}, due(ahead))) return false;
+                    finished = true;
                     break;
                 }
                 const auto seam_start_tick = timing.tick({loop_start}).value;

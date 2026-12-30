@@ -1150,3 +1150,93 @@ TEST_CASE("Muting a track leaves the port clock running", "[unit][midi-clock]") 
     CHECK(std::ranges::count(sent, MidiPacket{0xf8, 0, 0}) == 2);
     CHECK(std::ranges::count(sent, MidiPacket{0xfc, 0, 0}) == 0);
 }
+
+namespace {
+// One clock port behind the real routing, driven like the device callback.
+struct ClockRig {
+    kj::Project song{"Clock", 120000, 1, {}};
+    std::shared_ptr<kj::MidiOutbox<>> port = std::make_shared<kj::MidiOutbox<>>();
+    kj::MidiRouting routing;
+    kj::MidiRouting::Connections ports{{"x", {port, 0, true}}};
+    std::unique_ptr<kj::MidiRouting::Table> table = routing.prepare(song, ports, nullptr);
+    std::vector<kj::MidiPacket> sent;
+    std::uint64_t elapsed{};
+
+    static kj::PlaybackPlan plan(std::uint64_t frames) {
+        static constexpr kj::TempoPoint tempo{{1}, {}, 120000};
+        return {48000, kj::TempoIndex({&tempo, 1}, 48000), {9600}, frames, {}, {}, {}};
+    }
+    void drain(std::uint64_t now) {
+        while (port->dispatch(static_cast<std::int64_t>(now), [&](auto p) { sent.push_back(p); })) {}
+    }
+    void idle(bool ended = false) {
+        const auto now = 1000000 + elapsed * 1000000 / 48000;
+        routing.begin(table.get(), now, 128, 48000, false, ended);
+        routing.finish();
+        elapsed += 128;
+        drain(now + 2667);
+    }
+    void block(const kj::PlaybackPlan& source, std::uint64_t frame, std::uint64_t serial = 1, bool restart = false,
+               unsigned latency = 0) {
+        const auto now = 1000000 + elapsed * 1000000 / 48000;
+        routing.begin(table.get(), now, 128, 48000, true);
+        if (frame < source.frames)
+            routing.render(source, frame, static_cast<std::size_t>(std::min<std::uint64_t>(128, source.frames - frame)),
+                           0, 0, latency, source.frames, restart, 0, serial);
+        routing.finish();
+        elapsed += 128;
+        drain(now + 2667);
+    }
+    auto count(std::uint8_t status) const {
+        return std::ranges::count_if(sent, [status](auto p) { return p.status == status; });
+    }
+};
+}
+
+TEST_CASE("Playing again after the song end starts the clock again", "[unit][midi-clock]") {
+    ClockRig rig;
+    const auto plan = ClockRig::plan(2100);
+    for (int pass = 1; pass <= 2; ++pass) {
+        for (std::uint64_t frame = 0; frame < plan.frames; frame += 128) rig.block(plan, frame, 1, frame == 0);
+        rig.idle(true);
+        CHECK(rig.count(0xfa) == pass);
+        CHECK(rig.count(0xf8) == 3 * pass);
+        CHECK(rig.count(0xfc) == pass);
+    }
+}
+
+TEST_CASE("An edit that moves the song end before the playhead still stops the receiver", "[unit][midi-clock]") {
+    ClockRig rig;
+    const auto plan = ClockRig::plan(240000);
+    for (std::uint64_t frame = 0; frame < 2560; frame += 128) rig.block(plan, frame, 1, frame == 0);
+    CHECK(rig.count(0xfc) == 0);
+    for (int i = 0; i < 3; ++i) rig.idle(true);
+    CHECK(rig.count(0xfc) == 1);
+}
+
+TEST_CASE("An edit before the first pulse leaves the device keeps Start and that pulse", "[unit][midi-clock]") {
+    ClockRig rig;
+    const auto plan = ClockRig::plan(240000);
+    for (std::uint64_t frame = 0; frame < 4096; frame += 128)
+        rig.block(plan, frame, frame < 256 ? 1 : 2, frame == 0, 960);
+    CHECK(rig.count(0xf2) == 0);
+    REQUIRE(rig.sent.size() >= 2);
+    CHECK(rig.sent[0] == kj::MidiPacket{0xfa, 0, 0});
+    CHECK(rig.sent[1] == kj::MidiPacket{0xf8, 0, 0});
+    CHECK(rig.count(0xfa) == 1);
+    CHECK(rig.count(0xf8) == 4); // Ticks 0, 40, 80 and 120 sound before frame 4096 minus the latency.
+    CHECK(rig.count(0xfc) == 0);
+}
+
+TEST_CASE("A block that an edit replaced keeps the clock running", "[unit][midi-clock]") {
+    ClockRig rig;
+    const auto plan = ClockRig::plan(240000);
+    for (std::uint64_t frame = 0; frame < 4096; frame += 128) {
+        rig.block(plan, frame, frame < 1024 ? 1 : 2, frame == 0);
+        if (frame == 1024) rig.routing.cancel_notes();
+    }
+    CHECK(rig.count(0xfa) == 1);
+    CHECK(rig.count(0xfb) == 0);
+    CHECK(rig.count(0xfc) == 0);
+    CHECK(rig.count(0xf8) == 5);
+}
