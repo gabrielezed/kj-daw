@@ -149,6 +149,7 @@ void Workspace::toggle_recording() {
         timerCallback();
         return;
     }
+    stop_comparing();
     if (recordings_folder.empty()) throw Error(ErrorCode::io, "This computer names no folder for recordings");
     if (!recordings) recordings = std::make_unique<RecordingStore>(recordings_folder);
     // A take that waits for its file must not hold the next one back, so the names never repeat.
@@ -262,6 +263,7 @@ void Workspace::tick_recording() {
     if (transport.midi_pass()) repaint(status.getBounds());
     load_input_timing();
     if (auto take = transport.finished_take()) pending_takes.push_back({std::move(*take), state.generation});
+    if (transport.take_disk_misses()) report("The disk was too slow for a recording that plays from it, so part of it was silent");
     if (transport.recording_failure.isNotEmpty())
         report("Recording did not start: " + std::exchange(transport.recording_failure, {}));
     if (const auto result = transport.probe_result()) {

@@ -13,6 +13,12 @@
 #include <utility>
 
 namespace kj {
+
+Command::Command(const Command&) = default;
+Command::Command(Command&&) noexcept = default;
+Command& Command::operator=(const Command&) = default;
+Command& Command::operator=(Command&&) noexcept = default;
+Command::~Command() = default;
 namespace {
 
 template<class Entity, class Key>

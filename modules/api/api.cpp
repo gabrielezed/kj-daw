@@ -259,15 +259,15 @@ struct Operation {
 
 template<class T, std::size_t... I>
 consteval std::size_t command_index(std::index_sequence<I...>) {
-    static_assert((std::size_t{0} + ... + std::is_same_v<T, std::variant_alternative_t<I, Command>>) == 1);
-    return (std::size_t{0} + ... + (std::is_same_v<T, std::variant_alternative_t<I, Command>> ? I : 0));
+    static_assert((std::size_t{0} + ... + std::is_same_v<T, std::variant_alternative_t<I, CommandVariant>>) == 1);
+    return (std::size_t{0} + ... + (std::is_same_v<T, std::variant_alternative_t<I, CommandVariant>> ? I : 0));
 }
 
 template<auto Parser>
 consteval Operation operation(std::string_view name, std::string_view input, std::string_view creates = {}) {
     using T = std::invoke_result_t<decltype(Parser), Input&>;
     return {name, input, creates, [](Input& fields) -> Command { return Parser(fields); },
-            command_index<T>(std::make_index_sequence<std::variant_size_v<Command>>{})};
+            command_index<T>(std::make_index_sequence<std::variant_size_v<CommandVariant>>{})};
 }
 
 constexpr std::array operations{
@@ -603,11 +603,11 @@ constexpr std::array operations{
 };
 static_assert([] {
     // Local media handles and editor-owned opaque checkpoints have no wire decoders.
-    if (operations.size() + 4 != std::variant_size_v<Command>) return false;
-    constexpr auto local = command_index<AdmitAudioAsset>(std::make_index_sequence<std::variant_size_v<Command>>{});
-    constexpr auto reattach = command_index<ReattachAudioAsset>(std::make_index_sequence<std::variant_size_v<Command>>{});
-    constexpr auto checkpoint = command_index<CheckpointDeviceState>(std::make_index_sequence<std::variant_size_v<Command>>{});
-    constexpr auto insert_checkpoint = command_index<CheckpointInsertState>(std::make_index_sequence<std::variant_size_v<Command>>{});
+    if (operations.size() + 4 != std::variant_size_v<CommandVariant>) return false;
+    constexpr auto local = command_index<AdmitAudioAsset>(std::make_index_sequence<std::variant_size_v<CommandVariant>>{});
+    constexpr auto reattach = command_index<ReattachAudioAsset>(std::make_index_sequence<std::variant_size_v<CommandVariant>>{});
+    constexpr auto checkpoint = command_index<CheckpointDeviceState>(std::make_index_sequence<std::variant_size_v<CommandVariant>>{});
+    constexpr auto insert_checkpoint = command_index<CheckpointInsertState>(std::make_index_sequence<std::variant_size_v<CommandVariant>>{});
     for (std::size_t i = 0; i < operations.size(); ++i)
         if (operations[i].kind == local || operations[i].kind == reattach || operations[i].kind == checkpoint ||
             operations[i].kind == insert_checkpoint) return false;

@@ -14,6 +14,10 @@ AUDIO-005 ([ADR-101](../decisions/0101-recording-with-low-latency.md)) and AUDIO
 | Device lost, project closed and edits during a take | PASS, take kept |
 | ALSA through PulseAudio, null sink with its monitor as input, 512 frames (`--verify-recording-device`) | PASS twice, 0 frames off. Reported 3072 frames, measured 532 and 535 |
 | The same with 256 frames | FAIL. The sound server changed its delay during the run: KJ refused the third measurement, and the take was 514 frames off |
+| Playback from the disk against memory, with another rate, cuts, reverse and jumps (`kj-tests "[disk]"`, December 30, also with ThreadSanitizer) | PASS, identical samples |
+| 24 mono tracks of five minutes from the disk in real time, blocks of 128 frames, six starts at random places (`kj-tests "[disk-long]"`, release build, file cache emptied first, four virtual cores with a fast disk, not in CI) | PASS, no late block. Playback was ready within 5 ms, the slowest block took 1.6 of 2.7 ms |
+| A take over the memory budget, played back from the disk in the simulated device (`--verify-recording`) | PASS, the recorded samples from the first frame and after a jump |
+| Playback from a hard disk, and a long session on Windows | NOT RUN |
 | ASIO4ALL, vendor ASIO, WASAPI, ALSA on real hardware | NOT RUN |
 | Underruns while a real project plays | NOT RUN |
 

@@ -3577,8 +3577,53 @@ bool Workspace::verify(const juce::File& folder) {
             require(track().mix.gain == -900 && state.view.project->master_gain == -100, "The next arrow did not change the whole mix");
             mixer.choose_sound(voice.value, sound);
             require(!sound_choice(*state.view.project, std::nullopt).active && whole->several(), "A mix of several variants takes the name of one");
-            require(mixer.sound_menu(std::nullopt, sound_choice(*state.view.project, std::nullopt)).getNumItems() == 4, "The list of the mix misses a variant or an action");
+            require(mixer.sound_menu(std::nullopt, sound_choice(*state.view.project, std::nullopt)).getNumItems() == 5, "The list of the mix misses a variant or an action");
             require(image(*this, run.getChildFile("mixer-sounds.png"), 1.0f), "Cannot capture the sounds in the mixer");
+            {
+                // VARIANT-004: the two mixes are rendered and heard side by side. Nothing in the project changes.
+                const auto revision = state.view.revision;
+                const auto song = state.view.project;
+                const auto settle = [&] {
+                    require(export_busy && active_compare, "The comparison does not render");
+                    export_job.join();
+                    finish_compare(active_compare); // No message loop runs here.
+                    require(comparison && !export_busy && compare_bar.isVisible(), ("The comparison did not begin: " + status.getText()).toRawUTF8());
+                };
+                if (active_export) { // One that an earlier check began. No message loop ended it.
+                    cancel_wave_export();
+                    if (export_job.joinable()) export_job.join();
+                    finish_wave_export(active_export);
+                }
+                const auto note = state.commit({AddClip{voice, "Compared", {}, {3840}}}).front();
+                state.commit({AddNote{ClipId{note}, {{0}, {1920}, 60, 100}}});
+                const auto compared = state.view.project;
+                const auto selected = std::exchange(arrangement.time_selection, std::pair{Tick{0}, Tick{3840}}); // One bar: a debug build renders slowly.
+                mixer.compare(SelectSound{{}, mixes.offered[1]}, "Mixed", "Mix 2");
+                settle();
+                require(comparison->task->range.start == Tick{0} && comparison->task->range.end == Tick{3840}, "The comparison ignores the time selection");
+                require(comparison->heard == 1 && sounding() == comparison->music && sounding()->tracks.size() == 2 && state.view.project == compared,
+                        "The comparison does not play the other mix");
+                require(image(*this, run.getChildFile("compare.png"), 1.0f), "Cannot capture the comparison");
+                const auto levels = std::pair{sounding()->tracks[0].mix.gain, sounding()->tracks[1].mix.gain};
+                require(std::min(levels.first, levels.second) < 0 && std::max(levels.first, levels.second) == 0, "Level Match lowers nothing");
+                require(key('t') && comparison->heard == 0 && !sounding()->tracks[0].mix.mute && sounding()->tracks[1].mix.mute, "T did not change the mix");
+                compare_bar.set_match(false);
+                require(sounding()->tracks[0].mix.gain == 0 && sounding()->tracks[1].mix.gain == 0, "Level Match stays on");
+                auto* again = control<juce::TextButton>(compare_bar, "Render Again");
+                require(again && !again->isVisible(), "Fresh renders are called old");
+                state.commit({SetTrackGain{voice, -100}});
+                require(again->isVisible() && comparison, "An edit does not mark the renders as old");
+                again->onClick();
+                settle();
+                require(!again->isVisible() && !comparison->match, "Rendering again forgot Level Match");
+                const auto edits = state.view.revision;
+                compare_bar.keep();
+                require(!comparison && !compare_bar.isVisible() && state.view.revision != edits && sounding() == state.view.project &&
+                            sound_choice(*state.view.project, std::nullopt).active == mixes.offered[1], "The chosen mix was not taken");
+                while (state.view.project->tracks != song->tracks || state.view.project->sounds != song->sounds) dispatch(undo);
+                require(state.view.revision != revision, "The comparison test made no edit");
+                arrangement.time_selection = selected;
+            }
             {
                 // The smallest docked mixer has no line for it, so the switch takes the place of the output.
                 const auto full = mixer.getBounds();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <kj/disk_playback.hpp>
 #include <kj/device_load.hpp>
 #include <kj/frame_range.hpp>
 #include <kj/project.hpp>
@@ -180,6 +181,7 @@ struct PreparedRegion {
     float take_gain{1.0f}; // Part of `gain`.
     bool muted{};
     std::uint64_t origin{}; // The frame where the window starts. Before `begin` in the later pieces of a cut item.
+    std::shared_ptr<DiskStream> stream{}; // Of a recording on the disk, once a DiskReader follows the plan.
 };
 
 // A channel that plays inputs of the audio device (ADR-101).
@@ -221,6 +223,7 @@ struct PlaybackPlan {
     std::vector<std::uint16_t> effect_channels{};
     std::vector<std::uint16_t> stereo_channels{}; // Channels with stereo notes or live inputs, ascending.
     std::vector<LiveInput> inputs{};              // Only of a monitoring plan.
+    std::shared_ptr<DiskSchedule> disk{};         // What a DiskReader keeps ready for the audio thread.
 };
 
 // Lock-free single-producer, single-consumer copy of a stereo sound.
@@ -427,6 +430,8 @@ struct MixPlan {
 bool same_compensation(const MixPlan&, const MixPlan&) noexcept;
 
 struct MixScratch {
+    // In the audio callback, recordings on the disk come from their streams. Elsewhere reading them may wait.
+    bool realtime{};
     std::chrono::steady_clock::time_point deadline{};
     // ADR-103: a number for the running callback and the time that its audio lasts. Devices are measured while this is set.
     std::uint64_t callback{}, available_nanos{};
@@ -531,7 +536,8 @@ struct AssetAudition {
     std::optional<FrameRange> part{};
     std::optional<AssetTempo> clicks{};
 };
-PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate, const AssetAudition& = {});
+// Heard in the audio callback. A recording on the disk needs the stream of a schedule that follows it.
+PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate, const AssetAudition& = {}, const std::shared_ptr<DiskStream>& = {});
 bool same_audio_bindings(const Project&, const Project&) noexcept;
 // True when both projects request the same retained effect processors, so prepared lanes can be reused.
 // `settled`, when set, tells whether the running effect of a slot already plays the values of the current project.
