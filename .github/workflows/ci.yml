@@ -80,13 +80,15 @@ jobs:
       matrix:
         preset: [release, asan-ubsan]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60 # A change of a core header builds everything again, and the sanitizer tests take 15 minutes more.
     env:
       TESTS: ${{ needs.scope.outputs.verified != 'true' }}
       PRESET: ${{ matrix.preset }}
+      # One sanitizer compiler process can take over 4 GB. Four at once exhaust the 16 GB of the runner and it stops answering.
+      JOBS: ${{ matrix.preset == 'asan-ubsan' && 3 || 4 }}
       CCACHE_DIR: ${{ github.workspace }}/.local/ccache
       CCACHE_NOHASHDIR: 'true'
-      CCACHE_MAXSIZE: 500M
+      CCACHE_MAXSIZE: 1200M # The sanitizer objects of one build need about 800 MB.
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
         with:
@@ -110,7 +112,7 @@ jobs:
       - name: Build
         run: |
           cmake --preset "$PRESET" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build --preset "$PRESET" --parallel "$(nproc)"
+          cmake --build --preset "$PRESET" --parallel "$JOBS"
           ccache --show-stats
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: always()

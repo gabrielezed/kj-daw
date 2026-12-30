@@ -38,7 +38,8 @@ function(kj_configure target)
         endif()
     endif()
     if(KJ_SANITIZERS)
-        target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        # Line tables are enough for sanitizer reports. Full debug information takes up to 5 GB for one file.
+        target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g1)
         target_link_options(${target} PRIVATE -fsanitize=address,undefined)
     endif()
     if(KJ_SANITIZERS AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND
