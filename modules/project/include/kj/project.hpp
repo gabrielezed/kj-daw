@@ -6,6 +6,7 @@
 #include <kj/timing.hpp>
 #include <kj/devices.hpp>
 #include <kj/assets.hpp>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <utility>
@@ -239,6 +240,8 @@ struct Automation {
     SlotId slot{};
     std::string parameter;
     std::vector<AutomationPoint> points;
+    // Only on a lane that sleeps (ADR-128): the type of the instrument that it drives, while the track has another one.
+    std::string instrument{};
     bool operator==(const Automation&) const = default;
 };
 
@@ -371,6 +374,8 @@ struct Track {
     TrackInput input{};
     bool effects_bypass{}; // The whole chain (ADR-104). Every insert keeps its own switch.
     DeviceTags instrument_tags{};
+    // Lanes for the instrument of a sound that waits (ADR-128). They play again when that sound is chosen.
+    std::vector<Automation> asleep{};
     bool operator==(const Track&) const = default;
 };
 
@@ -387,7 +392,8 @@ struct PartVariant {
     bool operator==(const PartVariant&) const = default;
 };
 
-// What a part plays: the clips and items that start in its range, and the instrument automation inside it. A MIDI source
+// What a part plays: the clips and items that start in its range, and the instrument automation inside it, also for an
+// instrument of another sound. A MIDI source
 // is here when only this version uses it. Otherwise the clip names a source of the project. IDs are unique inside a
 // version and can equal those of other versions and of the project.
 struct PartContent {
@@ -413,6 +419,60 @@ struct Part {
     bool operator==(const Part&) const = default;
 };
 
+// ADR-128: the sound of a channel. Instrument automation is not here, because it belongs to what a part plays. Mute is
+// not here either: it says whether the channel plays, in every sound. IDs are unique inside a sound and can equal
+// those of other sounds and of the project.
+struct SoundContent {
+    DeviceState instrument{};     // Tracks only, like the label, pan, polarity, output and sends.
+    DeviceTags instrument_tags{};
+    int gain{}, pan{};
+    bool inverted{};
+    GroupId output{};
+    std::vector<Send> sends{};
+    std::vector<Insert> inserts{};
+    bool effects_bypass{};
+    std::vector<Automation> automation{}; // Fader, pan and effects, over the whole song.
+    bool operator==(const SoundContent&) const = default;
+};
+
+// A sound that waits. Copies of a project share it, so that an edit or an undo step costs nothing for it. It is checked
+// once, when it is made. Its references to other objects are listed, for the checks that depend on the project.
+class StoredSound {
+public:
+    struct Facts {
+        std::vector<std::uint64_t> assets{}, groups{}, channels{}, tracks{}; // Bound audio, output and sends, keys, note sources.
+        std::uint64_t last_id{};
+        std::size_t records{}; // Inserts, sends, lanes, points and parameters.
+        std::uint64_t mark{};  // Changes with the content.
+    };
+    explicit StoredSound(SoundContent content);
+    const SoundContent& operator*() const noexcept { return held_->content; }
+    const SoundContent* operator->() const noexcept { return &held_->content; }
+    const Facts& facts() const noexcept { return held_->facts; }
+    bool operator==(const StoredSound& other) const {
+        return held_ == other.held_ || (held_->facts.mark == other.held_->facts.mark && held_->content == other.held_->content);
+    }
+private:
+    struct Held { SoundContent content; Facts facts; };
+    std::shared_ptr<const Held> held_;
+};
+
+struct SoundVersion {
+    VariantId variant;
+    StoredSound content;
+    bool operator==(const SoundVersion&) const = default;
+};
+// The versions of the sound of one channel, over the whole song.
+struct SoundPart {
+    PartId id;
+    std::uint64_t channel{};              // A track or group ID, or zero for the master.
+    VariantId active{};                   // The version that sounds. Its content is in the channel.
+    std::vector<SoundVersion> versions{}; // The others, ordered by variant. Original is one of them or active.
+    bool operator==(const SoundPart&) const = default;
+};
+inline constexpr std::size_t max_waiting_sound_records = 1'000'000;
+inline constexpr std::size_t max_waiting_sound_bytes = 64 * 1024 * 1024; // Opaque plug-in state, equal states once.
+
 struct Project {
     std::string name;
     std::uint64_t next_id{1};
@@ -436,8 +496,9 @@ struct Project {
     // Ordered by start, then ID.
     std::vector<Marker> markers{};
     std::vector<Relation> relations{}; // Ordered by ID.
-    std::vector<PartVariant> part_variants{}; // Ordered by ID. Each one is a version of at least one part.
+    std::vector<PartVariant> part_variants{}; // Ordered by ID. Each one is a version of at least one part or sound.
     std::vector<Part> parts{};                // Ordered by track, then start.
+    std::vector<SoundPart> sounds{};          // Ordered by channel, the master first.
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
@@ -505,6 +566,8 @@ std::vector<TrackAudibility> track_audibility(const Project&); // In the order o
 // The track's send to this group, or null.
 const Send* find_send(const Track&, GroupId) noexcept;
 bool uses_audio_asset(const Project&, AudioAssetId) noexcept;
+// The sound that a channel has now. Throws for a channel that does not exist.
+SoundContent sound_of(const Project&, std::uint64_t channel);
 // Track and group IDs in an order where every channel follows the channels it hears through its input or
 // through a key. Empty when no insert has a key and no track plays through its parent. Throws when a key closes a loop.
 std::vector<std::uint64_t> keyed_channel_order(const Project&);

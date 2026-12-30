@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 36
+RECORDS = """KJ-PROJECT 37
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40 92308 5 4
@@ -36,6 +36,8 @@ clip 7 "Phrase" 0 1920 1
 automation 6 "drive"
 point 0 100 -40
 point 960 200
+asleep "kj.poly-synth" "instrument:attack"
+point 0 5
 group 8 "Bus" -200
 master
 insert 10 "kj.drive" 300 0 0
@@ -60,6 +62,20 @@ region 5 1 0 2 30 0 0 0 0 0 0 0 0 0 0
 clip 7 "Phrase" 0 1920 2
 automation 0 "instrument:level"
 point 0 -3000
+sound 30 4 20
+sound-version 0
+sound-mixer -100 0 1 8
+sound-instrument "kj.poly-synth" 1 1 0
+parameter attack f:5
+send 15 8 0 0 1
+effects-bypass
+same-insert 6 20
+insert 31 "kj.convolver" 0 0 1
+insert-device "kj.convolver" 1 0 0
+insert-label "Hall" 1 2
+automation 0 "gain"
+point 0 -300
+same-automation 6 "drive" 20
 end
 """
 
@@ -109,7 +125,9 @@ def reads():
         "ordinary_clips": {"4": [{"id": "7", "name": "Phrase", "start": 0, "length": 1920, "sourceId": "1"}]},
         "automation": [{"channelId": "4", "slotId": "6", "parameter": "drive",
                         "points": [{"tick": "0", "value": 100, "curve": -40},
-                                   {"tick": "960", "value": 200, "curve": 0}]}],
+                                   {"tick": "960", "value": 200, "curve": 0}]},
+                       {"channelId": "4", "slotId": "0", "parameter": "instrument:attack", "asleep": "kj.poly-synth",
+                        "points": [{"tick": "0", "value": 5, "curve": 0}]}],
         "patterns": [{"id": "11", "name": "Beat", "length": 3840}],
         "pattern_lanes": {"11": [{"id": "12", "name": "Kick", "trackId": "4", "sourceId": "1"}]},
         "pattern_placements": [{"id": "13", "patternId": "11", "start": 0}],
@@ -126,6 +144,20 @@ def reads():
              "stretch": 1000000, "pitch": 0, "snapFrames": "0", "takes": []},
             {"variant": "0", "kind": "automation", "parameter": "instrument:level", "tick": 0, "value": -3000, "curve": 0},
             {"variant": "20", "kind": "note", "id": "3", "start": 0, "duration": 480, "pitch": 60, "velocity": 100, "sourceId": "1"}]},
+        "variant_sounds": [{"id": "30", "channelId": "4", "channelKind": "track", "playing": "20",
+                            "versions": [{"variant": "0", "name": "Original"}, {"variant": "20", "name": "Heavy"}]}],
+        "variant_sound_content": {"30": [
+            {"variant": "0", "kind": "mixer", "gain": -100, "pan": 0, "inverted": True, "output": "8", "effectsBypass": True},
+            {"variant": "0", "kind": "instrument", "device": {"deviceType": "kj.poly-synth", "schema": 1, "opaqueBytes": 0, "parameters": {"attack": 5}}},
+            {"variant": "0", "kind": "send", "id": "15", "destination": "8", "gain": 0, "pre": False, "enabled": True},
+            {"variant": "0", "kind": "insert", "id": "6", "type": "kj.drive", "effectKind": "kernel", "value": 600, "bypass": True},
+            {"variant": "0", "kind": "insert", "id": "31", "type": "kj.convolver", "effectKind": "processor", "value": 0, "bypass": False,
+             "device": {"deviceType": "kj.convolver", "schema": 1, "opaqueBytes": 0, "parameters": {}},
+             "label": {"text": "Hall", "current": True}},
+            {"variant": "0", "kind": "automation", "slotId": "0", "parameter": "gain", "tick": 0, "value": -300, "curve": 0},
+            {"variant": "0", "kind": "automation", "slotId": "6", "parameter": "drive", "tick": 0, "value": 100, "curve": -40},
+            {"variant": "20", "kind": "insert", "id": "6", "type": "kj.drive", "effectKind": "kernel", "value": 600, "bypass": True},
+            {"variant": "20", "kind": "automation", "slotId": "6", "parameter": "drive", "tick": 0, "value": 100, "curve": -40}]},
     }
 
 
@@ -155,6 +187,20 @@ class FieldCoverageTests(unittest.TestCase):
         del content[5]
         changed["variants"][0]["colour"] = 0
         self.assertEqual(len(compare(RECORDS, changed)), 5, compare(RECORDS, changed))
+
+    def test_sounds_that_wait_are_compared(self):
+        changed = reads()
+        content = changed["variant_sound_content"]["30"]
+        content[0].update(gain=0, effectsBypass=False)
+        content[1]["device"]["parameters"]["attack"] = 6
+        content[2]["pre"] = True
+        content[3]["value"] = 500
+        content[5]["value"] = 0
+        del content[8]
+        del changed["automation"][1]["asleep"]
+        changed["variant_sounds"][0]["playing"] = "0"
+        problems = compare(RECORDS, changed)
+        self.assertEqual(len(problems), 10, problems)
 
     def test_older_schemas_are_read_migrated(self):
         older = RECORDS.replace('"kj.sampler" 2 1 0', '"kj.sampler" 1 1 0').replace("parameter level f:-3.5",

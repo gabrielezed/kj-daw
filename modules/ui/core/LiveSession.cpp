@@ -731,7 +731,7 @@ struct LiveSession::Request {
         if ((method >= tracks && method <= automation_list) || method == transport_meters) {
             base = header.integer<Revision>();
             if (method == clips || method == notes || method == source_notes || method == source_controls || method == ordinary_clips || method == connections_list ||
-                method == lanes_list || method == variant_content) parent = header.integer<std::uint64_t>();
+                method == lanes_list || method == variant_content || method == variant_sound_content) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
             count = header.integer<std::size_t>();
             if ((method == automation_list || method == inserts_list) && header.more() && !header.quoted())

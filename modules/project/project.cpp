@@ -1,4 +1,5 @@
 #include <kj/project.hpp>
+#include <kj/project_diff.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -175,7 +176,10 @@ bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
     const auto chain = [&](const std::vector<Insert>& inserts) {
         return std::ranges::any_of(inserts, [&](const Insert& insert) { return bound(insert.state); });
     };
-    return std::ranges::any_of(project.parts, [&](const Part& part) {
+    return std::ranges::any_of(project.sounds, [&](const SoundPart& sound) {
+               return std::ranges::any_of(sound.versions, [&](const SoundVersion& version) {
+                   return std::ranges::binary_search(version.content.facts().assets, id.value); });
+           }) || std::ranges::any_of(project.parts, [&](const Part& part) {
                return std::ranges::any_of(part.versions, [&](const PartVersion& version) {
                    return std::ranges::find(version.content.regions, id, &AudioRegion::asset) != version.content.regions.end(); });
            }) || chain(project.master_inserts) || std::ranges::any_of(project.groups, [&](const Group& group) { return chain(group.inserts); }) ||
@@ -433,6 +437,117 @@ std::vector<std::uint64_t> key_sources(const Project& project, std::uint64_t cha
     return sources;
 }
 
+namespace {
+
+void check_tags(const DeviceTags& tags) {
+    for (const auto* tag : {&tags.label, &tags.preset})
+        require(tag->text.empty() ? tag->mark == SettingsMark{} : valid_name(tag->text),
+                "A device label or preset name has 1 to 160 bytes and no control characters");
+}
+
+// What holds for an insert whatever project it is in.
+void check_insert(const Insert& insert) {
+    require(valid_device_id(insert.type), "Invalid effect ID");
+    if (!insert.state.type.empty()) {
+        validate_device_state(insert.state);
+        require(insert.state.type == insert.type && insert.value == 0, "Invalid processor effect state");
+    }
+    require(insert.key == InsertKey{} || (insert.key.channel != 0 && !insert.state.type.empty()), "Invalid insert key");
+    require(!insert.notes.value || !insert.state.type.empty(), "Invalid note source");
+    check_tags(insert.tags);
+}
+
+void check_lane(const Automation& lane, const std::vector<Insert>& inserts, bool track) {
+    const auto range = automation_range(inserts, track, lane);
+    require(range.has_value(), "Automation targets a missing parameter");
+    require(!lane.points.empty(), "An automation lane needs at least one point");
+    Tick previous{-1};
+    for (const auto& point : lane.points) {
+        require(point.at.value > previous.value && point.at.value < max_tick, "Automation points must be ordered ticks");
+        require(point.value >= range->first && point.value <= range->second, "Automation value out of range");
+        require(std::abs(point.curve) <= automation_curve_limit, "Automation curve out of range");
+        previous = point.at;
+    }
+}
+
+void check_mixer(int gain, int pan) {
+    require(gain >= silent_gain && gain <= max_gain && pan >= -pan_limit && pan <= pan_limit, "Invalid track gain or pan");
+}
+
+std::size_t device_bytes_of(const DeviceState& state) {
+    auto bytes = state.type.size() + state.opaque.size() + state.parameters.size() * device_parameter_weight;
+    for (const auto& entry : state.parameters) bytes += entry.id.size();
+    for (const auto& entry : state.audio_bindings) bytes += entry.id.size() + device_parameter_weight;
+    return bytes;
+}
+
+} // namespace
+
+SoundContent sound_of(const Project& project, std::uint64_t channel) {
+    if (!channel) return {{}, {}, project.master_gain, 0, false, {}, {}, project.master_inserts, project.master_effects_bypass, project.master_automation};
+    if (const auto group = std::ranges::find(project.groups, GroupId{channel}, &Group::id); group != project.groups.end())
+        return {{}, {}, group->gain, 0, false, {}, {}, group->inserts, group->effects_bypass, group->automation};
+    const auto track = std::ranges::find(project.tracks, TrackId{channel}, &Track::id);
+    if (track == project.tracks.end()) throw Error(ErrorCode::missing, "This track or group does not exist");
+    SoundContent sound{track->instrument, track->instrument_tags, track->mix.gain, track->mix.pan, track->mix.inverted, track->output,
+                       track->sends, track->inserts, track->effects_bypass, {}};
+    for (const auto& lane : track->automation)
+        if (instrument_parameter(lane).empty()) sound.automation.push_back(lane);
+    return sound;
+}
+
+StoredSound::StoredSound(SoundContent content) {
+    Facts facts;
+    std::unordered_set<std::uint64_t> ids;
+    const auto claim = [&](std::uint64_t id) {
+        require(id > 0 && ids.insert(id).second, "Duplicate entity ID in a sound");
+        facts.last_id = std::max(facts.last_id, id);
+    };
+    const auto device = [&](const DeviceState& state) {
+        facts.records += state.parameters.size();
+        for (const auto& entry : state.audio_bindings) facts.assets.push_back(entry.asset.value);
+    };
+    check_mixer(content.gain, content.pan);
+    validate_device_state(content.instrument);
+    check_tags(content.instrument_tags);
+    require(content.instrument_tags.empty() || !audio_only(content.instrument), "A track without an instrument has no instrument label");
+    device(content.instrument);
+    if (content.output.value) facts.groups.push_back(content.output.value);
+    if (content.sends.size() > max_sends) throw Error(ErrorCode::limit, "A track has at most 8 sends");
+    std::set<GroupId> destinations;
+    SendId prior{};
+    for (const auto& send : content.sends) {
+        claim(send.id.value);
+        require(send.id > prior, "Sends must be ordered by ID");
+        prior = send.id;
+        require(send.destination.value && destinations.insert(send.destination).second, "The track already has a send to this group");
+        require(send.gain >= silent_gain && send.gain <= max_gain, "Invalid send gain");
+        facts.groups.push_back(send.destination.value);
+    }
+    if (content.inserts.size() > max_chain) throw Error(ErrorCode::limit, "Insert limit exceeded");
+    for (const auto& insert : content.inserts) {
+        claim(insert.id.value);
+        check_insert(insert);
+        device(insert.state);
+        if (insert.key.channel) facts.channels.push_back(insert.key.channel);
+        if (insert.notes.value) facts.tracks.push_back(insert.notes.value);
+    }
+    std::set<std::pair<std::uint64_t, std::string_view>> targets;
+    for (const auto& lane : content.automation) {
+        require(instrument_parameter(lane).empty() && lane.instrument.empty(), "A sound does not hold instrument automation");
+        require(targets.emplace(lane.slot.value, lane.parameter).second, "Duplicate automation lane");
+        check_lane(lane, content.inserts, true);
+        facts.records += lane.points.size() + 1;
+    }
+    facts.records += content.inserts.size() + content.sends.size() + 1;
+    for (auto* list : {&facts.assets, &facts.groups, &facts.channels, &facts.tracks}) {
+        std::ranges::sort(*list);
+        list->erase(std::ranges::unique(*list).begin(), list->end());
+    }
+    facts.mark = sound_mark(content);
+    held_ = std::make_shared<const Held>(std::move(content), std::move(facts));
+}
+
 void validate(const Project& project) {
     require(valid_name(project.name), "Invalid project name");
     require(project.master_gain >= silent_gain && project.master_gain <= max_gain, "Invalid master gain");
@@ -513,27 +628,21 @@ void validate(const Project& project) {
     SourceId prior{};
     for (const auto& source : project.sources) check_source(source, prior, check_id);
     if (project.groups.size() > max_groups) throw Error(ErrorCode::limit, "Group limit exceeded");
-    const auto tagged = [](const DeviceTags& tags) {
-        for (const auto* tag : {&tags.label, &tags.preset})
-            require(tag->text.empty() ? tag->mark == SettingsMark{} : valid_name(tag->text),
-                    "A device label or preset name has 1 to 160 bytes and no control characters");
+    std::size_t slots{}, device_bytes{};
+    // The reader stops at the same limit, for instruments and effects together.
+    const auto check_device = [&](const DeviceState& state) {
+        device_bytes += device_bytes_of(state);
+        if (device_bytes > max_project_device_bytes) throw Error(ErrorCode::limit, "Project device state exceeds its limit");
+        for (const auto& entry : state.audio_bindings)
+            require(find_asset(project, entry.asset) != nullptr, "Device references an absent audio asset");
     };
-    std::size_t slots{};
     const auto chain = [&](const std::vector<Insert>& inserts) {
         slots += inserts.size();
         if (inserts.size() > max_chain || slots > max_inserts) throw Error(ErrorCode::limit, "Insert limit exceeded");
         for (const auto& insert : inserts) {
             check_id(insert.id);
-            require(valid_device_id(insert.type), "Invalid effect ID");
-            if (!insert.state.type.empty()) {
-                validate_device_state(insert.state);
-                require(insert.state.type == insert.type && insert.value == 0, "Invalid processor effect state");
-                for (const auto& entry : insert.state.audio_bindings)
-                    require(find_asset(project, entry.asset) != nullptr, "Effect references an absent audio asset");
-            }
-            require(insert.key == InsertKey{} || (insert.key.channel != 0 && !insert.state.type.empty()), "Invalid insert key");
-            require(!insert.notes.value || !insert.state.type.empty(), "Invalid note source");
-            tagged(insert.tags);
+            check_insert(insert);
+            check_device(insert.state);
         }
     };
     GroupId previous{};
@@ -548,7 +657,6 @@ void validate(const Project& project) {
     const auto destination = [&](GroupId id) {
         return !id.value || std::ranges::binary_search(project.groups, id, {}, &Group::id);
     };
-    std::size_t device_bytes{};
     std::unordered_set<std::uint64_t> track_ids;
     std::vector<TrackId> ancestry;
     std::size_t audio_regions{};
@@ -609,8 +717,7 @@ void validate(const Project& project) {
         require((track.input.channels == 1 || track.input.channels == 2) &&
                 track.input.first <= max_recording_input + 1 - track.input.channels, "Invalid recording input");
         require(track.input.first || track.input == TrackInput{}, "A track without an input cannot be armed or monitored");
-        require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&
-                track.mix.pan >= -pan_limit && track.mix.pan <= pan_limit, "Invalid track gain or pan");
+        check_mixer(track.mix.gain, track.mix.pan);
         require(plays_into_parent(track) || destination(track.output), "A track plays into a group, the master or its parent");
         if (track.sends.size() > max_sends) throw Error(ErrorCode::limit, "A track has at most 8 sends");
         SendId prior_send{};
@@ -623,17 +730,10 @@ void validate(const Project& project) {
             require(send.gain >= silent_gain && send.gain <= max_gain, "Invalid send gain");
         }
         chain(track.inserts);
-        tagged(track.instrument_tags);
+        check_tags(track.instrument_tags);
         require(track.instrument_tags.empty() || !audio_only(track.instrument), "A track without an instrument has no instrument label");
         validate_device_state(track.instrument);
-        device_bytes += track.instrument.type.size() + track.instrument.opaque.size() +
-            track.instrument.parameters.size() * device_parameter_weight;
-        for (const auto& entry : track.instrument.parameters) device_bytes += entry.id.size();
-        for (const auto& entry : track.instrument.audio_bindings) {
-            device_bytes += entry.id.size() + device_parameter_weight;
-            require(find_asset(project, entry.asset) != nullptr, "Device references an absent audio asset");
-        }
-        if (device_bytes > max_project_device_bytes) throw Error(ErrorCode::limit, "Project device state exceeds its limit");
+        check_device(track.instrument);
         for (const auto& clip : track.clips) check_clip(clip, find_source(project, clip.source), check_id);
     }
     PatternId prior_pattern{};
@@ -654,23 +754,21 @@ void validate(const Project& project) {
     (void)keyed_channel_order(project);
     std::size_t lanes{}, points{};
     const auto automated = [&](const std::vector<Automation>& automation, const std::vector<Insert>& inserts, bool track) {
-        std::set<std::pair<std::uint64_t, std::string_view>> targets;
+        std::set<std::tuple<std::string_view, std::uint64_t, std::string_view>> targets;
         for (const auto& lane : automation) {
-            require(targets.emplace(lane.slot.value, lane.parameter).second, "Duplicate automation lane");
-            const auto range = automation_range(inserts, track, lane);
-            require(range.has_value(), "Automation targets a missing parameter");
-            require(!lane.points.empty(), "An automation lane needs at least one point");
+            require(targets.emplace(lane.instrument, lane.slot.value, lane.parameter).second, "Duplicate automation lane");
             points += lane.points.size();
             if (++lanes > max_automation_lanes || points > max_automation_points)
                 throw Error(ErrorCode::limit, "Too much automation");
-            Tick previous{-1};
-            for (const auto& point : lane.points) {
-                require(point.at.value > previous.value && point.at.value < max_tick, "Automation points must be ordered ticks");
-                require(point.value >= range->first && point.value <= range->second, "Automation value out of range");
-                require(std::abs(point.curve) <= automation_curve_limit, "Automation curve out of range");
-                previous = point.at;
-            }
+            check_lane(lane, inserts, track);
         }
+    };
+    const auto check_sleeping = [](const Automation& lane, const Track& track) {
+        require(valid_device_id(lane.instrument) && lane.instrument != track.instrument.type && !instrument_parameter(lane).empty(),
+                "A lane that sleeps drives another instrument than the one of its track");
+    };
+    const auto awake = [](const std::vector<Automation>& list) {
+        require(std::ranges::all_of(list, [](const Automation& lane) { return lane.instrument.empty(); }), "This lane does not play");
     };
     const auto played = [&](const std::vector<Insert>& inserts) {
         for (const auto& insert : inserts)
@@ -679,8 +777,17 @@ void validate(const Project& project) {
     for (const auto& track : project.tracks) played(track.inserts);
     for (const auto& group : project.groups) played(group.inserts);
     played(project.master_inserts);
-    for (const auto& track : project.tracks) automated(track.automation, track.inserts, true);
-    for (const auto& group : project.groups) automated(group.automation, group.inserts, false);
+    for (const auto& track : project.tracks) {
+        awake(track.automation);
+        automated(track.automation, track.inserts, true);
+        automated(track.asleep, {}, true);
+        for (const auto& lane : track.asleep) check_sleeping(lane, track);
+    }
+    for (const auto& group : project.groups) {
+        awake(group.automation);
+        automated(group.automation, group.inserts, false);
+    }
+    awake(project.master_automation);
     automated(project.master_automation, project.master_inserts, false);
     for (const auto& placement : project.pattern_placements) {
         check_id(placement.id);
@@ -729,6 +836,24 @@ void validate(const Project& project) {
         require(valid_name(variant.name) && variant.colour <= 0xffffff, "Invalid variant name or colour");
         variants.emplace(variant.id, false);
     }
+    const auto known = [&](VariantId id) {
+        if (!id.value) return true;
+        const auto found = variants.find(id);
+        if (found == variants.end()) return false;
+        return found->second = true;
+    };
+    // The versions that wait are ordered and differ from the one that sounds, and Original is always there.
+    const auto check_versions = [&](VariantId active, const auto& versions) {
+        if (versions.size() >= max_part_versions) throw Error(ErrorCode::limit, "A part has at most 32 versions");
+        require(known(active) && !versions.empty() && (!active.value || !versions.front().variant.value),
+                "A part has Original and at least one variant");
+        VariantId last{};
+        for (std::size_t i = 0; i < versions.size(); ++i) {
+            require(known(versions[i].variant) && versions[i].variant != active && (!i || last < versions[i].variant),
+                    "The versions of a part must be ordered and different");
+            last = versions[i].variant;
+        }
+    };
     const Part* prior_part{};
     std::size_t waiting{};
     for (const auto& part : project.parts) {
@@ -738,20 +863,9 @@ void validate(const Project& project) {
         require(!prior_part || prior_part->track < part.track || (prior_part->track == part.track && prior_part->end() <= part.start),
                 "Parts must be ordered and must not overlap");
         prior_part = &part;
-        const auto known = [&](VariantId id) {
-            if (!id.value) return true;
-            const auto found = variants.find(id);
-            if (found == variants.end()) return false;
-            return found->second = true;
-        };
-        if (part.versions.size() >= max_part_versions) throw Error(ErrorCode::limit, "A part has at most 32 versions");
-        require(known(part.active) && !part.versions.empty() && (!part.active.value || !part.versions.front().variant.value),
-                "A part has Original and at least one variant");
-        const PartVersion* prior_version{};
+        check_versions(part.active, part.versions);
+        const auto& owner = *std::ranges::find(project.tracks, part.track, &Track::id);
         for (const auto& version : part.versions) {
-            require(known(version.variant) && version.variant != part.active &&
-                    (!prior_version || prior_version->variant < version.variant), "The versions of a part must be ordered and different");
-            prior_version = &version;
             ++waiting;
             std::unordered_set<std::uint64_t> own;
             const auto check_own = [&](auto id) {
@@ -776,12 +890,53 @@ void validate(const Project& project) {
                 require(inside(region.start), "An audio item of a version starts outside its part");
             }
             automated(version.content.automation, {}, true);
-            for (const auto& lane : version.content.automation)
+            for (const auto& lane : version.content.automation) {
+                if (!lane.instrument.empty()) check_sleeping(lane, owner);
                 require(!instrument_parameter(lane).empty() && inside(lane.points.front().at) && inside(lane.points.back().at),
                         "A version holds instrument automation inside its part");
+            }
         }
     }
-    require(std::ranges::all_of(variants, [](const auto& entry) { return entry.second; }), "A variant belongs to at least one part");
+    std::size_t sound_records{}, sound_bytes{};
+    std::unordered_set<const std::uint8_t*> states;
+    const SoundPart* prior_sound{};
+    for (const auto& sound : project.sounds) {
+        check_id(sound.id);
+        const auto track = std::ranges::find(project.tracks, TrackId{sound.channel}, &Track::id);
+        const bool plays = track != project.tracks.end();
+        require(!sound.channel || plays || destination({sound.channel}), "A sound needs a track or group of the project");
+        require(!prior_sound || prior_sound->channel < sound.channel, "Sounds must be ordered by channel");
+        prior_sound = &sound;
+        check_versions(sound.active, sound.versions);
+        for (const auto& version : sound.versions) {
+            const auto& facts = version.content.facts();
+            const auto& content = *version.content;
+            require(facts.last_id < project.next_id, "Entity ID outside allocator range");
+            for (const auto id : facts.assets) require(find_asset(project, {id}) != nullptr, "Device references an absent audio asset");
+            for (const auto id : facts.tracks) require(track_ids.contains(id), "The track with the notes does not exist");
+            for (const auto id : facts.channels)
+                require(track_ids.contains(id) || destination({id}), "The key channel of a waiting sound does not exist");
+            for (const auto id : facts.groups)
+                require(plays && (destination({id}) || (id == content.output.value && id == track->parent.value)),
+                        "A waiting sound plays into a group, the master or its parent");
+            if (!plays) {
+                require(content.instrument == DeviceState{} && !content.pan && !content.inverted, "Only a track has an instrument, pan and polarity");
+                require(std::ranges::none_of(content.automation, [](const Automation& lane) { return !lane.slot.value && lane.parameter != "gain"; }),
+                        "Automation targets a missing parameter");
+            }
+            const auto count = [&](const DeviceState& state) {
+                if (!state.opaque.empty() && states.insert(state.opaque.view().data()).second) sound_bytes += state.opaque.size();
+            };
+            count(content.instrument);
+            for (const auto& insert : content.inserts) count(insert.state);
+            sound_records += facts.records;
+        }
+    }
+    if (sound_records > max_waiting_sound_records)
+        throw Error(ErrorCode::limit, "The sounds that are not playing hold more than 1,000,000 settings and automation points");
+    if (sound_bytes > max_waiting_sound_bytes)
+        throw Error(ErrorCode::limit, "The sounds that are not playing hold more than 64 MB of plug-in settings");
+    require(std::ranges::all_of(variants, [](const auto& entry) { return entry.second; }), "A variant belongs to at least one part or sound");
 }
 
 std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& chain, bool track, const Automation& lane) {

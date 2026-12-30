@@ -18,19 +18,20 @@ inline Record next(std::istream& stream) {
 inline constexpr std::size_t blob_chunk = 480;
 inline constexpr std::string_view hex = "0123456789abcdef";
 
-inline DeviceState read_device(Record& track, std::istream& stream, std::size_t& total) {
+inline DeviceState read_device(Record& track, std::istream& stream, std::size_t& total,
+                               std::size_t limit = max_project_device_bytes) {
     DeviceState state{track.name(), track.integer<unsigned>()};
     const auto parameters = track.integer<std::size_t>(), bytes = track.integer<std::size_t>();
     if (parameters > device_max_parameters || bytes > device_max_opaque)
         throw Error(ErrorCode::limit, "Device state exceeds its limit");
     total += state.type.size() + bytes + parameters * device_parameter_weight;
-    if (total > max_project_device_bytes) throw Error(ErrorCode::limit, "Project device state exceeds its limit");
+    if (total > limit) throw Error(ErrorCode::limit, "Project device state exceeds its limit");
     for (std::size_t i = 0; i < parameters; ++i) {
         auto record = next(stream);
         if (record.word() != "parameter") throw Error(ErrorCode::format, "Expected device parameter");
         auto id = record.word();
         total += id.size();
-        if (total > max_project_device_bytes) throw Error(ErrorCode::limit, "Project device state exceeds its limit");
+        if (total > limit) throw Error(ErrorCode::limit, "Project device state exceeds its limit");
         state.parameters.push_back({std::move(id), decode_parameter(record.word())});
         record.end();
     }

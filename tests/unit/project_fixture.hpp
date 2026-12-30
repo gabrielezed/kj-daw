@@ -143,6 +143,8 @@ struct Fixture {
         name("idle", "variants.try {twin} 0 0 \"Idle\"");
         name("variant", "variants.try {twin} 0 0 \"Playing\"");
         ids["part"] = std::to_string(session.snapshot().project->parts.front().id.value);
+        name("mix", "variants.try-sound {twin},{return},0 \"Mix\"");
+        ids["sound"] = std::to_string(session.snapshot().project->sounds.front().id.value);
     }
 };
 
@@ -298,6 +300,8 @@ inline const std::map<std::string, std::string> samples{
     {"relations.remove", "{relation}"},
     {"variants.try", "{track},{other} 0 1920 \"\""},
     {"variants.select", "{twin} 0 0 0"},
+    {"variants.try-sound", "all \"\""},
+    {"variants.select-sound", "0,{twin} 0"},
     {"variants.rename", "{variant} \"New\""},
     {"variants.set-colour", "{variant} 255"},
     {"variants.put-away", "{variant} 1"},
@@ -355,6 +359,8 @@ inline ValueMap typed_fields(std::string_view declaration, const std::vector<std
                 points.push_back({ValueList{{whole(parts.at(0))}, {whole(parts.at(1))}}});
             }
             value.data = std::move(points);
+        } else if (type == "channelIds" && text == "all") {
+            value.data = text;
         } else if (type.ends_with("Ids")) {
             ValueList ids;
             for (const auto& id : split(text, ',')) ids.push_back({static_cast<std::uint64_t>(whole(id))});

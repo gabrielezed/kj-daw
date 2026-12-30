@@ -17,7 +17,7 @@ EXEMPT = {
 }
 
 PAGED = ("assets", "tempos", "meters", "sources", "resources", "routing", "patterns", "pattern_placements", "automation",
-         "markers", "relations", "variants", "variant_parts")
+         "markers", "relations", "variants", "variant_parts", "variant_sounds")
 
 
 async def collect(tool, base, status):
@@ -40,6 +40,7 @@ async def collect(tool, base, status):
     reads["ordinary_clips"] = {row["id"]: await pages("ordinary_clips", row["id"]) for row in reads["resources"]}
     reads["pattern_lanes"] = {row["id"]: await pages("pattern_lanes", row["id"]) for row in reads["patterns"]}
     reads["variant_content"] = {row["id"]: await pages("variant_content", row["id"]) for row in reads["variant_parts"]}
+    reads["variant_sound_content"] = {row["id"]: await pages("variant_sound_content", row["id"]) for row in reads["variant_sounds"]}
     return reads
 
 
@@ -62,8 +63,9 @@ def compare(text, reads):
     sources, resources, patterns = by_id(reads["sources"]), by_id(reads["resources"]), by_id(reads["patterns"])
     channels = {(row["kind"], str(row["id"])): row for row in reads["routing"]}
     placements, markers, relations = by_id(reads["pattern_placements"]), by_id(reads["markers"]), by_id(reads["relations"])
-    lanes = {(str(row["channelId"]), str(row["slotId"]), row["parameter"]): row for row in reads["automation"]}
-    variants, parts = by_id(reads["variants"]), by_id(reads["variant_parts"])
+    lane_slot = lambda row: "asleep " + row["asleep"] if "asleep" in row else str(row.get("slotId", "0"))
+    lanes = {(str(row["channelId"]), lane_slot(row), row["parameter"]): row for row in reads["automation"]}
+    variants, parts, sounds = by_id(reads["variants"]), by_id(reads["variant_parts"]), by_id(reads["variant_sounds"])
     source_notes, source_controls, clips = reads["source_notes"], reads["source_controls"], reads["ordinary_clips"]
     counts = {}
 
@@ -77,8 +79,16 @@ def compare(text, reads):
             return False
         return True
 
-    source = channel = device = lane = pattern = tagged = part = version = None
-    bypassed, seen_parts = set(), 0
+    def lanes_of(rows):
+        found = {}
+        for row in rows:
+            key = ("version", lane_slot(row), row["parameter"])
+            found.setdefault(key, {"parameter": row["parameter"], "points": []})["points"].append(row)
+        return found
+
+    source = channel = device = lane = pattern = tagged = part = sound = version = None
+    waiting_bypass = {}
+    bypassed, seen_parts, seen_sounds = set(), 0, 0
     for line in text.splitlines():
         if not line or line.startswith("KJ-PROJECT"):
             continue
@@ -236,6 +246,10 @@ def compare(text, reads):
             lane = lanes.get((channel[1] if channel[0] != "master" else "0", fields[0], fields[1]), {})
             check(where + " lane", fields[1], lane.get("parameter"))
             lane = {"points": iter(lane.get("points", []))}
+        elif record == "asleep" and arity(fields, 2, record):
+            lane = lanes.get((channel[1], "asleep " + fields[0], fields[1]), {})
+            check(where + " lane", fields[1], lane.get("parameter"))
+            lane = {"points": iter(lane.get("points", []))}
         elif record == "point" and arity(fields, 3 if len(fields) == 3 else 2, record):
             read = next(lane["points"], {}) if lane else {}
             check(where + " point", (fields[0], int(fields[1]), int(fields[2]) if len(fields) == 3 else 0),
@@ -247,6 +261,8 @@ def compare(text, reads):
             check(where + " gain", int(fields[2]), row.get("gain"))
         elif record == "master" and arity(fields, 0, record):
             channel = ("master", "0")
+        elif record == "effects-bypass" and sound and version is not None:
+            waiting_bypass[(sound, version)] = (True, mixer.get("effectsBypass"))
         elif record == "effects-bypass" and arity(fields, 0, record):
             bypassed.add(channel)
         elif record == "pattern" and arity(fields, 3, record):
@@ -285,15 +301,53 @@ def compare(text, reads):
             channel = ("track", "version")
             clips = {"version": of("clip")}
             channels = {**channels, channel: {"regions": of("audioItem"), "effectsBypass": False}}
-            lanes = {("version", "0", row["parameter"]): {"parameter": row["parameter"], "points": [
-                item for item in of("automation") if item["parameter"] == row["parameter"]]} for row in of("automation")}
+            lanes = lanes_of(of("automation"))
+        elif record == "sound" and arity(fields, 3, record):
+            sound, version = fields[0], None
+            seen_sounds += 1
+            row = sounds.get(sound, {})
+            for key, value in zip(("channelId", "playing"), fields[1:]):
+                check(f"{where} {key}", value, row.get(key))
+        elif record == "sound-version" and arity(fields, 1, record):
+            # The same for the records of a sound that waits.
+            version = fields[0]
+            sound_rows = lambda variant: [{key: value for key, value in row.items() if key != "variant"}
+                                          for row in reads["variant_sound_content"].get(sound, []) if row["variant"] == variant]
+            rows = sound_rows(version)
+            check(where + " listed", True, version in [row["variant"] for row in sounds.get(sound, {}).get("versions", [])])
+            of = lambda kind, variant=None: [row for row in (rows if variant is None else sound_rows(variant)) if row["kind"] == kind]
+            mixer, instrument = next(iter(of("mixer")), {}), next(iter(of("instrument")), {})
+            channel = ("track", "version")
+            channels = {**channels, channel: {"sends": of("send"), "inserts": [{**row, "kind": row["effectKind"]} for row in of("insert")]}}
+            resources = {**resources, "version": {"instrument": instrument}}
+            lanes = lanes_of(of("automation"))
+            waiting_bypass[(sound, version)] = (False, mixer.get("effectsBypass"))
+        elif record == "sound-mixer" and arity(fields, 4, record):
+            stored = (int(fields[0]), int(fields[1]), fields[2] == "1", fields[3])
+            check(where, stored, (mixer.get("gain"), mixer.get("pan", 0), mixer.get("inverted", False), mixer.get("output", "0")))
+        elif record == "sound-instrument" and arity(fields, 4, record):
+            device = instrument.get("device", {"deviceType": "", "schema": 0, "opaqueBytes": 0})
+            check(where, (fields[0], int(fields[1]), int(fields[3])), (device.get("deviceType"), device.get("schema"), device.get("opaqueBytes")))
+        elif record == "same-instrument" and arity(fields, 1, record):
+            check(where, of("instrument", fields[0]), of("instrument"))
+        elif record == "same-insert" and arity(fields, 2, record):
+            only = lambda rows: [row for row in rows if row["id"] == fields[0]]
+            check(where, True, bool(only(of("insert"))) and only(of("insert", fields[1])) == only(of("insert")))
+        elif record == "same-automation" and arity(fields, 3, record):
+            only = lambda rows: [row for row in rows if [row["slotId"], row["parameter"]] == fields[:2]]
+            check(where, True, bool(only(of("automation"))) and only(of("automation", fields[2])) == only(of("automation")))
         elif record == "end":
             break
         elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "input", "midi-input", "midi-output", "source", "note", "control", "track",
                             "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device", "insert-audio", "effects-bypass",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
-                            "pattern-placement", "part-variant", "part", "part-version"):
+                            "pattern-placement", "part-variant", "part", "part-version", "asleep", "sound", "sound-version", "sound-mixer",
+                            "sound-instrument", "same-instrument", "same-insert", "same-automation"):
             problems.append(f"persistent record {record!r} has no public-read mapping")
+    channels.pop(("track", "version"), None)
+    resources.pop("version", None)
+    for (owner, variant), (stored, read) in waiting_bypass.items():
+        check(f"sound {owner} version {variant} effects bypass", stored, read)
     for key, row in channels.items():
         check(f"{' '.join(key)} effects bypass", key in bypassed, row.get("effectsBypass"))
     # Every stored entity is read, and the reads hold no entity the file lacks.
@@ -304,4 +358,6 @@ def compare(text, reads):
             problems.append(f"{counts.get(record, 0)} {record} records but {len(rows)} public rows")
     if seen_parts != len(parts):
         problems.append(f"{seen_parts} part records but {len(parts)} public rows")
+    if seen_sounds != len(sounds):
+        problems.append(f"{seen_sounds} sound records but {len(sounds)} public rows")
     return problems

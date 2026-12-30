@@ -39,6 +39,10 @@ struct RemoveRelation { RelationId relation; };
 // VARIANT-001 (ADR-118). A length of zero reaches the end of the song. An empty name becomes "Variant 2" and so on.
 struct TryVariant { std::vector<TrackId> tracks; Tick start, length; std::string name; };
 struct SelectVariant { std::vector<TrackId> tracks; Tick start, length; VariantId variant; }; // ID zero is Original.
+// ADR-128: the sound of channels, where zero is the master. No channels are all of them. An empty name becomes "Sound 2",
+// or "Mix 2" for several channels.
+struct TrySound { std::vector<std::uint64_t> channels; std::string name; };
+struct SelectSound { std::vector<std::uint64_t> channels; VariantId variant; }; // ID zero is Original.
 struct RenameVariant { VariantId variant; std::string name; };
 struct SetVariantColour { VariantId variant; std::uint32_t colour; };
 struct PutAwayVariant { VariantId variant; bool away; };
@@ -287,7 +291,8 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              InvokeDeviceOperation, InvokeInsertOperation, ApplyDevicePreset, ApplyInsertPreset, SetDeviceLabel, SetInsertLabel,
                              AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker,
                              SetMidiInput, SetMidiOutput, SetTrackRole, AddRelation, SetRelationState, SetRelationNote, MeasureRelation, RemoveRelation,
-                             TryVariant, SelectVariant, RenameVariant, SetVariantColour, PutAwayVariant, RemoveVariant>;
+                             TryVariant, SelectVariant, RenameVariant, SetVariantColour, PutAwayVariant, RemoveVariant,
+                             TrySound, SelectSound>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

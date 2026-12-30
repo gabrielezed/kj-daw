@@ -99,6 +99,12 @@ public:
         }
     }
 
+    // Lanes that wait for the instrument of another sound.
+    void asleep(const std::string& owner, const std::vector<Automation>& lanes) {
+        for (const auto& lane : lanes)
+            points(add("sleepingAutomation", owner + "/sleeping:" + lane.instrument + ':' + lane.parameter), lane.points);
+    }
+
     static void points(ProjectEntity& entity, const std::vector<AutomationPoint>& list) {
         for (const auto& point : list) {
             set(entity, "at." + number(point.at.value), number(point.value));
@@ -118,13 +124,7 @@ private:
     std::vector<ProjectEntity> entities_;
 };
 
-// Changes with anything that a version of a part holds.
-std::string content_mark(const PartContent& content) {
-    Project held;
-    held.sources = content.sources;
-    held.tracks.push_back({{}, {}, content.clips});
-    held.tracks.front().regions = content.regions;
-    held.tracks.front().automation = content.automation;
+std::uint64_t mark_of(const Project& held) {
     std::uint64_t hash = 14695981039346656037ull;
     const auto add = [&](std::string_view text) {
         for (const auto c : text) hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ull;
@@ -134,9 +134,24 @@ std::string content_mark(const PartContent& content) {
         add(entity.key);
         for (const auto& field : entity.fields) { add(field.name); add(field.value); }
     }
+    return hash;
+}
+
+std::string hexadecimal(std::uint64_t mark) {
     std::ostringstream out;
-    out << std::hex << std::setw(16) << std::setfill('0') << hash;
+    out << std::hex << std::setw(16) << std::setfill('0') << mark;
     return out.str();
+}
+
+// Changes with anything that a version of a part holds.
+std::string content_mark(const PartContent& content) {
+    Project held;
+    held.sources = content.sources;
+    held.tracks.push_back({{}, {}, content.clips});
+    auto& track = held.tracks.front();
+    track.regions = content.regions;
+    for (const auto& lane : content.automation) (lane.instrument.empty() ? track.automation : track.asleep).push_back(lane);
+    return hexadecimal(mark_of(held));
 }
 
 std::string_view change_name(EntityChangeKind kind) {
@@ -145,6 +160,20 @@ std::string_view change_name(EntityChangeKind kind) {
 }
 
 } // namespace
+
+std::uint64_t sound_mark(const SoundContent& content) {
+    Project held;
+    auto& track = held.tracks.emplace_back();
+    track.instrument = content.instrument;
+    track.instrument_tags = content.instrument_tags;
+    track.mix = {content.gain, content.pan, false, false, content.inverted};
+    track.output = content.output;
+    track.sends = content.sends;
+    track.inserts = content.inserts;
+    track.effects_bypass = content.effects_bypass;
+    track.automation = content.automation;
+    return mark_of(held);
+}
 
 std::vector<ProjectEntity> project_entities(const Project& project) {
     Builder b;
@@ -286,6 +315,7 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         }
         b.inserts(owner, track.inserts);
         b.automation(owner, track.automation);
+        b.asleep(owner, track.asleep);
     }
     for (const auto& variant : project.part_variants) {
         auto& e = b.add("variant", "variant:" + number(variant.id.value));
@@ -306,6 +336,14 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
             Builder::set(e, "version." + number(variant.value), json_text(number(std::uint64_t{content.clips.size()}) + " clips, " +
                 number(std::uint64_t{notes}) + " notes, " + number(std::uint64_t{content.regions.size()}) + " audio items, mark " + content_mark(content)));
         }
+    }
+    for (const auto& sound : project.sounds) {
+        auto& e = b.add("variantSound", "variantSound:" + number(sound.id.value));
+        Builder::set(e, "channel", number(sound.channel));
+        Builder::set(e, "active", number(sound.active.value));
+        for (const auto& [variant, content] : sound.versions)
+            Builder::set(e, "version." + number(variant.value), json_text(number(std::uint64_t{content->inserts.size()}) + " effects, " +
+                number(std::uint64_t{content->automation.size()}) + " automation lanes, mark " + hexadecimal(content.facts().mark)));
     }
     for (const auto& pattern : project.patterns) {
         auto& e = b.add("pattern", "pattern:" + number(pattern.id.value));

@@ -120,6 +120,7 @@
 | [ADR-124](0124-a-dropped-sound-is-heard.md) | A file dropped on an instrument loads there, and its binding names the level that must be up | Proposed, implemented, #249 |
 | [ADR-125](0125-a-plug-in-edit-needs-a-cause.md) | A plug-in state is an edit only after input, a gesture or Apply | Proposed, implemented, #244 |
 | [ADR-126](0126-external-midi-output.md) | Track MIDI output and device timing | Proposed, #170 C |
+| [ADR-128](0128-variants-of-the-sound.md) | Variants of the sound of a track, group, master or mix | In development, VARIANT-001 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

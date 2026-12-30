@@ -418,7 +418,13 @@ async def routing_entities(tool, base, track):
         op("midi.add-notes", clip=riff, notes=[[0, 480, 60, 100], [1800, 480, 64, 90]]),
         op("variants.try", tracks=[child], start=0, length=1920, name="MCP Variant"),
         op("clips.rename", clip=riff, name="MCP Riff 2")])
-    edited = tried
+    # The sound of every channel waits too. The lane of the instrument sleeps while the child has another one.
+    edited = await tool("commit_transaction", base=tried["revision"], operations=[
+        op("variants.try-sound", channels="all", name="MCP Mix"),
+        op("devices.assign-instrument", track=child, type="kj.wave-synth"),
+        op("inserts.remove", channel=group, slot=next(
+            item for item in await pages(tool, "routing", tried["revision"]) if item["id"] == group)["inserts"][0]["id"]),
+        op("tracks.set-gain", track=child, gain=-200)])
     # #244: a label says what an insert holds, and the reads say when that may have changed.
     row = next(item for item in await pages(tool, "routing", edited["revision"]) if item["id"] == track)
     slot = row["inserts"][-1]["id"]

@@ -20,6 +20,8 @@ struct ProjectEntity {
 };
 
 std::vector<ProjectEntity> project_entities(const Project&);
+// A number that changes with the content of a sound. It is not a content address.
+std::uint64_t sound_mark(const SoundContent&);
 
 enum class EntityChangeKind { added, removed, changed };
 

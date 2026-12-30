@@ -79,7 +79,7 @@ void move_inside(std::vector<Item>& from, std::vector<Item>& to, const auto& wan
 void move_points(std::vector<Automation>& from, std::vector<Automation>& to, const auto& wanted) {
     for (auto& lane : from) {
         if (instrument_parameter(lane).empty()) continue;
-        Automation moved{lane.slot, lane.parameter, {}};
+        Automation moved{lane.slot, lane.parameter, {}, lane.instrument};
         for (const auto& point : lane.points)
             if (wanted(point.at)) moved.points.push_back(point);
         if (moved.points.empty()) continue;
@@ -209,6 +209,7 @@ PartContent PartEditor::take_out(const Part& part) {
     move_inside(from.clips, content.clips, wanted);
     move_inside(from.regions, content.regions, wanted);
     move_points(from.automation, content.automation, wanted);
+    move_points(from.asleep, content.automation, wanted);
     for (const auto& clip : content.clips) {
         taken_.erase(clip.id.value);
         const auto source = std::ranges::find(project_.sources, clip.source, &MidiSource::id);
@@ -247,10 +248,11 @@ void PartEditor::put_in(const Part& part, PartContent content) {
         to.regions.push_back(std::move(region));
     }
     for (auto& stored : content.automation) {
-        const auto lane = std::ranges::find_if(to.automation, [&](const Automation& item) {
-            return item.slot == stored.slot && item.parameter == stored.parameter; });
-        if (lane == to.automation.end()) {
-            to.automation.push_back(std::move(stored));
+        auto& lanes = stored.instrument.empty() ? to.automation : to.asleep;
+        const auto lane = std::ranges::find_if(lanes, [&](const Automation& item) {
+            return item.slot == stored.slot && item.parameter == stored.parameter && item.instrument == stored.instrument; });
+        if (lane == lanes.end()) {
+            lanes.push_back(std::move(stored));
             continue;
         }
         const auto position = std::ranges::lower_bound(lane->points, stored.points.front().at, {}, &AutomationPoint::at);
@@ -328,15 +330,24 @@ bool PartEditor::select_variant(const std::vector<TrackId>& tracks, Tick start, 
 }
 
 void refuse_missing(const Project& project, std::uint64_t id, const char* otherwise) {
+    const auto name = [&](VariantId variant) {
+        const auto found = std::ranges::find(project.part_variants, variant, &PartVariant::id);
+        return found == project.part_variants.end() ? std::string("Original") : "the variant \"" + found->name + "\"";
+    };
     for (const auto& part : project.parts)
         for (const auto& [variant, content] : part.versions) {
             const auto has = [&](const auto& items) {
                 return std::ranges::any_of(items, [&](const auto& item) { return item.id.value == id; }); };
             if (!has(content.clips) && !has(content.regions) &&
                 !std::ranges::any_of(content.sources, [&](const MidiSource& source) { return has(source.notes); })) continue;
-            const auto name = std::ranges::find(project.part_variants, variant, &PartVariant::id);
-            throw Error(ErrorCode::missing, "This belongs to " + (name == project.part_variants.end() ? std::string("Original")
-                : "the variant \"" + name->name + "\"") + ", which is not playing there. Choose it first: variants.select");
+            throw Error(ErrorCode::missing, "This belongs to " + name(variant) + ", which is not playing there. Choose it first: variants.select");
+        }
+    for (const auto& sound : project.sounds)
+        for (const auto& [variant, content] : sound.versions) {
+            const auto has = [&](const auto& items) { return std::ranges::any_of(items, [&](const auto& item) { return item.id.value == id; }); };
+            if (has(content->inserts) || has(content->sends))
+                throw Error(ErrorCode::missing, "This belongs to the sound of " + name(variant) +
+                    ", which is not playing there. Choose it first: variants.select-sound");
         }
     throw Error(ErrorCode::missing, otherwise);
 }
