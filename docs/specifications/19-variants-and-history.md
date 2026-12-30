@@ -1,6 +1,6 @@
 # Variants and history in the workspace
 
-**Proposed contract for REQ-05.** The owner tried the [playable prototype](https://claude.ai/artifact/4RDi9rj9oHgGMWixg6C6WZ) and approved its direction on December 28, 2026. The switch works for the takes of audio items (VARIANT-002), and the Versions window changes song variant in the open session ([ADR-120](../decisions/0120-song-switch-in-the-open-session.md)). The project keeps variants of what a track plays, with public operations and no control in the desktop yet (VARIANT-001). The rest has no code yet. Research and comparisons are in the [owner report](https://claude.ai/artifact/AQbiFCPKkDavWPacDRHQFP) (Italian). [ADR-118](../decisions/0118-variants-of-parts.md) records how variants are stored in the project, [ADR-119](../decisions/0119-compact-history.md) how the history is stored on disk. [Version history](08-version-control.md) stays the contract of what works today.
+**Proposed contract for REQ-05.** The owner tried the [playable prototype](https://claude.ai/artifact/4RDi9rj9oHgGMWixg6C6WZ) and approved its direction on December 28, 2026. The switch works for the takes of audio items (VARIANT-002), and the Versions window changes song variant in the open session ([ADR-120](../decisions/0120-song-switch-in-the-open-session.md)). Tracks and parts keep variants of what they play, with the same switch, V, T and O (VARIANT-001, VARIANT-002). The rest has no code yet. Research and comparisons are in the [owner report](https://claude.ai/artifact/AQbiFCPKkDavWPacDRHQFP) (Italian). [ADR-118](../decisions/0118-variants-of-parts.md) records how variants are stored in the project, [ADR-119](../decisions/0119-compact-history.md) how the history is stored on disk. [Version history](08-version-control.md) stays the contract of what works today.
 
 **Its one job:** a musician tries, hears, compares and keeps alternatives without learning a system. Success means that nobody needs the words branch, commit or merge.
 
@@ -8,7 +8,7 @@
 
 | Exists | Missing |
 | --- | --- |
-| Up to 16 takes of an audio item, chosen with arrows on the item ([ADR-034](../decisions/0034-item-takes.md)) | Alternatives of MIDI, of a track, of a section |
+| Up to 16 takes of an audio item, chosen with arrows on the item ([ADR-034](../decisions/0034-item-takes.md)), and variants of what a track plays, whole or in a range ([ADR-118](../decisions/0118-variants-of-parts.md)) | Alternatives of a section and of the sound of a channel |
 | Whole-project variants and checkpoints in a separate window ([ADR-032](../decisions/0032-checkpoints-and-variants.md)) | A switch where the music is. Today a name must be typed first |
 | Opening a variant as a new session ([ADR-037](../decisions/0037-live-musical-history.md)) | A switch that keeps playback, undo and agent access |
 | Comparison by entity and three-way combination ([ADR-041](../decisions/0041-semantic-project-diff.md), [ADR-042](../decisions/0042-three-way-combination.md)) | A way to choose parts by ear |
@@ -45,9 +45,9 @@ A variant of a part cannot change length in this version. A longer Drop is a son
 
 ### The switch
 
-`‹ name 2/3 ›` appears above a part, in a track header, in a section of the SECTIONS lane and beside the project name. In Mixing it appears on each channel strip for its sound, on the master, and once for the whole mix. It looks and works the same at each of them.
+`‹ name 2/3 ›` appears at the foot of a part, in a track header, in a section of the SECTIONS lane and beside the project name. In Mixing it appears on each channel strip for its sound, on the master, and once for the whole mix. It looks and works the same at each of them.
 
-- The arrows choose the previous or next variant. The name selects the place and opens the tray.
+- The arrows choose the previous or next variant. The name selects the place and opens the tray. Until the tray exists it opens a list.
 - With one version there is only a small `+` on track, section and project headers, and none on parts. A musician who never uses variants sees nothing else.
 - An audio item with several takes shows the same control for its takes in place of the Takes submenu. Delete Active Take, Crop to Active Take and Implode Items into Takes stay in the item menu.
 

@@ -3,8 +3,8 @@
 ## Unreleased
 
 - #170: enable Send clock per MIDI output so external sequencers follow KJ tempo, start, stop and song position. Configure the receiving device for external sync.
-
-- #283: **variants of a track or of a few bars**, for agents and `kj-headless` first. Trying one keeps what you had as Original and goes on with a copy that sounds the same. Each version has its own notes, audio items and instrument automation, and one Undo takes a choice back. The buttons on the tracks come next. Projects are saved in format 36 ([ADR-118](docs/decisions/0118-variants-of-parts.md)).
+- #281: **`+` and `‹ name 2/3 ›` on tracks and on parts of them**. Press **V** to try something on the time selection, the selected items or the track. **T** and **Shift+T** switch, also while the song plays, and holding **O** lets you hear Original without changing anything. The name lists the variants, with Rename and Put Away. An audio item with several takes still changes take with T.
+- #283: **variants of a track or of a few bars**. Trying one keeps what you had as Original and goes on with a copy that sounds the same. Each version has its own notes, audio items and instrument automation, and one Undo takes a choice back. Projects are saved in format 36 ([ADR-118](docs/decisions/0118-variants-of-parts.md)).
 - #283: splitting a recording made at another sample rate than the project no longer leaves a small click at the cut.
 - #282: **the versions of a song take much less disk space**. KJ now keeps only what changed from one version to the next, in one file. A test project with 1,000 versions went from 12 MB to 0.5 MB. Older projects convert by themselves at the first save, after KJ has checked that each version can be read back. KJ deletes the older files in a later session, after a second check, and it no longer keeps undo steps that no save needs. An older KJ still opens the song, but not its new versions.
 - #170: route a track to an external MIDI instrument, recall its bank and program, and play and record it without a software instrument. Settings > MIDI controls output activation and timing. Render warns when the external sound needs recording.

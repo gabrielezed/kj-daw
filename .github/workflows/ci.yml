@@ -285,7 +285,7 @@ jobs:
     # A Release KJ.exe with the kj-mcp worker for owner testing of a branch, downloadable from the run's artifacts.
     if: github.event_name == 'push'
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 60 # A change of a core header builds everything again, which took up to 45 minutes.
     env:
       CCACHE_DIR: ${{ github.workspace }}/.local/ccache
       CCACHE_MAXSIZE: 1G

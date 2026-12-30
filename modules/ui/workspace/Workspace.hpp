@@ -49,7 +49,7 @@ enum Action {
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, plugin_folders, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties, relations_view,
-    split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, previous_take, implode_takes,
+    split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, previous_take, implode_takes, try_part_variant,
     typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications,
     clear_recent, settings_view, recover_unsaved, record_audio, metronome_click, sample_folders,
     record_midi, replace_midi, recover_midi, count_recording, punch_recording, loop_recording,
@@ -478,6 +478,17 @@ private:
         rack_button{"Rack"}, notes_button{"Notes"};
     juce::Label project_title, playback_target;
     SongSwitch song_switch{theme};
+    // O held: Original plays in place of the chosen variant. A listening state, so the project does not change.
+    struct HeardOriginal {
+        std::shared_ptr<const Project> base, music;
+        int key;
+    };
+    std::optional<HeardOriginal> heard_original;
+    void hear_original(int key);
+    void stop_original();
+    const std::shared_ptr<const Project>& sounding() const {
+        return heard_original && heard_original->base == state.view.project ? heard_original->music : state.view.project;
+    }
     juce::Rectangle<int> title_area; // Shared by the project name and the switch.
     void place_title();
     int lower_height{default_editor_height};
