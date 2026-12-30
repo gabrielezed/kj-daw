@@ -45,7 +45,7 @@ A variant of a part cannot change length in this version. A longer Drop is a son
 
 ### The switch
 
-`‹ name 2/3 ›` appears at the foot of a part, in a track header, in a section of the SECTIONS lane and beside the project name. In Mixing it appears on each channel strip for its sound, on the master, and once for the whole mix. It looks and works the same at each of them.
+`‹ name 2/3 ›` appears at the foot of a part, in a track header, in a section of the SECTIONS lane and beside the project name. In Mixing it appears on each channel strip for its sound, on the master, and once for the whole mix. It looks and works the same at each of them. The mix shows "Mixed" when its channels play different variants. Trying a new mix then first keeps what plays as a mix of its own.
 
 - The arrows choose the previous or next variant. The name selects the place and opens the tray. Until the tray exists it opens a list.
 - With one version there is only a small `+` on track, section and project headers, and none on parts. A musician who never uses variants sees nothing else.
@@ -58,6 +58,8 @@ The tray opens below the arrangement for the selected place. It has one card for
 Put Away hides a variant and keeps it. Remove is only in the list of put away variants. It is one undo step.
 
 ### Keys, with the arrangement focused
+
+In Mixing, the same keys work on the sound of the selected channel.
 
 | Key | Action |
 | --- | --- |

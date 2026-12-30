@@ -367,6 +367,14 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                               std::is_same_v<T, InvokeInsertOperation> || std::is_same_v<T, ApplyInsertPreset> || std::is_same_v<T, CheckpointInsertState> || std::is_same_v<T, BindInsertAudio> ||
                               std::is_same_v<T, SetInsertLabel>)
                     effect |= change.channel == fx_owner && change.slot == fx_slot;
+                // Another sound takes the place of the devices of these channels, or of all of them.
+                if constexpr (std::is_same_v<T, TrySound> || std::is_same_v<T, SelectSound>) {
+                    const auto covers = [&](std::uint64_t channel) {
+                        return change.channels.empty() || std::ranges::find(change.channels, channel) != change.channels.end();
+                    };
+                    instrument |= covers(edited_track.value);
+                    effect |= covers(fx_owner);
+                }
             }, command);
         }
         std::vector<EditorRecord> pending;
@@ -375,6 +383,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         if (!pending.empty()) state.refuse_editors(std::move(pending));
     };
     mixer.report = arrangement.report;
+    mixer.notice = arrangement.notice;
     mixer.show_automation = [this](std::uint64_t channel) {
         show_mixer = false;
         resized();
@@ -1206,9 +1215,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(ungroup_items, "Remove Items from Group    Ctrl+Shift+G", arranging && !state.selection.regions.empty());
         m.addItem(glue_items, "Glue Items    Alt+G", arranging && !state.selection.regions.empty());
         m.addItem(normalize_items, "Normalize Items", arranging && !state.selection.regions.empty());
-        m.addItem(try_part_variant, "New Variant    V", arranging);
-        m.addItem(next_take, "Next Variant or Take    T", arranging);
-        m.addItem(previous_take, "Previous Variant or Take    Shift+T", arranging);
+        m.addItem(try_part_variant, show_mixer ? "New Sound of the Channel    V" : "New Variant    V", arranging);
+        m.addItem(next_take, show_mixer ? "Next Sound    T" : "Next Variant or Take    T", arranging);
+        m.addItem(previous_take, show_mixer ? "Previous Sound    Shift+T" : "Previous Variant or Take    Shift+T", arranging);
         m.addItem(implode_takes, "Implode Items into Takes", arranging && state.selection.regions.size() > 1);
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
         m.addItem(quantize_notes, roll.typing_keyboard ? "Quantize Note Starts    Ctrl+Q" : "Quantize Note Starts    Q",
@@ -1424,25 +1433,33 @@ void Workspace::hear_original(int key) {
     if (heard_original || state.opening) return; // The key repeats while it is held.
     if (transport.recording() || pending_midi) return report("Stop recording before listening to Original");
     try {
-        const auto place = arrangement.version_place();
-        const auto choice = place ? choice_at(*state.view.project, *place) : VariantChoice{};
+        const auto channel = mixer.chosen_channel(); // The full mixer hides the arrangement, so the keys are about its channels.
+        const auto place = show_mixer ? std::nullopt : arrangement.version_place();
+        const auto choice = show_mixer ? sound_choice(*state.view.project, channel) : place ? choice_at(*state.view.project, *place) : VariantChoice{};
         if (!choice.several()) return report("There is only one version here. V tries a variant.");
         if (choice.active && !choice.active->value) return report("Original is playing", false);
-        const Command command = SelectVariant{place->tracks, place->start, place->length, {}};
+        const Command command = show_mixer ? Command{SelectSound{{channel}, {}}} : Command{SelectVariant{place->tracks, place->start, place->length, {}}};
         heard_original = HeardOriginal{state.view.project, state.preview(std::span(&command, 1), state.view.revision, max_batch).state.project, key};
-        arrangement.hearing_original = Arrangement::Listening{*place};
+        if (show_mixer) mixer.hearing_original.emplace(channel);
+        else arrangement.hearing_original = Arrangement::Listening{*place};
         transport.update(sounding());
-        arrangement.repaint();
+        show_heard();
         report("Hearing Original  /  Release O to go back", false);
     } catch (const std::exception& e) { report(error_text(e)); }
+}
+
+void Workspace::show_heard() {
+    arrangement.repaint();
+    if (mixer.isVisible()) mixer.refresh();
 }
 
 void Workspace::stop_original() {
     if (!heard_original) return;
     heard_original.reset();
     arrangement.hearing_original.reset();
+    mixer.hearing_original.reset();
     transport.update(state.view.project);
-    arrangement.repaint();
+    show_heard();
     report({}, false);
 }
 
@@ -1625,8 +1642,14 @@ void Workspace::dispatch(int action) {
         else if (action == split_time_selection || action == trim_time_selection || action == delete_time_selection)
             edit_time_selection(action);
         else if (action == glue_items) glue_selection();
-        else if (action == next_take || action == previous_take) arrangement.step_version(action == previous_take);
-        else if (action == try_part_variant) arrangement.try_variant();
+        else if (action == next_take || action == previous_take) {
+            if (show_mixer) mixer.step_sound(action == previous_take);
+            else arrangement.step_version(action == previous_take);
+        }
+        else if (action == try_part_variant) {
+            if (show_mixer) mixer.try_sound(mixer.chosen_channel());
+            else arrangement.try_variant();
+        }
         else if (action == implode_takes) {
             if (const auto count = arrangement.implode_takes())
                 report("Imploded " + juce::String(static_cast<int>(count)) + (count == 1 ? " item" : " items") + " into takes", false);
