@@ -3379,6 +3379,76 @@ bool Workspace::verify(const juce::File& folder) {
             }
         }
         {
+            // VARIANT-002: V tries a variant of a range or a track, T switches, O hears Original without a change.
+            const auto before = state.view.project;
+            const auto view = std::exchange(arrangement.timeline, Timeline{});
+            const auto automation = std::exchange(arrangement.automation, false);
+            const TrackId band{state.commit({AddTrack{"Band"}}).front()};
+            state.commit({AddClip{band, "Verse", {0}, {3840}}, AddClip{band, "Chorus", {3840}, {3840}}});
+            const auto track = [&]() -> const Track& { return *std::ranges::find(state.view.project->tracks, band, &Track::id); };
+            const auto index = [&] { return *arrangement.index_of(band); };
+            const auto key = [&](char value, int modifiers = 0) { return keyPressed(juce::KeyPress(value, modifiers, 0)); };
+            for (const auto id : {track().clips[0].id, track().clips[1].id}) state.commit({AddNote{id, {{0}, {960}, 60, 100}}});
+            state.selection.choose(band, {}, false);
+            state.selection.piano = false;
+            state.publish();
+            arrangement.time_selection.reset();
+            arrangement.reveal(band);
+            arrangement.set_track_height(band, 48);
+            arrangement.reveal(band);
+            require(arrangement.track_plus(index()) && !arrangement.track_switch(index()), "A track with one version does not show only a plus");
+            const auto press = [&](juce::Point<int> at) {
+                arrangement.mouseDown(mouse(arrangement, at));
+                arrangement.mouseUp(mouse(arrangement, at));
+            };
+            // A range.
+            const auto original = track().clips[1];
+            arrangement.time_selection = std::pair{Tick{3840}, Tick{7680}};
+            require(key('v'), "V is not a key of the arrangement");
+            require(state.view.project->parts.size() == 1 && state.view.project->parts[0].start == Tick{3840} && track().clips[1] == original,
+                    "V did not try a variant of the range");
+            const auto part = [&]() -> const Part& { return *std::ranges::find(state.view.project->parts, band, &Part::track); };
+            const auto variant = part().active;
+            const auto place = arrangement.part_switch(part(), index());
+            require(variant.value && place && !arrangement.track_switch(index()), "The part shows no switch");
+            state.commit({RemoveClip{track().clips[1].id}});
+            require(image(*this, run.getChildFile("part-variant.png"), 1.0f), "Cannot capture a part with a variant");
+            const auto edited = state.view.revision;
+            hear_original('o');
+            require(heard_original && sounding() != state.view.project && state.view.revision == edited, "O does not play Original apart from the project");
+            const auto& heard = *std::ranges::find(sounding()->tracks, band, &Track::id);
+            require(heard.clips.size() == 2 && track().clips.size() == 1, "O does not play what Original holds");
+            require(image(*this, run.getChildFile("part-original.png"), 1.0f), "Cannot capture Original while it is heard");
+            stop_original();
+            require(sounding() == state.view.project && state.view.revision == edited, "Releasing O did not return to the variant");
+            arrangement.time_selection.reset();
+            press({place->getRight() - 4, place->getCentreY()});
+            require(part().active.value == 0 && track().clips.size() == 2 && track().clips[1] == original, "The arrow did not choose Original");
+            require(key('t') && part().active == variant && key('t', juce::ModifierKeys::shiftModifier) && !part().active.value,
+                    "T and Shift+T did not switch the chosen part");
+            dispatch(undo);
+            require(state.view.revision > edited && part().active == variant, "Consecutive switches are more than one undo step");
+            // The whole track, which the header shows.
+            state.selection.choose(band, {}, false);
+            state.publish();
+            const auto plus = arrangement.track_plus(index());
+            require(plus.has_value(), "A track with a variant of a part has no plus");
+            press(plus->getCentre());
+            const auto header = arrangement.track_switch(index());
+            require(header && state.view.project->part_variants.size() == 2, "The plus did not try a variant of the track");
+            press({header->getX() + 4, header->getCentreY()});
+            require(std::ranges::all_of(state.view.project->parts, [](const Part& each) { return !each.active.value; }) && track().clips.size() == 2,
+                    "The header did not choose Original on the whole track");
+            require(arrangement.variant_menu(whole_track(band)).getNumItems() >= 4, "The list of a track misses a variant or an action");
+            require(image(*this, run.getChildFile("track-variant.png"), 1.0f), "Cannot capture a track with a variant");
+            const Command away = PutAwayVariant{state.view.project->part_variants.back().id, true};
+            state.commit(std::span(&away, 1), state.view.revision);
+            require(!arrangement.track_switch(index()) && arrangement.track_plus(index()), "A variant that was put away is still offered");
+            while (state.view.project->tracks != before->tracks || !state.view.project->parts.empty()) dispatch(undo);
+            arrangement.timeline = view;
+            arrangement.automation = automation;
+        }
+        {
             // #148: Ctrl+Alt+R opens the Render window, which writes the chosen format and reports the result.
             const auto wait = [this] {
                 if (export_job.joinable()) export_job.join();
