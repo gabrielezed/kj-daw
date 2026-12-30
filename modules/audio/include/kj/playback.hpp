@@ -204,6 +204,7 @@ struct PlaybackPlan {
     std::vector<ProcessorTrack> processors{};
     std::vector<MusicalBoundary> boundaries{};
     bool looping{};
+    std::uint64_t clock_tempo_signature{};
     std::size_t processor_notes{}, control_events{};
     std::vector<const EffectProvider*> effects{};
     // Live schedules run the effects of a bypassed chain too, so that its switch neither restarts nor clicks (ADR-104).
