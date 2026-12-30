@@ -149,6 +149,7 @@ void Workspace::toggle_recording() {
         timerCallback();
         return;
     }
+    stop_comparing();
     if (recordings_folder.empty()) throw Error(ErrorCode::io, "This computer names no folder for recordings");
     if (!recordings) recordings = std::make_unique<RecordingStore>(recordings_folder);
     // A take that waits for its file must not hold the next one back, so the names never repeat.

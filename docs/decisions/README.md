@@ -122,6 +122,7 @@
 | [ADR-126](0126-external-midi-output.md) | Track MIDI output and device timing | Proposed, #170 C |
 | [ADR-127](0127-midi-clock-sending.md) | MIDI clock sending and transport | Proposed, #170 D |
 | [ADR-128](0128-variants-of-the-sound.md) | Variants of the sound of a track, group, master or mix | In development, VARIANT-001 |
+| [ADR-129](0129-two-mixes-side-by-side.md) | Two mixes rendered and heard side by side with Level Match | In development, VARIANT-004 |
 | [ADR-130](0130-playback-from-the-disk.md) | Recordings that do not fit in memory play from the disk | Proposed, implemented, AUDIO-010 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.

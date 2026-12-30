@@ -115,7 +115,7 @@ The same control serves an engineer who mixes a recorded band and never writes a
 | Another take after the mix is done | The take changes and the mix stays |
 | Vocal Up, Instrumental, streaming and CD masters | Variants chosen together in the Render window, one file for each |
 
-**Listen side by side.** Live switching restarts plug-ins that differ, so it is not a fair test of two mixes. KJ renders both versions in the background, then switches between the renders instantly, at the same sample and without plug-in delay. **Level Match** is on by default: it measures integrated loudness and lowers the louder version, for listening only. A lamp shows it and the difference in LU is written beside it. The render of a version becomes outdated when the version changes, and KJ renders it again.
+**Listen side by side.** Live switching restarts plug-ins that differ, so it is not a fair test of two mixes. KJ renders both versions in the background, then switches between the renders instantly, at the same sample and without plug-in delay. **Level Match** is on by default: it measures integrated loudness and lowers the louder version, for listening only. A lamp shows it and the difference in LU is written beside it. After an edit the renders are marked as old, and Render Again makes them anew. A time selection limits both to that part. This works ([ADR-129](../decisions/0129-two-mixes-side-by-side.md)); the rest of this section is open where the [increments](#increments) say so.
 
 **Send a change to other versions.** After a fix in the main mix, such as a removed resonance, the musician can apply that change to Vocal Up and the others. KJ applies it where the setting is still the same in both. Where it differs, it shows both values and changes nothing until one is chosen. This uses the three-way combination of ADR-042.
 
@@ -155,7 +155,7 @@ All are registered, previewable and shared by desktop, CLI, live session and MCP
 | `variants.sounds`, `variants.sound-content` | Channels with versions of their sound; the complete settings of each version, active or not |
 | History `select` with the session kept, `moments` | Extend the present history methods |
 
-A candidate render with `variants.select` in its batch lets an agent hear a version without choosing it. Holding O and playing a past moment are listening states, like Solo: they change no revision.
+A candidate render with `variants.select` in its batch lets an agent hear a version without choosing it. Holding O, side by side listening and playing a past moment are listening states, like Solo: they change no revision.
 
 ## Space
 
