@@ -78,7 +78,7 @@ TEST_CASE("A project keeps a script only on request", "[scripting]") {
     CHECK(kept.source == hats);
     CHECK(kept.arguments == R"({"name":"Closed"})");
     CHECK(kept.seed == 5);
-    CHECK(kept.runtime == script_runtime);
+    CHECK(kept.runtime == std::string(script_runtime));
     std::ostringstream json;
     script::write_report(json, report, 1);
     CHECK(json.str().find("\"savedScript\":\"" + std::to_string(kept.id.value) + '"') != std::string::npos);
