@@ -187,7 +187,7 @@ inline constexpr struct MethodInfo {
     {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [solo] [wav|flac|ogg|mp3] [quality|bitrateKbps]"},
     // ADR-074, ADR-111: separate files of tracks and groups in one new folder.
     {"export.tracks", "audio.export", "baseRevision \"folder name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] before|after|both [trackOrGroupId,...] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [wav|flac|ogg|mp3] [quality|bitrateKbps]"},
-    // ADR-130: whole mixes of several variants in one new folder. Without a list, the suggested ones.
+    // ADR-131: whole mixes of several variants in one new folder. Without a list, the suggested ones.
     {"export.versions", "audio.export", "baseRevision \"folder name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [variantId,...] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [wav|flac|ogg|mp3] [quality|bitrateKbps]"},
     {"files.status", "authorized", "requestId"},
     {"files.cancel", "authorized", "requestId"},

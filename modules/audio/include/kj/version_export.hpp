@@ -11,7 +11,7 @@ namespace kj {
 
 inline constexpr std::size_t version_export_max_files = 64;
 
-// VARIANT-004 (ADR-130): several versions of a song delivered together, one master mix file for each.
+// VARIANT-004 (ADR-131): several versions of a song delivered together, one master mix file for each.
 struct VersionExportFile {
     std::uint64_t id{};
     std::string name, file_name; // "Vocal Up" and "Song - Vocal Up.wav".

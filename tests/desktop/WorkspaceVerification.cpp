@@ -4811,7 +4811,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                 live.decide_file(request(true, L"Stems", root), true);
                 require(wait([&] { return !export_busy; }, 20s), "The track export did not finish");
             });
-            // ADR-130: the same for whole mixes of several variants, which the confirmation names.
+            // ADR-131: the same for whole mixes of several variants, which the confirmation names.
             checkpoint("allow-versions", [&] {
                 const auto id = request(true, L"Mixes", root);
                 require(live.pending_file()->files == 2 && live.pending_file()->content.starts_with("2 files: Original, Louder. "),

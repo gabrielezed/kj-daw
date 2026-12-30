@@ -27,6 +27,6 @@ Status: proposed, implemented for #197 (AUDIO-005). Uses [ADR-033](0033-audio-de
 | Holters, DAFx 2019 | Antiderivative antialiasing with state | The Distortion delays 56 to 63 frames, so the budget is 2 ms and not zero |
 | Adriaensen, delay-locked loops for audio clocks | Clock filter and adaptive resampling | Left for AUDIO-008 |
 
-**Consequences.** The delay that a musician hears is the round trip of the device plus at most 2 ms. ASIO with a small buffer gives the least. WASAPI shared gives more. The recording needs memory at the end, because project audio is held in memory. Punch and loop takes are [ADR-117](0117-punch-and-loop-recording.md).
+**Consequences.** The delay that a musician hears is the round trip of the device plus at most 2 ms. ASIO with a small buffer gives the least. WASAPI shared gives more. A take that does not fit in memory plays from the disk ([ADR-130](0130-playback-from-the-disk.md)). Punch and loop takes are [ADR-117](0117-punch-and-loop-recording.md).
 
 **Evidence.** `tests/unit/recording.cpp`, `tests/desktop/RecordingVerification.cpp` and [the verification record](../verification/recording.md).

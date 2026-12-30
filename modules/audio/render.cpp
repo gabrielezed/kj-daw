@@ -228,7 +228,7 @@ ReferenceSignal render_production_signal(const Project& project, const RenderCon
 }
 
 namespace {
-// Recordings left out for lack of memory are on the disk, so the amounts help more than "unavailable".
+// Recordings left out for lack of room in memory and for temporary files are on the disk, so the amounts help more than "unavailable".
 void require_loaded_recordings(const Project& project) {
     if (std::ranges::none_of(project.assets, [](const AudioAsset& asset) {
             return asset.availability() == AssetAvailability::resource_limit;
@@ -237,8 +237,8 @@ void require_loaded_recordings(const Project& project) {
     for (const auto& asset : project.assets) recordings.emplace(asset.metadata.digest, audio_asset_memory(asset.metadata));
     std::uint64_t needed{};
     for (const auto& [digest, bytes] : recordings) needed += bytes;
-    throw Error(ErrorCode::limit, "The recordings of this project need " + memory_text(needed) + " of memory and " +
-                memory_text(audio_memory_budget()) + " are available, so some are not loaded");
+    throw Error(ErrorCode::limit, "The recordings of this project need " + memory_text(needed) + ". " +
+                memory_text(audio_memory_budget()) + " of memory are available, and the disk for temporary files has no room for the rest, so some are not loaded");
 }
 // Playback goes on without the audio of an effect, but an export of something else than the project must not happen (ADR-096).
 void require_effect_audio(const Project& project, const PlaybackPlan& plan, const DeviceCatalog& devices) {

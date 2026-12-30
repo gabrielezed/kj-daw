@@ -9,7 +9,7 @@
 
 namespace kj {
 
-// VARIANT-004 (ADR-130): a variant of the song as a whole, to deliver it beside others. ID zero is Original.
+// VARIANT-004 (ADR-131): a variant of the song as a whole, to deliver it beside others. ID zero is Original.
 struct SongVersion {
     VariantId variant;
     std::string name;

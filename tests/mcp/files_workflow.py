@@ -220,7 +220,7 @@ async def run(args):
             for item in stems["files"]:
                 with wave.open(str(outputs / "Stems" / item["fileName"]), "rb") as audio:
                     assert audio.getnframes() == int(stems["frameCount"]), item
-            # ADR-130: whole mixes of the variants, with one answer for the whole set.
+            # ADR-131: whole mixes of the variants, with one answer for the whole set.
             await tool("export_versions", base=base, name="Mixes", error="missing")
             louder = await tool("commit_transaction", base=base, operations=[
                 op("variants.try-sound", channels="all", name="Louder"), op("master.set-gain", gain=-50)])

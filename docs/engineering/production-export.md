@@ -54,7 +54,7 @@ kj-headless render song.kj mixes --stereo --versions suggested --format pcm24 --
 kj-headless render song.kj mixes --stereo --versions 0,112 --tail trim --keep-both
 ```
 
-`--versions` takes `suggested`, `all` or variant IDs, where 0 is Original. The other options work as for a mix, except `--overwrite`. [ADR-130](../decisions/0130-versions-in-one-render.md)
+`--versions` takes `suggested`, `all` or variant IDs, where 0 is Original. The other options work as for a mix, except `--overwrite`. [ADR-131](../decisions/0131-versions-in-one-render.md)
 
 ## Timing and storage
 
@@ -70,7 +70,7 @@ All stereo formats write in a single pass through `AudioFileEncoder` and `Bounde
 | RIFF | WAV files must stay below 4 GiB (`2³² − 1` bytes after the first eight). A WAV frame takes 4, 6 or 8 bytes, so higher rates and depths can hit this bound first. FLAC, OGG Vorbis and MP3 are not bound by the RIFF limit. Disk staging checks available space in the selected directory before writing. |
 | Schedule | Up to 262,144 expanded source placements, expanded notes and sounding prepared occurrences, counted separately. Up to 8,192 sounding tracks and 64 concurrent voices including tails. |
 | Work | Up to 4 billion occurrence-frames intersecting the output, including tails. Range renders still prepare the admitted arrangement. With a [retained lane](../decisions/0021-retained-processors.md), charge one frame per lane through the range end and include native work in the discarded prefix. |
-| Resources | Snapshot shares immutable project audio with the caller. Exports have no audio limit of their own: recordings fit in the [memory budget](audio-assets.md) or are not loaded, and an export that needs a missing one is refused with the memory needed and available. Provider note payloads have at most 64 inline bytes plus shared references. The current catalog reuses media backing without per-occurrence sample copies. |
+| Resources | Snapshot shares immutable project audio with the caller. Exports have no audio limit of their own: recordings over the [memory budget](audio-assets.md) are read from the disk. An export is refused when one could not be loaded there either. Provider note payloads have at most 64 inline bytes plus shared references. The current catalog reuses media backing without per-occurrence sample copies. |
 | Concurrency | One local export per process and one staging writer per canonical destination directory among cooperating KJ processes. The Windows lock is scoped to the logged-in Windows session. Live playback and bounded analysis have separate resources. |
 | Cancellation | Stop checks during occurrence expansion, between provider calls and throughout block rendering, buffered writes and finalization. A provider call, structural validation or blocking OS I/O can delay observation. |
 

@@ -32,6 +32,7 @@ public:
 
     explicit Transport(const DeviceCatalog& catalog, bool verify_silently = false)
         : devices(catalog), silent(verify_silently) {
+        mixer->scratch.realtime = true;
         midi.inputs.context = &midi.outputs;
         midi.inputs.forward = [](void* context, TrackId id, ProcessorEvent event) noexcept {
             static_cast<MidiOutputs*>(context)->live(id, event);
@@ -41,6 +42,7 @@ public:
     ~Transport() override {
         begin_shutdown();
         pending.reset(); // Its worker reads the cursor.
+        preview_job.reset(); // Its worker uses the disk reader.
     }
 
     ProcessorDomain& domain() noexcept { return processors; }
@@ -119,6 +121,9 @@ public:
             live_monitor = std::make_unique<LiveMonitorJob>(project, selected, rate, devices, processors, epoch);
         discard_midi.store(!valid || (live_monitor && live_monitor->reported));
     }
+    // Times that the disk did not deliver a recording in time since the last call.
+    unsigned take_disk_misses() noexcept { return disk.take_misses(); }
+
     void begin_shutdown() {
         if (closing) return;
         closing = true;
@@ -882,7 +887,8 @@ public:
                         prepared.reset();
                     }
                     pending = std::make_unique<Preparation>(audible, preview_pattern, loop, rate, devices, processors, requested,
-                                                            std::move(bindings), extension, false, recording_track, ahead ? &cursor : nullptr);
+                                                            std::move(bindings), extension, false, recording_track, ahead ? &cursor : nullptr,
+                                                            &disk, position());
                     pending->project = project;
                     last_error = "Preparing instrument playback";
                     plan_failed = false;
@@ -916,9 +922,11 @@ public:
                 if (ready->failure) std::rethrow_exception(ready->failure);
                 schedule = std::move(ready->result);
             } else {
-                schedule = std::make_shared<const PlaybackPlan>(pattern ?
+                auto plan = std::make_shared<PlaybackPlan>(pattern ?
                     prepare_pattern_playback(*project, pattern->id, *loop, rate, devices, {}, nullptr, {}, recording_track) :
                     prepare_playback(*audible, rate, devices, {}, false, nullptr, {}, {}, extension, recording_track));
+                disk.follow(*plan, position());
+                schedule = std::move(plan);
             }
             if (device_epoch.load() != epoch) return;
             const bool repeats = !pattern && recording_scope.mode == RecordingMode::loop && extension;
@@ -1069,6 +1077,7 @@ public:
         cancel_intent();
         if (recording_request) drop_request();
         cursor.control([](auto& p) { p.mode = TransportMode::stopped; p.tick = {}; p.processed = false; });
+        follow_playhead();
         midi.outputs.resume();
         cancel_audition();
         if (preview_pattern.value != 0) {
@@ -1134,9 +1143,14 @@ public:
         try {
             const auto rate = device_rate.load();
             cancel_audition();
-            auto note = prepare_asset_audition(asset, rate, request);
+            std::shared_ptr<DiskSchedule> streamed;
+            if (asset.content) {
+                const auto part = request.part.value_or(FrameRange{0, asset.metadata.frames});
+                streamed = disk.follow(asset.content, rate, part.start, std::min(part.end, asset.metadata.frames));
+            }
+            auto note = prepare_asset_audition(asset, rate, request, streamed ? streamed->spans.front().stream : nullptr);
             if (note.frames == 0) return false;
-            publish_preview(std::make_unique<Audition>(Audition{std::move(note), rate}));
+            publish_preview(std::make_unique<Audition>(Audition{std::move(note), rate, {}, {}, 0, std::move(streamed)}));
             last_error.clear();
             return true;
         } catch (const std::exception& e) {
@@ -1181,6 +1195,7 @@ public:
             if (p.mode == TransportMode::playing && p.tick == extent) p.mode = TransportMode::ended;
             else if (p.mode == TransportMode::ended) p.mode = TransportMode::paused;
         });
+        follow_playhead();
         midi.outputs.resume();
     }
 
@@ -1689,14 +1704,18 @@ private:
 
         Preparation(std::shared_ptr<const Project> snapshot, PatternId id, std::optional<LoopTempo> tempo, unsigned hz,
                     const DeviceCatalog& catalog, ProcessorDomain& domain, std::uint64_t serial, std::vector<ProcessorBinding> bindings = {},
-                    std::optional<Tick> until = {}, bool inputs = false, TrackId recording_track = {}, const TransportCursor* now = nullptr)
+                    std::optional<Tick> until = {}, bool inputs = false, TrackId recording_track = {}, const TransportCursor* now = nullptr,
+                    DiskReader* reader = nullptr, Tick place = {})
             : source(std::move(snapshot)), pattern(id), loop(tempo), rate(hz), generation(serial), at_least(until), live(inputs), playing(now),
-              worker([this, catalog, &domain, recording_track, bindings = std::move(bindings)](std::stop_token token) {
+              worker([this, catalog, &domain, recording_track, reader, place, bindings = std::move(bindings)](std::stop_token token) {
                 try {
-                    result = std::make_shared<const PlaybackPlan>(live ? prepare_live_inputs(*source, rate, catalog, token, &domain, bindings) :
+                    auto plan = std::make_shared<PlaybackPlan>(live ? prepare_live_inputs(*source, rate, catalog, token, &domain, bindings) :
                         pattern.value ?
                         prepare_pattern_playback(*source, pattern, *loop, rate, catalog, token, &domain, bindings, recording_track) :
                         prepare_playback(*source, rate, catalog, token, false, &domain, bindings, {}, at_least, recording_track));
+                    if (reader) reader->follow(*plan, place);
+                    if (plan->disk) plan->disk->wait(token);
+                    result = std::move(plan);
                     if (playing) {
                         warm.emplace();
                         warm->mix = prepare_mix(*source, *result, false, &live_compensation_pool());
@@ -1844,6 +1863,7 @@ private:
         std::shared_ptr<const PlaybackPlan> schedule{};
         MixPlan mix{};
         std::uint64_t start{}; // Of the schedule, in frames
+        std::shared_ptr<DiskSchedule> disk{}; // Of a recording heard alone. A schedule has its own.
     };
     std::shared_ptr<const Project> queued_preview;
     std::optional<TickRange> preview_range; // Of a project version. Notes play from the start.
@@ -1872,7 +1892,8 @@ private:
             }
             if (!preview_job && queued_preview && epoch == preview_epoch)
                 preview_job = std::make_unique<Preparation>(std::move(queued_preview), PatternId{}, std::nullopt, device_rate.load(),
-                                                            devices, processors, epoch);
+                                                            devices, processors, epoch, std::vector<ProcessorBinding>{}, std::nullopt,
+                                                            false, TrackId{}, nullptr, &disk, preview_range ? preview_range->start : Tick{});
         } catch (const std::exception& e) { last_error = error_text(e); }
     }
     // One word, so the audio thread never sees half a preview. The schedule scopes the positions.
@@ -1961,6 +1982,8 @@ private:
     std::optional<unsigned> chosen_tempo;
     Tick loop_playhead{};
     unsigned prepared_rate{};
+    DiskReader disk;
+    std::uint64_t disk_wait{}, preview_disk_wait{}; // Audio thread: frames left to wait for the disk before playback starts anyway.
     std::unique_ptr<LivePlan> current;
     std::vector<std::unique_ptr<LivePlan>> retired;
     std::atomic<const LivePlan*> offered{nullptr}, hazard{nullptr};
@@ -2011,6 +2034,14 @@ private:
         collect();
     }
 
+    // The reader looks where playback goes next. While it plays, the audio thread says so with every block.
+    void follow_playhead() {
+        if (!current || !current->schedule->disk) return;
+        const auto& schedule = *current->schedule;
+        schedule.disk->frame.store(schedule.timing.frame(std::min(position(), schedule.length)).value);
+        disk.wake();
+    }
+
     void publish(std::unique_ptr<LivePlan> plan, bool reuse = false, const Project* source = nullptr, bool continues = false) {
         // Reserve before transferring ownership. Publication and reclamation run on the message thread.
         if (current && plan && plan->changeover) plan->changeover->previous = std::move(current);
@@ -2021,6 +2052,12 @@ private:
         if (current && !reuse && source) hosts.published(*current->schedule, *source, devices);
         const auto serial = plan_id.load() + 1;
         if (current) current->serial = serial;
+        if (current && current->schedule->disk) {
+            auto& streamed = *current->schedule->disk;
+            streamed.loop_start.store(current->loop_start);
+            streamed.loop_end.store(current->loop_frames ? current->loop_start + current->loop_frames : 0);
+            follow_playhead();
+        }
         offered.store(current.get());
         // A block that is being rendered stays valid when the new plan continues the old one.
         if (!continues) cursor.control([](auto& p) { ++p.generation; p.processed = false; });
@@ -2074,6 +2111,11 @@ private:
                                           int count, const juce::AudioIODeviceCallbackContext&) override {
         using Clock = std::chrono::steady_clock;
         const auto started = Clock::now();
+        const struct Streaming {
+            DiskReader& reader;
+            explicit Streaming(DiskReader& used) noexcept : reader(used) { reader.enter(); }
+            ~Streaming() { reader.leave(); }
+        } streaming{disk};
         // Keep the final quarter of the hardware period for mixing and publication.
         const auto callback_rate = device_rate.load();
         mixer->scratch.deadline = started + std::chrono::nanoseconds(
@@ -2197,6 +2239,17 @@ private:
             used_preview = request;
             preview_frame = 0;
             used_audition_level = audition_level.load(std::memory_order_relaxed);
+            preview_disk_wait = std::uint64_t{rate} * 5;
+        }
+        if (auto* streamed = preview->schedule ? preview->schedule->disk.get() : preview->disk.get()) {
+            const auto at = preview->start + preview_frame;
+            streamed->frame.store(at);
+            if (preview_disk_wait && !streamed->ready(at, rate / 2)) {
+                preview_disk_wait -= std::min<std::uint64_t>(preview_disk_wait, output.size());
+                preview_hazard.store(nullptr);
+                return;
+            }
+            preview_disk_wait = 0;
         }
         const auto level_from = used_audition_level;
         const auto level_to = audition_level.load(std::memory_order_relaxed);
@@ -2298,6 +2351,7 @@ private:
         if (discontinuous) {
             entering = false;
             frame = plan.timing.frame(std::min(position.tick, plan.length)).value;
+            disk_wait = std::uint64_t{plan.rate} * 5;
             origin = frame;
             warmup = live.mix.latency;
             used_compensation = live.mix.compensation.get();
@@ -2370,6 +2424,18 @@ private:
             std::ranges::fill(right, 0.0f);
             return;
         }
+        if (plan.disk) {
+            plan.disk->frame.store(frame);
+            // Playback starts once its first sounds are in memory. A disk that takes longer than this leaves gaps instead.
+            if (disk_wait && !plan.disk->ready(frame, static_cast<std::uint64_t>(DiskReader::start_seconds * plan.rate))) {
+                disk_wait -= std::min<std::uint64_t>(disk_wait, output.size());
+                compensation_state.store(1, std::memory_order_relaxed);
+                std::ranges::fill(output, 0.0f);
+                std::ranges::fill(right, 0.0f);
+                return;
+            }
+        }
+        disk_wait = 0;
         const auto latency = live.mix.latency;
         compensation_state.store(warmup ? 2 : 0, std::memory_order_relaxed);
         auto peaks = std::span(work.peaks).first(channels + live.mix.groups.size() + 1);

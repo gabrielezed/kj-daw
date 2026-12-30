@@ -1121,7 +1121,7 @@ func TestSaveAndExportWorkflow(t *testing.T) {
 	}
 	p.call("export_tracks", args(obj{"name": "Stems", "channels": []any{"Kick"}}), "arguments")
 
-	// ADR-130: whole mixes of several variants, where zero is Original.
+	// ADR-131: whole mixes of several variants, where zero is Original.
 	for _, tc := range []struct {
 		more   obj
 		record string

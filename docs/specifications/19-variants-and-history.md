@@ -113,7 +113,7 @@ The same control serves an engineer who mixes a recorded band and never writes a
 | "Louder vocals", a drier drum bus, another master | A variant of the vocal sound, of the drum group, of the master, or of the whole mix, with effects, plug-in settings and automation |
 | "Go back to the mix of three weeks ago" | A named mix or a moment in History. Compare Parts takes only its drum bus |
 | Another take after the mix is done | The take changes and the mix stays |
-| Vocal Up, Instrumental, streaming and CD masters | Variants chosen together in the Render window, one file for each. This works ([ADR-130](../decisions/0130-versions-in-one-render.md)) |
+| Vocal Up, Instrumental, streaming and CD masters | Variants chosen together in the Render window, one file for each. This works ([ADR-131](../decisions/0131-versions-in-one-render.md)) |
 
 **Listen side by side.** Live switching restarts plug-ins that differ, so it is not a fair test of two mixes. KJ renders both versions in the background, then switches between the renders instantly, at the same sample and without plug-in delay. **Level Match** is on by default: it measures integrated loudness and lowers the louder version, for listening only. A lamp shows it and the difference in LU is written beside it. After an edit the renders are marked as old, and Render Again makes them anew. A time selection limits both to that part. This works ([ADR-129](../decisions/0129-two-mixes-side-by-side.md)); the rest of this section is open where the [increments](#increments) say so.
 

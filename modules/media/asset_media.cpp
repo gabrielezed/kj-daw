@@ -1,6 +1,7 @@
 #include <kj/asset_media.hpp>
 #include <kj/memory_budget.hpp>
 #include <kj/project_file.hpp>
+#include <kj/scratch_file.hpp>
 
 #include <algorithm>
 #include <array>
@@ -114,24 +115,48 @@ void decode_integers(Bytes data, std::span<float> out) {
     }
 }
 
-std::vector<float> decode(const Wave& wave) {
-    std::vector<float> result(wave.data.size() / wave.width);
+// `data` is a part of the samples of `wave`.
+void decode(const Wave& wave, Bytes data, std::span<float> result) {
     if (wave.floating) {
         for (std::size_t i = 0; i < result.size(); ++i) {
-            result[i] = std::bit_cast<float>(word_at<4>(wave.data.data() + 4 * i));
+            result[i] = std::bit_cast<float>(word_at<4>(data.data() + 4 * i));
             if (!std::isfinite(result[i]) || std::abs(result[i]) > 64.0f)
                 throw Error(ErrorCode::format, "Invalid floating-point audio sample");
         }
-        return result;
+        return;
     }
     switch (wave.width) {
-    case 1: decode_integers<1>(wave.data, result); break;
-    case 2: decode_integers<2>(wave.data, result); break;
-    case 3: decode_integers<3>(wave.data, result); break;
-    default: decode_integers<4>(wave.data, result); break;
+    case 1: decode_integers<1>(data, result); break;
+    case 2: decode_integers<2>(data, result); break;
+    case 3: decode_integers<3>(data, result); break;
+    default: decode_integers<4>(data, result); break;
     }
-    return result;
 }
+
+// Decoded samples in a temporary file (ADR-130).
+class StoredSamples final : public AudioSampleStore {
+public:
+    explicit StoredSamples(const Wave& wave) : count_(wave.data.size() / wave.width), file_(count_ * sizeof(float)) {
+        std::vector<float> part(std::min(count_, std::size_t{256} * 1024));
+        for (std::size_t at = 0; at < count_;) {
+            const auto samples = std::span(part).first(std::min(part.size(), count_ - at));
+            decode(wave, wave.data.subspan(at * wave.width, samples.size() * wave.width), samples);
+            file_.append(std::as_bytes(samples));
+            at += samples.size();
+        }
+        file_.seal();
+    }
+    std::span<const float> samples() const noexcept override {
+        return {reinterpret_cast<const float*>(file_.bytes().data()), count_};
+    }
+    bool read(std::uint64_t first, std::span<float> out) const noexcept override {
+        return first <= count_ && out.size() <= count_ - first && file_.read(first * sizeof(float), std::as_writable_bytes(out));
+    }
+
+private:
+    std::size_t count_;
+    ScratchFile file_;
+};
 
 // Floats keep every sample of up to 24 bits exactly, so the file can drop its own copy of them.
 bool samples_rebuild_file(const Wave& wave) { return wave.floating || wave.width <= 3; }
@@ -152,6 +177,8 @@ AudioAssetFile without_samples(std::vector<std::uint8_t> bytes, const Wave& wave
 std::mutex import_mutex; // One import at a time. Loading audio that is already known does not take it: a project, a library sound.
 std::mutex media_mutex;  // Guards the two below.
 std::map<std::string, std::weak_ptr<const AudioAssetContent>> retained;
+std::mutex large_mutex;  // One long recording at a time, because its whole file is in memory while it is read.
+constexpr std::uint64_t large_file = std::uint64_t{256} * 1024 * 1024;
 std::uint64_t reserved{}; // Memory promised to recordings that other threads are decoding.
 
 std::shared_ptr<const AudioAssetContent> find_retained(const std::string& digest) {
@@ -182,13 +209,14 @@ AudioAssetMetadata describe(Bytes bytes, const Wave& wave) {
 AudioAssetMetadata inspect_wave(std::span<const std::uint8_t> bytes) { return describe(bytes, inspect(bytes)); }
 
 std::shared_ptr<const AudioAssetContent> AssetMedia::admit(std::vector<std::uint8_t> bytes,
-                                                           const AudioAssetMetadata* expected) {
+                                                           const AudioAssetMetadata* expected, std::optional<bool> planned) {
     const auto wave = inspect(bytes);
     auto metadata = describe(bytes, wave);
     if (expected && metadata != *expected)
         throw Error(ErrorCode::format, "Media does not match the expected immutable audio object");
 
     std::optional<Reservation> reservation;
+    bool to_disk{};
     {
         std::lock_guard lock(media_mutex);
         if (auto content = find_retained(metadata.digest)) return content;
@@ -201,20 +229,35 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::admit(std::vector<std::uint
                 entry = retained.erase(entry);
             }
         }
-        const auto needed = audio_asset_memory(metadata) +
+        auto needed = audio_asset_memory(metadata) +
             (samples_rebuild_file(wave) ? bytes.size() - wave.data.size() : bytes.size());
-        const auto budget = audio_memory_budget();
+        auto budget = audio_memory_budget();
+        const auto past = budget + budget / 4;
+        // A session plans which recordings stay in memory. They may go past the budget by a quarter, so that the plan holds
+        // whichever of them loads first.
+        const auto room = planned ? past : budget;
+        to_disk = planned.value_or(false) || used > room || needed > room - used;
+        // From the disk, only the peak cache and the rest of the file stay in memory. They may go past the budget too,
+        // because it is full when recordings go there.
+        if (to_disk) needed -= metadata.frames * metadata.channels * sizeof(float);
+        budget = past;
         if (used > budget || needed > budget - used)
             throw Error(ErrorCode::limit, "This recording needs " + memory_text(needed) + " of memory and " +
                         memory_text(used < budget ? budget - used : 0) + " of the " + memory_text(budget) +
                         " for recordings and their history are free");
         reservation.emplace(needed);
     }
-    auto samples = decode(wave);
+    std::vector<float> samples;
+    std::unique_ptr<const AudioSampleStore> store;
+    if (to_disk) store = std::make_unique<StoredSamples>(wave);
+    else {
+        samples.resize(wave.data.size() / wave.width);
+        decode(wave, wave.data, samples);
+    }
     const auto digest = metadata.digest;
     auto file = without_samples(std::move(bytes), wave);
     auto content = std::shared_ptr<const AudioAssetContent>(
-        new AudioAssetContent(std::move(metadata), std::move(file), std::move(samples)));
+        new AudioAssetContent(std::move(metadata), std::move(file), std::move(samples), std::move(store)));
     std::lock_guard lock(media_mutex);
     reserved -= std::exchange(reservation->bytes, 0); // From here the retained content counts instead.
     if (auto other = find_retained(digest)) return other; // Another thread was faster.
@@ -267,18 +310,21 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::load(const std::filesystem:
 }
 
 void AssetMedia::load_all(std::span<AssetLoad> assets, std::span<const std::filesystem::path> folders) {
-    // Decided in order before loading, so that a session over the budget always loads the same recordings.
+    // Decided in order before loading, so that a session over the budget always keeps the same recordings in
+    // memory. The others play from the disk.
     std::uint64_t needed{};
     std::vector<AssetLoad*> queue;
     for (auto& asset : assets) {
-        needed += audio_asset_memory(*asset.metadata);
-        if (needed <= audio_memory_budget()) queue.push_back(&asset);
-        else asset.issue = AssetAvailability::resource_limit;
+        const auto memory = audio_asset_memory(*asset.metadata);
+        const bool to_disk = needed + memory > audio_memory_budget();
+        asset.to_disk = to_disk;
+        if (!to_disk) needed += memory;
+        queue.push_back(&asset);
     }
     const auto load_one = [&](AssetLoad& asset) {
         for (const auto& folder : folders) {
             try {
-                asset.content = load(folder / asset.metadata->digest, *asset.metadata);
+                asset.content = read(folder / asset.metadata->digest, asset.metadata, nullptr, asset.to_disk).content;
                 asset.issue = AssetAvailability::available;
                 return;
             } catch (const Error& error) {
@@ -316,9 +362,11 @@ void AssetMedia::load_all(std::span<AssetLoad> assets, std::span<const std::file
     if (failure) std::rethrow_exception(failure);
 }
 
-ImportedAudio AssetMedia::read(const std::filesystem::path& file, const AudioAssetMetadata* expected, Converter convert) try {
+ImportedAudio AssetMedia::read(const std::filesystem::path& file, const AudioAssetMetadata* expected, Converter convert, std::optional<bool> to_disk) try {
     std::unique_lock lock(import_mutex, std::defer_lock);
     if (!expected && !lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
+    std::unique_lock large(large_mutex, std::defer_lock);
+    if (expected && expected->bytes > large_file) large.lock();
     auto bytes = [&] {
         try {
             return read_local_file(file, expected ? static_cast<std::size_t>(expected->bytes) : max_audio_asset_bytes);
@@ -330,7 +378,7 @@ ImportedAudio AssetMedia::read(const std::filesystem::path& file, const AudioAss
     }();
     if (expected && bytes.size() != expected->bytes)
         throw Error(ErrorCode::format, "Managed audio object has an unexpected length");
-    if (!convert) return {admit(std::move(bytes), expected)};
+    if (!convert) return {admit(std::move(bytes), expected, to_disk)};
     auto converted = convert(bytes);
     bytes = {};
     return {admit(std::move(converted.wave), expected), converted.delay};
