@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../components/AskText.hpp"
 #include "../components/ChainPower.hpp"
 #include "../components/LampButton.hpp"
 #include "../components/LoadReadout.hpp"
@@ -8,6 +9,7 @@
 #include "../core/Text.hpp"
 #include "../transport/Transport.hpp"
 #include "SignalPath.hpp"
+#include "SoundSwitch.hpp"
 
 namespace kj::ui {
 
@@ -34,6 +36,7 @@ class Mixer final : public juce::Component {
     class Strip final : public juce::Component {
     public:
         Strip(Mixer& workspace, TrackId track, GroupId bus = {}) : id(track), group(bus), mixer(workspace), is_group(bus.value != 0), route(workspace.theme),
+            sound(workspace.theme, bus.value ? bus.value : track.value),
             polarity(workspace.theme, juce::String::charToString(0x00d8), "Invert the polarity of the track before its effects, for example of a microphone that thins out the others") {
             addAndMakeVisible(name);
             // Channel 0 is the master bus.
@@ -63,6 +66,12 @@ class Mixer final : public juce::Component {
             route.onClick = [this] { mixer.go_to(target); };
             addChildComponent(route);
             route.setVisible(!is_master);
+            mixer.connect(sound);
+            addAndMakeVisible(sound);
+            if (is_master) {
+                mixer.connect(mix_sound);
+                addChildComponent(mix_sound);
+            }
             gain.setTitle(is_master ? "Master gain" : is_group ? "Group gain" : "Track gain");
             gain.setWantsKeyboardFocus(true);
             gain.setRange(silent_gain / 100.0, max_gain / 100.0, 0.01);
@@ -141,6 +150,7 @@ class Mixer final : public juce::Component {
             title(juce::String(item.name));
             describe(item.inserts, item.effects_bypass, {});
             find_lanes(item.automation);
+            show_sound();
             name.setToggleState(mixer.path.group() == group, juce::dontSendNotification);
             if (!gain_gesture) gain.setValue(item.gain / 100.0, juce::dontSendNotification);
         }
@@ -152,6 +162,7 @@ class Mixer final : public juce::Component {
                 gain.setValue((track ? track->mix.gain : master_gain) / 100.0, juce::dontSendNotification);
             if (!track) describe(mixer.state.view.project->master_inserts, mixer.state.view.project->master_effects_bypass, {});
             find_lanes(track ? track->automation : mixer.state.view.project->master_automation);
+            show_sound();
             if (track) {
                 describe(track->inserts, track->effects_bypass, track->output);
                 instrument.setButtonText(juce::String(device_label(mixer.state.devices, track->instrument)));
@@ -162,6 +173,17 @@ class Mixer final : public juce::Component {
                 show_sends(*track);
             }
             repaint();
+        }
+
+        // The switch of the sound of this channel and, on the master, of the whole mix.
+        void show_sound() {
+            const auto& project = *mixer.state.view.project;
+            const auto heard = [&](const SoundSwitch& control) { return mixer.hearing_original && *mixer.hearing_original == control.channel; };
+            const bool main = !id.value && !is_group;
+            sound.show(project, main ? juce::String("the master") : name.getTitle(), heard(sound));
+            if (!main) return;
+            mix_sound.show(project, "the whole mix", heard(mix_sound));
+            mix_sound.setVisible(!project.tracks.empty() || !project.groups.empty());
         }
 
         void show_sends(const Track& track) {
@@ -229,7 +251,20 @@ class Mixer final : public juce::Component {
             area.removeFromTop(3);
             fx_row = area.removeFromTop(24);
             place_fx();
-            route.setBounds(area.removeFromTop(22).withHeight(20));
+            if (mix_sound.isVisible())
+                mix_sound.setBounds(mix_sound.several() ? instrument.getBounds().removeFromBottom(VariantSwitch::height)
+                                                        : instrument.getBounds().removeFromBottom(VariantSwitch::height).withSizeKeepingCentre(16, VariantSwitch::height));
+            auto output = area.removeFromTop(22).withHeight(20);
+            if (sound_line) {
+                const auto line = area.removeFromTop(sound_height).withHeight(VariantSwitch::height);
+                if (sound.several()) sound.setBounds(line);
+            }
+            // A strip without room for the line shows the switch in place of the output, which the signal path has too.
+            covers_output = sound.several() && !sound_line;
+            if (covers_output) sound.setBounds(output.withSizeKeepingCentre(output.getWidth(), VariantSwitch::height));
+            else if (!sound.several()) sound.setBounds(output.removeFromRight(16).withSizeKeepingCentre(16, VariantSwitch::height));
+            route.setVisible(!covers_output && (id.value || is_group));
+            route.setBounds(output);
             auto switches = area.removeFromTop(26);
             mute.setBounds(switches.removeFromLeft(switches.getWidth() / 2).reduced(1, 0));
             solo.setBounds(switches.reduced(1, 0));
@@ -267,9 +302,16 @@ class Mixer final : public juce::Component {
             const bool knobs = below - 47 - 22 < compact_below;
             return std::max(0, (knobs ? below - 58 - 22 : below - 47 - 22 - compact_below - 60) / SendRow::strip_height);
         }
-        void set_send_lines(int lines) {
-            if (send_lines == lines) return;
+        // The line of the sound switch, which every strip leaves free as soon as one of them needs it.
+        static constexpr int sound_height = 17;
+        static bool room_for_sound(int height) { return height - 10 - 147 - sound_height >= 58 + 22; }
+        bool has_sounds() const { return sound.several(); }
+        void set_lines(int lines, bool with_sound) {
+            const auto several = std::pair{sound.several(), mix_sound.several()};
+            if (send_lines == lines && sound_line == with_sound && placed == several) return;
             send_lines = lines;
+            sound_line = with_sound;
+            placed = several;
             resized();
             repaint();
         }
@@ -290,7 +332,8 @@ class Mixer final : public juce::Component {
             else text(g, "CH " + juce::String(static_cast<juce::int64>(id.value)), {32, 4, getWidth() - 32 - (automated.isVisible() ? 25 : 4), 20},
                       p.muted, 12, true, juce::Justification::centred);
             if (master_strip) line("Master", 27, p.ink);
-            if (master_strip) line("STEREO", 106, p.muted);
+            if (mix_sound.isVisible()) text(g, "WHOLE MIX", instrument.getBounds().withHeight(10), p.muted, 10, true, juce::Justification::centred);
+            if (master_strip) { if (!covers_output) line("STEREO", 106, p.muted); }
             else if (!is_group && pan.isVisible())
                 text(g, pan_lane ? "A " + pan.getTextFromValue(automation_value(*pan_lane, playhead) / 10.0) : juce::String("PAN"), compact ? pan_label.withTrimmedRight(pan_label.getWidth() / 2) : pan_label,
                      pan_lane ? p.accent : p.muted, 10, true, juce::Justification::centred);
@@ -389,6 +432,10 @@ class Mixer final : public juce::Component {
         const bool is_group;
         GroupId target{}; // The group or parent track that this channel plays into, or none for the master.
         RouteLink route;
+        SoundSwitch sound;
+        SoundSwitch mix_sound{mixer.theme, std::nullopt}; // On the master strip only.
+        std::pair<bool, bool> placed{};
+        bool sound_line{}, covers_output{};
         ChainButton fx{mixer.theme};
         ChainPower power{mixer.theme};
         juce::Rectangle<int> fx_row;
@@ -586,17 +633,20 @@ public:
         // Every strip keeps the same lines for sends, so that the faders stay level.
         std::size_t sends = 0;
         for (const auto& track : state.view.project->tracks) sends = std::max(sends, track.sends.size());
-        const auto lines = std::min(static_cast<int>(sends), Strip::room_for_sends(height));
+        const auto several = [](const auto& strip) { return strip->has_sounds(); };
+        const bool sound = Strip::room_for_sound(height) &&
+                           (master.has_sounds() || std::ranges::any_of(strips, several) || std::ranges::any_of(groups, several));
+        const auto lines = std::min(static_cast<int>(sends), Strip::room_for_sends(height - (sound ? Strip::sound_height : 0)));
         for (std::size_t i = 0; i < strips.size(); ++i) {
-            strips[i]->set_send_lines(lines);
+            strips[i]->set_lines(lines, sound);
             strips[i]->setBounds(static_cast<int>(i) * width, 0, width, height);
         }
         buses.setSize(count * width, height);
         for (int i = 0; i < count; ++i) {
-            groups[static_cast<std::size_t>(i)]->set_send_lines(lines);
+            groups[static_cast<std::size_t>(i)]->set_lines(lines, sound);
             groups[static_cast<std::size_t>(i)]->setBounds(i * width, 0, width, height);
         }
-        master.set_send_lines(lines);
+        master.set_lines(lines, sound);
     }
 
     void paint(juce::Graphics& g) override { g.fillAll(theme.colors.backdrop); }
@@ -613,10 +663,88 @@ public:
         master.tick(transport);
     }
 
+    // VARIANT-002: the sound of a channel, or of the whole mix without one. Each gesture is one of the variants.* operations.
+    using SoundPlace = std::optional<std::uint64_t>;
+    std::optional<SoundPlace> hearing_original; // While O is held. Set by the owner, which plays it.
+
+    static std::vector<std::uint64_t> covered(const SoundPlace& place) { return place ? std::vector{*place} : std::vector<std::uint64_t>{}; }
+    // What the keys work on: the channel that is selected here.
+    std::uint64_t chosen_channel() const {
+        if (path.group().value) return path.group().value;
+        const auto& tracks = state.view.project->tracks;
+        return std::ranges::find(tracks, state.selection.track, &Track::id) == tracks.end() ? 0 : state.selection.track.value;
+    }
+    void try_sound(const SoundPlace& place) {
+        perform([&] {
+            // A mix of several variants has no name of its own to come back to, so it gets one before the copy.
+            const bool kept = !place && mixed_sounds(*state.view.project);
+            std::vector<Command> commands(kept ? 2 : 1, TrySound{covered(place), {}});
+            const auto created = state.commit(commands, state.view.revision);
+            const auto& variants = state.view.project->part_variants;
+            const auto name = [&](std::size_t back) { return juce::String::fromUTF8(variants[variants.size() - back].name.c_str()); };
+            if (notice) notice("New sound  /  " + name(1) + (kept ? "  /  What played is kept as " + name(2) : "  /  The one before stays as it was"));
+        });
+    }
+    void choose_sound(const SoundPlace& place, VariantId variant) {
+        perform([&] {
+            const Command command = SelectSound{covered(place), variant};
+            // Consecutive switches of one place are one undo step.
+            const HistoryStep step{((place ? *place + 1 : 0) * 1099511628211ULL) | (1ULL << 63) | (1ULL << 62), "Change Sound"};
+            state.commit_result(std::span(&command, 1), state.view.revision, {}, &step);
+            if (notice) notice("Sound  /  " + sound_name(variant));
+        });
+    }
+    void step_sound(bool backwards) {
+        const auto channel = chosen_channel();
+        const auto choice = sound_choice(*state.view.project, channel);
+        if (!choice.several()) { if (report) report("This channel has only one sound. V tries another."); return; }
+        const auto count = choice.offered.size();
+        choose_sound(channel, choice.offered[(choice.index() + (backwards ? count - 1 : 1)) % count]);
+    }
+    juce::PopupMenu sound_menu(const SoundPlace& place, const VariantChoice& choice) {
+        juce::PopupMenu m;
+        const auto act = [this, revision = state.view.revision, generation = state.generation](auto action) {
+            return [guard = juce::Component::SafePointer<Mixer>(this), revision, generation, action] {
+                if (guard && guard->state.generation == generation && guard->state.view.revision == revision) action(*guard);
+            };
+        };
+        for (const auto id : choice.offered)
+            m.addItem(sound_name(id), true, choice.active == id, act([place, id](Mixer& view) { view.choose_sound(place, id); }));
+        m.addSeparator();
+        m.addItem(place ? "New Sound" : "New Mix", act([place](Mixer& view) { view.try_sound(place); }));
+        if (choice.active && choice.active->value) {
+            const auto id = *choice.active;
+            m.addItem("Rename Variant...", act([id](Mixer& view) { view.rename_sound(id); }));
+            // Of a mix that other channels play too, only the switch of the mix disposes.
+            const auto& sounds = state.view.project->sounds;
+            const bool shared = place && std::ranges::any_of(sounds, [&](const SoundPart& part) {
+                return part.channel != *place && (part.active == id || std::ranges::find(part.versions, id, &SoundVersion::variant) != part.versions.end());
+            });
+            if (!shared) m.addItem("Put Away " + sound_name(id), act([place, id](Mixer& view) {
+                view.perform([&] {
+                    view.state.commit({SelectSound{covered(place), {}}, PutAwayVariant{id, true}});
+                    if (view.notice) view.notice("Put away  /  " + view.sound_name(id));
+                });
+            }));
+        }
+        if (!choice.away.empty()) {
+            juce::PopupMenu away;
+            for (const auto id : choice.away) {
+                juce::PopupMenu each;
+                each.addItem("Bring Back", act([id](Mixer& view) { view.commit(PutAwayVariant{id, false}, view.state.view.revision); }));
+                each.addItem("Remove", act([id](Mixer& view) { view.commit(RemoveVariant{id}, view.state.view.revision); }));
+                away.addSubMenu(sound_name(id), each);
+            }
+            m.addSubMenu("Variants Put Away", away);
+        }
+        return m;
+    }
+
     std::function<void(TrackId)> edit_instrument;
     std::function<void(std::uint64_t)> open_fx;
     std::function<void(std::uint64_t)> show_automation; // A track, a group or 0 for the master.
     std::function<void(const juce::String&)> report;
+    std::function<void(const juce::String&)> notice; // What was done, without asking for attention.
     std::function<void(const Command*)> preview; // The level being dragged, or null when the gesture ends.
 
 private:
@@ -630,6 +758,28 @@ private:
     GroupId inspected{};
     Strip master{*this, {}};
     std::vector<std::unique_ptr<Strip>> strips, groups;
+
+    void connect(SoundSwitch& control) {
+        const auto place = control.channel;
+        control.create = [this, place] { try_sound(place); };
+        control.choose = [this, place](VariantId variant) { choose_sound(place, variant); };
+        control.build_menu = [this, place](const VariantChoice& choice) { return sound_menu(place, choice); };
+    }
+    juce::String sound_name(VariantId id) const { return juce::String::fromUTF8(variant_name(*state.view.project, id).c_str()); }
+    void rename_sound(VariantId id) {
+        const auto now = variant_name(*state.view.project, id);
+        ask_text(*this, theme, "Rename Variant", {}, "Name", juce::String::fromUTF8(now.c_str()),
+                 [guard = juce::Component::SafePointer<Mixer>(this), id, now, generation = state.generation](const std::string& to) {
+                     if (guard && guard->state.generation == generation && !to.empty() && to != now)
+                         guard->commit(RenameVariant{id, to}, guard->state.view.revision);
+                 });
+    }
+    // The settings in an open plug-in window belong to the sound that is left, so they enter the project first.
+    void perform(const std::function<void()>& action) {
+        try { if (state.apply_editors()) action(); }
+        catch (const std::exception& e) { if (report) report(error_text(e)); }
+        refresh();
+    }
 
     void reveal(GroupId id) {
         const auto found = std::ranges::find_if(groups, [&](const auto& strip) { return strip->group == id; });

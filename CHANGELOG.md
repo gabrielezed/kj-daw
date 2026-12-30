@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- #283: **variants of the sound**, for agents and scripts first. Trying one keeps the fader, effects with all plug-in settings, sends, instrument and automation of a track, a group, the master or the whole mix, and goes on with an equal copy. Takes and mixes are chosen independently. Projects are saved in format 37, where another mix takes a few lines until something changes ([ADR-128](docs/decisions/0128-variants-of-the-sound.md)).
+- #281: **the switch for sounds in the mixer**: a small `+` on every strip and on the master, and one for the whole mix, then `‹ name 2/3 ›`. With Mixing open, **V**, **T** and **O** work on the sound of the selected channel. The settings in an open plug-in window are kept with the sound you leave. When channels play different variants, a new mix first keeps what you hear as a mix of its own.
+- #283: **variants of the sound**. Trying one keeps the fader, effects with all plug-in settings, sends, instrument and automation of a track, a group, the master or the whole mix, and goes on with an equal copy. Takes and mixes are chosen independently. Projects are saved in format 37, where another mix takes a few lines until something changes ([ADR-128](docs/decisions/0128-variants-of-the-sound.md)).
 - #283: KJ no longer saves a project whose effects hold more settings than it can open again. The edit is refused instead.
 - #170: enable Send clock per MIDI output so external sequencers follow KJ tempo, start, stop and song position. Configure the receiving device for external sync.
 - #281: **`+` and `‹ name 2/3 ›` on tracks and on parts of them**. Press **V** to try something on the time selection, the selected items or the track. **T** and **Shift+T** switch, also while the song plays, and holding **O** lets you hear Original without changing anything. The name lists the variants, with Rename and Put Away. An audio item with several takes still changes take with T.
