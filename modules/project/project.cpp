@@ -141,7 +141,7 @@ std::vector<ResolvedAudioAsset> resolve_device_audio(const Project& project, con
         const auto* asset = find_asset(project, id);
         if (!asset || !asset->content || asset->metadata.channels > descriptor.max_channels)
             throw Error(ErrorCode::missing, "Assign or restore audio for " + std::string(descriptor.label));
-        resources.push_back({descriptor.id, asset->metadata.rate, asset->metadata.channels, asset->content->samples(),
+        resources.push_back({descriptor.id, asset->metadata.rate, asset->metadata.channels, asset->content->resident_samples(),
                              asset->content});
     }
     return resources;
@@ -152,8 +152,10 @@ std::vector<ResolvedAudioAsset> available_device_audio(const Project& project, c
     std::vector<ResolvedAudioAsset> resources;
     for (const auto& descriptor : provider.audio_bindings) {
         const auto* asset = find_asset(project, bound_audio_asset(state, descriptor.id));
-        if (asset && asset->content && asset->metadata.channels <= descriptor.max_channels)
-            resources.push_back({descriptor.id, asset->metadata.rate, asset->metadata.channels, asset->content->samples(), asset->content});
+        if (!asset || !asset->content || asset->metadata.channels > descriptor.max_channels) continue;
+        try {
+            resources.push_back({descriptor.id, asset->metadata.rate, asset->metadata.channels, asset->content->resident_samples(), asset->content});
+        } catch (const Error&) {} // Too long to hold in memory, so it is not available to a device.
     }
     return resources;
 }

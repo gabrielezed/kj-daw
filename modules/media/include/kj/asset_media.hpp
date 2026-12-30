@@ -16,6 +16,7 @@ struct AssetLoad {
     const AudioAssetMetadata* metadata;
     std::shared_ptr<const AudioAssetContent> content{};
     AssetAvailability issue{AssetAvailability::missing};
+    std::optional<bool> to_disk{}; // Set by load_all, which decides for the whole session.
 };
 
 // What a converter did about the silence that a codec adds around the music.
@@ -50,8 +51,8 @@ public:
     static std::shared_ptr<const AudioAssetContent> create(unsigned rate, unsigned channels, std::span<const float> interleaved);
 private:
     friend class StagedAudioImport;
-    static std::shared_ptr<const AudioAssetContent> admit(std::vector<std::uint8_t> bytes, const AudioAssetMetadata*);
-    static ImportedAudio read(const std::filesystem::path&, const AudioAssetMetadata*, Converter = nullptr);
+    static std::shared_ptr<const AudioAssetContent> admit(std::vector<std::uint8_t> bytes, const AudioAssetMetadata*, std::optional<bool> to_disk = {});
+    static ImportedAudio read(const std::filesystem::path&, const AudioAssetMetadata*, Converter = nullptr, std::optional<bool> to_disk = {});
 };
 
 // Metadata gathered from a pinned file handle before musician confirmation or full decoding (ADR-046).

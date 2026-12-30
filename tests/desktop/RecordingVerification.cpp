@@ -5,6 +5,7 @@
 #include "core/Paths.hpp"
 
 #include <kj/asset_media.hpp>
+#include <kj/memory_budget.hpp>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <thread>
 
@@ -442,6 +443,55 @@ int Workspace::verify_recording(const juce::File& directory) {
         record(5000);
         finish();
         require(host->state.view.project->tracks[2].regions.at(0).start == ending, "A take from the end landed elsewhere");
+        host->dispatch(undo);
+
+        // ADR-130: a take that no longer fits in memory plays from the disk, from the first frame and after a jump.
+        host->set_input(ids[2], {2, 1, true, false});
+        host->arrangement.seek({});
+        {
+            struct SmallMemory {
+                SmallMemory() {
+                    // The smallest budget that still takes a recording, now that the project holds others. It goes to the disk.
+                    std::vector<float> probe(480'000, 0.125f);
+                    for (std::uint64_t budget = 1024 * 1024;; budget += 256 * 1024) {
+                        override_audio_memory_budget(budget);
+                        try {
+                            require(AssetMedia::create(48'000, 1, probe)->on_disk(), "The probe stayed in memory");
+                            return;
+                        } catch (const Error&) {}
+                    }
+                }
+                ~SmallMemory() { override_audio_memory_budget(0); }
+            } small;
+            cable.second.resize(550'000);
+            for (std::size_t i = 0; i < cable.second.size(); ++i) cable.second[i] = static_cast<float>(i % 977 + 1) / 4000.0f;
+            record(485'000);
+            finish();
+        }
+        cable.second.clear();
+        const auto streamed = host->state.view.project->tracks[2].regions.at(0);
+        const auto content = find_asset(*host->state.view.project, streamed.asset)->content;
+        require(content->on_disk(), "The long take stayed in memory");
+        for (const auto place : {Tick{}, Tick{4 * ticks_per_quarter}}) {
+            host->arrangement.seek(place);
+            const auto began = static_cast<std::size_t>(TempoIndex(host->state.view.project->tempos, 48'000).frame(place).value);
+            cable.heard.clear();
+            host->dispatch(play);
+            until("playback from the disk", [&] { return cable.heard.size() > 200'000; });
+            host->dispatch(stop);
+            // The other tracks are silent here except for single marks, so the ramp of the take is what the output holds.
+            const auto samples = content->samples();
+            const auto start = static_cast<std::size_t>(std::ranges::find_if(cable.heard, [](float value) { return value != 0.0f; }) - cable.heard.begin());
+            std::size_t differ{};
+            double level{};
+            for (std::size_t i = 1000; i < 100'000; ++i) {
+                const auto expected = samples[static_cast<std::size_t>(streamed.offset) + began + i];
+                if (i == 1000) level = cable.heard[start + i] / expected;
+                differ += std::abs(cable.heard[start + i] - level * expected) > 0.001;
+            }
+            require(level > 0.1 && differ < 10, "Playback from the disk differs in " + std::to_string(differ) + " samples, level " + std::to_string(level));
+        }
+        require(host->transport.take_disk_misses() == 0, "The disk was late");
         host->dispatch(undo);
         host.reset(); // Before the settings that it writes.
         run.getChildFile("recording.txt").replaceWithText("PASS\n");
