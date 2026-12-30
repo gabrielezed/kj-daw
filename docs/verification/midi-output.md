@@ -41,6 +41,8 @@ Clock tests compare pulse counts and deadlines against the tempo map at 44.1 and
 | 2b8c6360 | Linux sender, fake sink | PASS, median 47 µs, p99 287 µs, maximum 297 µs |
 | 2b8c6360 | Windows sender, fake sink with high-resolution wait | PASS, median 299 µs, p99 555 µs, maximum 563 µs |
 | 2b8c6360 | Windows desktop workflow | FAIL, the settings test assumed only one output was enumerated. The following revision identifies its synthetic output explicitly. |
+| dfbd6cfc | Local Linux clock tests | PASS, 1,157 assertions in 24 fake-port cases, including ten-minute tempo maps and loop edge cases |
+| d5b4d7b3 | Documentation check | FAIL, `current-state.md` exceeded its budget by one word. Corrected in the following revision. |
 | 5ba1765d | Windows real driver, MIDI cables, drum machine and listening | NOT RUN |
 
 ## Owner checklist
