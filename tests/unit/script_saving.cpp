@@ -88,6 +88,7 @@ TEST_CASE("A project keeps a script only on request", "[scripting]") {
     CHECK(rows.find("\"kind\":\"track\"") != std::string::npos);
     CHECK(rows.find("\"kind\":\"clip\"") != std::string::npos);
     CHECK(rows.find("\"kind\":\"source\"") != std::string::npos);
+    CHECK(rows.find("\"name\":\"Closed\"") != std::string::npos);
 
     // By name, with the saved arguments and seed unless given: the same music again.
     const auto notes = [](const Project& project) { return project.sources.back().notes.front().data.velocity; };

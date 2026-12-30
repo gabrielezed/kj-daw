@@ -489,6 +489,9 @@ ValueMap script_row(const SavedScript& script) {
                  field("firstSource", id(made.first_source)), field("endSource", id(made.end_source)));
 }
 
+template<class Item> // A concept, because MSVC answers no to the same question inside a generic lambda.
+concept Named = requires(const Item& item) { item.name; };
+
 // What the last saved run made and still exists, without notes and automation, which belong to these.
 QueryRows script_results(const Project& project, const SavedScript& script) {
     std::vector<ValueMap> rows;
@@ -496,7 +499,7 @@ QueryRows script_results(const Project& project, const SavedScript& script) {
         for (const auto& item : items) {
             if (item.id.value < first || item.id.value >= end) continue;
             rows.push_back(table(field("kind", kind), field("id", id(item.id.value))));
-            if constexpr (requires { item.name; }) rows.back().emplace_back("name", one(item.name));
+            if constexpr (Named<std::remove_cvref_t<decltype(item)>>) rows.back().emplace_back("name", one(item.name));
         }
     };
     const auto& made = script.results;
