@@ -49,16 +49,17 @@ public:
     // A save or export that a client asked for (ADR-051). The client proposed a file name, KJ chose the folder. A preset
     // import (ADR-080) names an existing file instead.
     struct FileRequest {
-        enum class Kind { save, wave, tracks, preset_export, preset_import };
+        enum class Kind { save, wave, tracks, versions, preset_export, preset_import };
         std::string id;
         std::string label;
         std::uint32_t pid{};
         Kind kind{};
-        std::size_t files{};        // Of an export of separate tracks, whose path is a new folder. Zero for one file.
+        std::size_t files{};        // Of an export of separate tracks or versions, whose path is a new folder. Zero for one file.
         std::filesystem::path path; // Proposed destination, free when the request arrived, or the file to import.
         bool new_folder{};          // The project was never saved, so KJ creates the folder of the path for it (ADR-094).
         std::string content;        // Section or tick range, sample format and tail of an export, or the preset and its device.
         std::vector<EditorRecord> editors{}; // Plug-in windows whose changes an export leaves out unless they are applied first.
+        bool folder() const { return kind == Kind::tracks || kind == Kind::versions; } // The path is a new folder of files.
     };
 
     // A client whose request was refused because of open plug-in windows (#245).
@@ -77,6 +78,9 @@ public:
         // The same for separate tracks in a new folder.
         std::function<std::shared_ptr<WaveExportTask>(const std::filesystem::path&, std::shared_ptr<const Project>, RenderConfig,
                                                        const TrackExportOptions&)> export_tracks;
+        // The same for whole mixes of several variants.
+        std::function<std::shared_ptr<WaveExportTask>(const std::filesystem::path&, std::shared_ptr<const Project>, RenderConfig,
+                                                       const std::vector<VariantId>&, const WaveExportOptions&)> export_versions;
         // Starts a render of a channel into the project (ADR-075), or returns null while another render or export runs.
         std::function<std::shared_ptr<AudioRenderTask>(std::shared_ptr<const Project>, ChannelRenderRequest, RenderPlacement)> render_audio;
         std::function<bool()> exporting = [] { return false; };
