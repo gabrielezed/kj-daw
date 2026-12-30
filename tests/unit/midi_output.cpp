@@ -1119,3 +1119,34 @@ TEST_CASE("A pattern shorter than a block keeps its seam in the callback timelin
     CHECK(sent[3].second == sent[4].second);
     CHECK(std::abs(sent[4].second - 1001563) <= 1);
 }
+
+TEST_CASE("Muting a track leaves the port clock running", "[unit][midi-clock]") {
+    using namespace kj;
+    Project song{"Clock", 120000, 2, {{{1}, "A", {}, audio_only_device}}};
+    song.tracks[0].midi_output = {"x", "x", 1, 128, 128, 128};
+    const TempoPoint tempo{{1}, {}, 120000};
+    PlaybackPlan plan{48000, TempoIndex({&tempo, 1}, 48000), {9600}, 240000, {}, {}, {}};
+    auto port = std::make_shared<MidiOutbox<>>();
+    MidiRouting routing;
+    MidiRouting::Connections ports{{"x", {port, 0, true}}};
+    auto table = routing.prepare(song, ports, nullptr);
+    std::vector<MidiPacket> sent;
+    const auto drain = [&] { while (port->dispatch(2000000, [&](auto p) { sent.push_back(p); })) {} };
+    routing.begin(table.get(), 1000000, 128, 48000, true);
+    routing.live({1}, {0, 60, 100, 1, true});
+    routing.render(plan, 0, 128, 0, 0, 0, plan.frames, true, 0, 1);
+    routing.finish();
+    drain();
+    song.tracks[0].mix.mute = true;
+    table = routing.prepare(song, ports, table.get());
+    drain();
+    routing.begin(table.get(), 1020833, 128, 48000, true);
+    routing.render(plan, 1000, 128, 0, 0, 0, plan.frames, false, 0, 1);
+    routing.finish();
+    drain();
+    CHECK(std::ranges::count(sent, MidiPacket{0x90, 60, 100}) == 1);
+    CHECK(std::ranges::count(sent, MidiPacket{0x80, 60, 0}) == 1);
+    CHECK(std::ranges::count(sent, MidiPacket{0xfa, 0, 0}) == 1);
+    CHECK(std::ranges::count(sent, MidiPacket{0xf8, 0, 0}) == 2);
+    CHECK(std::ranges::count(sent, MidiPacket{0xfc, 0, 0}) == 0);
+}

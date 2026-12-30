@@ -43,6 +43,9 @@ Clock tests compare pulse counts and deadlines against the tempo map at 44.1 and
 | 2b8c6360 | Windows desktop workflow | FAIL, the settings test assumed only one output was enumerated. The following revision identifies its synthetic output explicitly. |
 | dfbd6cfc | Local Linux clock tests | PASS, 1,157 assertions in 24 fake-port cases, including ten-minute tempo maps and loop edge cases |
 | d5b4d7b3 | Documentation check | FAIL, `current-state.md` exceeded its budget by one word. Corrected in the following revision. |
+| 5122c1fb | [CI](https://github.com/gabrielezed/kj-daw/actions/runs/52718338559), Linux release and ASan/UBSan, Windows core, desktop and VST3, MCP worker | PASS |
+| 5122c1fb | Windows package CI | FAIL, the cold release build reached the 45-minute job timeout. It saved the compiler cache for the next run. |
+| 5122c1fb | Sender with fake sink | PASS, Linux median 175 µs, p99 and maximum 279 µs. Windows median 294 µs, p99 590 µs and maximum 610 µs. |
 | 5ba1765d | Windows real driver, MIDI cables, drum machine and listening | NOT RUN |
 
 ## Owner checklist
