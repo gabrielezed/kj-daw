@@ -37,9 +37,10 @@ std::vector<float> noise(std::uint64_t frames, unsigned channels, unsigned seed)
 // Too small for the samples and large enough for the peak cache.
 constexpr std::uint64_t small_budget = 1024 * 1024;
 
-// The smallest budget that takes the recording beside what other tests still hold sends it to the disk.
-std::shared_ptr<const AudioAssetContent> on_disk(unsigned rate, unsigned channels, const std::vector<float>& samples) {
-    for (std::uint64_t bytes = small_budget;; bytes += small_budget / 4) {
+// `held` is what the caller knows to be in memory. The smallest budget that takes the recording beside what other tests still hold sends it to the disk.
+std::shared_ptr<const AudioAssetContent> on_disk(unsigned rate, unsigned channels, const std::vector<float>& samples,
+                                                 std::uint64_t held = 0) {
+    for (std::uint64_t bytes = small_budget + held;; bytes += small_budget / 4) {
         const BudgetOverride budget(bytes);
         try {
             auto content = AssetMedia::create(rate, channels, samples);
@@ -262,7 +263,7 @@ TEST_CASE("ADR-130 a large session plays in real time from the disk", "[.][disk-
     constexpr std::uint64_t frames = std::uint64_t{rate} * 300;
     Session session(Project{"Large", 120'000, 1, {}});
     for (unsigned i = 0; i < tracks; ++i) {
-        const AudioAssetId asset{only_id(session, AdmitAudioAsset{"Take", on_disk(rate, 1, noise(frames, 1, 100 + i))})};
+        const AudioAssetId asset{only_id(session, AdmitAudioAsset{"Take", on_disk(rate, 1, noise(frames, 1, 100 + i), i * frames / 3)})};
         only_id(session, AddAudioRegion{TrackId{only_id(session, AddTrack{"Track"})}, asset, {}, 0, frames});
     }
     const auto& project = *session.snapshot().project;
