@@ -37,7 +37,6 @@ Preserve projects, listening archives and builds.
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.
 - **PERSIST-002** [autosave](../decisions/0081-autosave.md) (#196), **PERSIST-003** [older projects](../decisions/0086-saving-older-projects-in-place.md): owner check.
 - **MIX-008** [Distortion](../engineering/native-distortion.md) (#192), **MIX-009** [Envelope](../engineering/native-envelope.md) (#209), **MIX-011** [IR Loader](../engineering/native-convolver.md) (#237), **INST-004** [Drum](../engineering/native-drum.md) (#210), [levels](../engineering/factory-levels.md), **#189** [loop tempo](../decisions/0087-pattern-loop-tempo.md): listening, CPU.
-- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): review of the [panel](../decisions/0068-dedicated-device-panels.md).
 
 ## Owner checks still open
 

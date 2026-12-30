@@ -1,6 +1,6 @@
 # Wave Synth
 
-**Status: INST-003, implemented** (section 14). The owner accepted the patches on December 24, 2026; review of the panel is open. Owner direction of December 22, 2026: a general-purpose polyphonic synthesizer, not an emulation, with three oscillators, at least 16 notes, custom waveforms and an extremely CPU-efficient implementation.
+**Status: INST-003, done** (section 14). The owner accepted the patches on December 24, 2026 and the panel on December 30. Owner direction of December 22, 2026: a general-purpose polyphonic synthesizer, not an emulation, with three oscillators, at least 16 notes, custom waveforms and an extremely CPU-efficient implementation.
 
 Working identity: type `kj.wave-synth`, name "Wave Synth". The name can change at any time. The type ID is saved in projects, so it is fixed when package G1 merges. Poly Synth (`kj.poly-synth`) stays unchanged and existing projects keep their sound.
 
@@ -377,7 +377,7 @@ public:
 | **H4b** Automation delivery | Claude | Resolved indices, 32-frame points, fallback for other processors. | H4a, A2 | A cutoff sweep is identical for every block size | Done by [ADR-066](../decisions/0066-instrument-automation-points.md) |
 | **G5** Patches, H6 | Claude | 16 patches, `load-patch`, live knob drags | A2, H3 | Owner listening | Done, accepted December 24, 2026 |
 | **A3** Optimization | Claude | SSE2 replacement of `kernels.hpp`, profile B0 to B6 on Linux and MSVC | A2, G4 | Budgets met on MSVC, or the miss is explained with a profile | Done, budgets met with GCC and MSVC ([measurements](../engineering/native-wave-synth.md#cpu-cost)) |
-| **G6** Panel | Claude | Section 13 | G5 accepted | Screenshots at 100, 150 and 200 % | Implemented ([ADR-068](../decisions/0068-dedicated-device-panels.md)), owner review open |
+| **G6** Panel | Claude | Section 13 | G5 accepted | Screenshots at 100, 150 and 200 % | Done, accepted December 30, 2026 ([ADR-068](../decisions/0068-dedicated-device-panels.md)) |
 
 First day: A1 for Astra; G1, then G2, for Gemini. A1 touches only new files, the test list and `modules/audio/playback.cpp`, which PR #110 does not change. H2 and H3 wait because #110 changes the device contract, the instrument editor and the workspace.
 
