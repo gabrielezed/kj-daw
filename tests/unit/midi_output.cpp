@@ -556,6 +556,10 @@ TEST_CASE("Pattern and recording loop seams send their specified transport messa
     CHECK(count(from_zero, 0xf2) == 2);
     CHECK(count(from_zero, 0xfb) == 2);
     CHECK(count(from_zero, 0xfc) == 2);
+    const auto tiny_pattern = run(MidiClockLoop::pattern, 0, 3, 20);
+    CHECK(count(tiny_pattern, 0xfa) == 21);
+    CHECK(count(tiny_pattern, 0xfc) == 20);
+    CHECK(count(tiny_pattern, 0xf8) == 21);
     const auto recording = run(MidiClockLoop::recording, 101, 500);
     CHECK(count(recording, 0xf2) == 3);
     CHECK(count(recording, 0xfb) == 3);

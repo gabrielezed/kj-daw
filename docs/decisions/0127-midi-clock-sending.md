@@ -10,7 +10,7 @@ The musician enables Send clock for each output in Settings > MIDI. The switch a
 
 ## Transport
 
-No pulses run while stopped, paused or in count-in. Start at zero sends FA and the first F8. Elsewhere the next sixteenth gets F2 and FB followed by F8. Start or Continue is scheduled one millisecond before its first pulse where possible. If the next sixteenth exceeds 16,383, KJ sends pulses without F2 or FB and reports the limit. Playback that merely passes the limit continues normally.
+No pulses run while stopped, paused or in count-in, so a stopped project does not drive external gear. Some receivers may need time to lock after playback begins. Start at zero sends FA and the first F8. Elsewhere the next sixteenth gets F2 and FB followed by F8. Start or Continue is scheduled one millisecond before its first pulse where possible. If the next sixteenth exceeds 16,383, KJ sends pulses without F2 or FB and reports the limit. Playback that merely passes the limit continues normally.
 
 Stop, pause, seek, device stop, port disable, clock disable, project close and exit discard pending pulses. The sender sends FC once if its receiver is running. A seek while playing joins again. At the end, queued pulses and FC retain their presentation times, including the audio tail. Audio dropout shifts queued clock deadlines along with the note deadlines and preserves transport state.
 
