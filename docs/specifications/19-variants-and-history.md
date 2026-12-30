@@ -1,6 +1,6 @@
 # Variants and history in the workspace
 
-**Proposed contract for REQ-05.** The owner tried the [playable prototype](https://claude.ai/artifact/4RDi9rj9oHgGMWixg6C6WZ) and approved its direction on December 28, 2026. The switch works for the takes of audio items (VARIANT-002), and the Versions window changes song variant in the open session ([ADR-120](../decisions/0120-song-switch-in-the-open-session.md)). The rest has no code yet. Research and comparisons are in the [owner report](https://claude.ai/artifact/AQbiFCPKkDavWPacDRHQFP) (Italian). [ADR-118](../decisions/0118-variants-of-parts.md) records how variants are stored in the project, [ADR-119](../decisions/0119-compact-history.md) how the history is stored on disk. [Version history](08-version-control.md) stays the contract of what works today.
+**Proposed contract for REQ-05.** The owner tried the [playable prototype](https://claude.ai/artifact/4RDi9rj9oHgGMWixg6C6WZ) and approved its direction on December 28, 2026. The switch works for the takes of audio items (VARIANT-002), and the Versions window changes song variant in the open session ([ADR-120](../decisions/0120-song-switch-in-the-open-session.md)). The project keeps variants of what a track plays, with public operations and no control in the desktop yet (VARIANT-001). The rest has no code yet. Research and comparisons are in the [owner report](https://claude.ai/artifact/AQbiFCPKkDavWPacDRHQFP) (Italian). [ADR-118](../decisions/0118-variants-of-parts.md) records how variants are stored in the project, [ADR-119](../decisions/0119-compact-history.md) how the history is stored on disk. [Version history](08-version-control.md) stays the contract of what works today.
 
 **Its one job:** a musician tries, hears, compares and keeps alternatives without learning a system. Success means that nobody needs the words branch, commit or merge.
 
@@ -138,17 +138,17 @@ The switch is a change inside the session, from the desktop and from live client
 
 ## Public operations
 
-All are registered, previewable and shared by desktop, CLI, live session and MCP. Names are proposals until implementation.
+All are registered, previewable and shared by desktop, CLI, live session and MCP. `variants.take-from-song` and `variants.apply-change` are proposals.
 
 | Operation | Effect |
 | --- | --- |
-| `variants.try` | Tracks or all, a range, a section name or the whole time line, optional name. Creates and selects a variant |
+| `variants.try` | Tracks, a range or the whole time line, and a name or an empty text for the next free one. Creates and selects a variant. A section name comes later |
 | `variants.select` | Variant for a scope. The scope may be smaller than the variant |
 | `variants.rename`, `variants.set-colour`, `variants.put-away`, `variants.remove` | The variant itself. Removing the active one is refused |
 | `variants.take-from-song` | Parts of a checkpoint or song variant into the current song |
 | `variants.apply-change` | A change of one version into others, with the settings that conflict |
-| `variants.list`, `variants.parts` | Variants with scope, author, time, state and difference from Original; parts with their versions and the active one |
-| `variants.content` | Pages of the notes, items, automation or sound of one version, active or not |
+| `variants.list`, `variants.parts` | Variants with their state and the number of parts; parts with their versions and the active one. Author, time and the difference from Original come with the tray |
+| `variants.content` | Pages of the notes, items and automation in every version of a part, active or not |
 | History `select` with the session kept, `moments` | Extend the present history methods |
 
 A candidate render with `variants.select` in its batch lets an agent hear a version without choosing it. Holding O and playing a past moment are listening states, like Solo: they change no revision.

@@ -80,13 +80,30 @@ Project read_records(std::istream& stream, unsigned format) {
     MidiSource* source = nullptr;
     Pattern* pattern = nullptr;
     bool pattern_section = false;
-    DeviceState* bound = nullptr; // The effect that insert-audio records belong to.
-    DeviceTags* tagged = nullptr; // Of the insert that the last records describe.
-    std::size_t device_bytes{};
-    const auto record_limit = (format == 1 ? max_entities : (format >= 10 ? 5 : format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points) +
-        (format >= 11 ? max_automation_lanes + max_automation_points : 0) + (format >= 22 ? 2 * max_control_points : 0);
     Automation* lane = nullptr;
     ControlLane* control = nullptr;
+    DeviceState* bound = nullptr; // The effect that insert-audio records belong to.
+    DeviceTags* tagged = nullptr; // Of the insert that the last records describe.
+    // Format 36: the versions of parts that wait. The records of one are read as a track and then taken from it.
+    PartVersion* version = nullptr;
+    Track waiting;
+    bool in_parts = false;
+    const auto close_version = [&] {
+        if (!version) return;
+        auto& content = version->content;
+        content.clips = std::exchange(waiting.clips, {});
+        content.regions = std::exchange(waiting.regions, {});
+        content.automation = std::exchange(waiting.automation, {});
+        version = nullptr;
+        track = nullptr;
+        source = nullptr;
+        control = nullptr;
+        lane = nullptr;
+    };
+    std::size_t device_bytes{};
+    const auto record_limit = (format == 1 ? max_entities : (format >= 10 ? 5 : format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points) +
+        (format >= 11 ? max_automation_lanes + max_automation_points : 0) + (format >= 22 ? 2 * max_control_points : 0) +
+        (format >= 36 ? 2 * max_waiting_entities + max_part_variants * (max_part_versions + 1) : 0);
     for (std::size_t count = 0;; ++count) {
         auto record = next(stream);
         const auto kind = record.word();
@@ -108,12 +125,48 @@ Project read_records(std::istream& stream, unsigned format) {
         if (kind != "insert-audio" && kind != "insert-label" && kind != "insert-preset") tagged = nullptr;
         if (kind == "end") {
             record.end();
+            close_version();
             std::string trailing;
             if (read_record(stream, trailing)) throw Error(ErrorCode::format, "Data after project end");
             break;
         }
         if (count == record_limit) throw Error(ErrorCode::limit, "Too many project records");
-        if (format >= 11 && kind == "automation" && (track || group || master) && !pattern_section) {
+        if (version && !track && (kind == "clip" || kind == "region" || kind == "automation")) {
+            // The sources of a version come first. What plays them reads like the records of a track.
+            track = &waiting;
+            source = nullptr;
+            control = nullptr;
+        }
+        if (format >= 36 && kind == "part-variant" && project.parts.empty()) {
+            // Format 36 ends with the variants of parts, the parts and the versions that do not sound.
+            in_parts = true;
+            pattern_section = master = false;
+            pattern = nullptr;
+            track = nullptr;
+            group = nullptr;
+            source = nullptr;
+            control = nullptr;
+            lane = nullptr;
+            if (project.part_variants.size() == max_part_variants) throw Error(ErrorCode::limit, "Too many variants (1,024)");
+            project.part_variants.push_back({{record.integer<std::uint64_t>()}, record.name(), record.integer<std::uint32_t>(), flag(record)});
+        } else if (in_parts && kind == "part") {
+            close_version();
+            project.parts.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::uint64_t>()}, {record.integer<std::int64_t>()},
+                                     {record.integer<std::int64_t>()}, {record.integer<std::uint64_t>()}, {}});
+        } else if (in_parts && kind == "part-version" && !project.parts.empty()) {
+            close_version();
+            auto& versions = project.parts.back().versions;
+            if (versions.size() == max_part_versions) throw Error(ErrorCode::limit, "A part has at most 32 versions");
+            versions.push_back({{record.integer<std::uint64_t>()}, {}});
+            version = &versions.back();
+        } else if (version && kind == "source" && !track) {
+            auto& stored = version->content.sources;
+            stored.push_back({{record.integer<std::uint64_t>()}, record.name(), {record.integer<std::int64_t>()}, {}});
+            source = &stored.back();
+            control = nullptr;
+        } else if (in_parts && (!version || (kind != "note" && kind != "control" && kind != "point" && kind != "clip" && kind != "region" && kind != "automation"))) {
+            throw Error(ErrorCode::format, "Unexpected record in the parts section");
+        } else if (format >= 11 && kind == "automation" && (track || group || master) && !pattern_section) {
             // Formats 11+: an automation lane of the current track, group or master, followed by its points.
             auto& lanes = track ? track->automation : group ? group->automation : project.master_automation;
             if (lanes.size() >= max_automation_lanes) throw Error(ErrorCode::limit, "Too much automation");
@@ -452,21 +505,24 @@ void write_project(std::ostream& stream, const Project& project) {
                 line << '\n';
             });
     };
-    for (const auto& source : project.sources) {
-        emit([&](auto& line) {
-            line << "source " << source.id.value << ' ' << std::quoted(source.name) << ' ' << source.length.value << '\n';
-        });
-        for (const auto& [id, data] : source.notes) {
+    const auto write_sources = [&](const std::vector<MidiSource>& list) {
+        for (const auto& source : list) {
             emit([&](auto& line) {
-                line << "note " << id.value << ' ' << data.start.value << ' ' << data.duration.value
-                     << ' ' << data.pitch << ' ' << data.velocity << '\n';
+                line << "source " << source.id.value << ' ' << std::quoted(source.name) << ' ' << source.length.value << '\n';
             });
+            for (const auto& [id, data] : source.notes) {
+                emit([&](auto& line) {
+                    line << "note " << id.value << ' ' << data.start.value << ' ' << data.duration.value
+                         << ' ' << data.pitch << ' ' << data.velocity << '\n';
+                });
+            }
+            for (const auto& lane : source.controls) {
+                emit([&](auto& line) { line << "control " << control_name(lane.control) << '\n'; });
+                curve_points(lane.points);
+            }
         }
-        for (const auto& lane : source.controls) {
-            emit([&](auto& line) { line << "control " << control_name(lane.control) << '\n'; });
-            curve_points(lane.points);
-        }
-    }
+    };
+    write_sources(project.sources);
     const auto device_body = [&](const DeviceState& device) { write_device_body(device, emit); };
     const auto write_device = [&](std::string_view kind, const DeviceState& device) {
         emit([&](auto& line) {
@@ -507,6 +563,26 @@ void write_project(std::ostream& stream, const Project& project) {
             curve_points(item.points);
         }
     };
+    const auto write_regions = [&](const std::vector<AudioRegion>& regions) {
+        for (const auto& region : regions)
+            emit([&](auto& line) {
+                line << "region " << region.id.value << ' ' << region.asset.value << ' ' << region.start.value << ' '
+                     << region.offset << ' ' << region.frames << ' ' << region.fade_in << ' ' << region.fade_out << ' '
+                     << region.gain << ' ' << region.muted << ' ' << region.reversed << ' ' << region.colour << ' ' << region.group << ' ' << region.take_gain << ' ' << region.take << ' '
+                     << region.takes.size();
+                for (const auto& take : region.takes) line << ' ' << take.asset.value << ' ' << take.offset << ' ' << take.gain;
+                if (region.stretch != unit_stretch || region.pitch || region.snap) line << ' ' << region.stretch << ' ' << region.pitch;
+                if (region.snap) line << ' ' << region.snap;
+                line << '\n';
+            });
+    };
+    const auto write_clips = [&](const std::vector<MidiClip>& clips) {
+        for (const auto& clip : clips)
+            emit([&](auto& line) {
+                line << "clip " << clip.id.value << ' ' << std::quoted(clip.name) << ' '
+                     << clip.start.value << ' ' << clip.length.value << ' ' << clip.source.value << '\n';
+            });
+    };
     for (const auto& track : project.tracks) {
         const auto& device = track.instrument;
         emit([&](auto& line) {
@@ -536,17 +612,7 @@ void write_project(std::ostream& stream, const Project& project) {
             });
         if (track.parent.value)
             emit([&](auto& line) { line << "lane " << track.parent.value << '\n'; });
-        for (const auto& region : track.regions)
-            emit([&](auto& line) {
-                line << "region " << region.id.value << ' ' << region.asset.value << ' ' << region.start.value << ' '
-                     << region.offset << ' ' << region.frames << ' ' << region.fade_in << ' ' << region.fade_out << ' '
-                     << region.gain << ' ' << region.muted << ' ' << region.reversed << ' ' << region.colour << ' ' << region.group << ' ' << region.take_gain << ' ' << region.take << ' '
-                     << region.takes.size();
-                for (const auto& take : region.takes) line << ' ' << take.asset.value << ' ' << take.offset << ' ' << take.gain;
-                if (region.stretch != unit_stretch || region.pitch || region.snap) line << ' ' << region.stretch << ' ' << region.pitch;
-                if (region.snap) line << ' ' << region.snap;
-                line << '\n';
-            });
+        write_regions(track.regions);
         if (track.output.value)
             emit([&](auto& line) { line << "route " << track.output.value << '\n'; });
         for (const auto& send : track.sends)
@@ -555,12 +621,7 @@ void write_project(std::ostream& stream, const Project& project) {
                      << ' ' << send.enabled << '\n';
             });
         inserts(track.inserts, track.effects_bypass);
-        for (const auto& clip : track.clips) {
-            emit([&](auto& line) {
-                line << "clip " << clip.id.value << ' ' << std::quoted(clip.name) << ' '
-                     << clip.start.value << ' ' << clip.length.value << ' ' << clip.source.value << '\n';
-            });
-        }
+        write_clips(track.clips);
         automation(track.automation);
     }
     for (const auto& group : project.groups) {
@@ -591,6 +652,23 @@ void write_project(std::ostream& stream, const Project& project) {
             line << "pattern-placement " << placement.id.value << ' ' << placement.pattern.value
                  << ' ' << placement.start.value << '\n';
         });
+    for (const auto& variant : project.part_variants)
+        emit([&](auto& line) {
+            line << "part-variant " << variant.id.value << ' ' << std::quoted(variant.name) << ' ' << variant.colour << ' ' << variant.away << '\n';
+        });
+    for (const auto& part : project.parts) {
+        emit([&](auto& line) {
+            line << "part " << part.id.value << ' ' << part.track.value << ' ' << part.start.value << ' '
+                 << part.length.value << ' ' << part.active.value << '\n';
+        });
+        for (const auto& version : part.versions) {
+            emit([&](auto& line) { line << "part-version " << version.variant.value << '\n'; });
+            write_sources(version.content.sources);
+            write_regions(version.content.regions);
+            write_clips(version.content.clips);
+            automation(version.content.automation);
+        }
+    }
     stream.write("end\n", 4);
     if (!stream) throw Error(ErrorCode::io, "Project write failed");
 }

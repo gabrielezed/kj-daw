@@ -50,6 +50,8 @@ using PatternPlacementId = Id<struct PatternPlacementTag>;
 using MarkerId = Id<struct MarkerTag>;
 using RelationId = Id<struct RelationTag>;
 using AudioRegionId = Id<struct AudioRegionTag>;
+using VariantId = Id<struct VariantTag>;
+using PartId = Id<struct PartTag>;
 
 struct Tick {
     std::int64_t value{};
