@@ -2141,7 +2141,7 @@ juce::var LiveSession::dispatch(Request& r) {
         for (const auto& port : transport.midi.outputs.rows)
             ports.add(object({{"id", juce::String(port.id)}, {"name", juce::String(port.name)},
                 {"connected", port.connected}, {"enabled", port.enabled}, {"opened", port.opened},
-                {"active", port.active}, {"offsetMs", port.offset}}));
+                {"active", port.active}, {"offsetMs", port.offset}, {"clock", port.clock}}));
         return reply(object({{"session", juce::String(session_id)}, {"version", 1}, {"outputs", ports}}));
     }
     if (r.method == midi_inputs) {

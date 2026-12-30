@@ -1056,6 +1056,8 @@ void Workspace::timerCallback() {
         report("Different MIDI patches share one output channel. Choose separate channels.", false);
     if (transport.midi.outputs.overload.exchange(false))
         report("MIDI output overloaded. Affected notes released.", false);
+    if (transport.midi.outputs.clock_position_out_of_range.exchange(false))
+        report("MIDI song position exceeds the device limit. Sending clock pulses only.", false);
     if (transport.midi.outputs.full.exchange(false))
         report("Too many MIDI routes on one port. Use another output.", false);
     if (transport.midi.inputs.missing.exchange(false)) report("Choose a playable instrument for this track.", false);

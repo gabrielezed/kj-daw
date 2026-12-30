@@ -1055,19 +1055,21 @@ public:
     }
 
     void pause() {
-        midi.outputs.cancel();
+        midi.outputs.cancel_now();
         end_input();
         cancel_intent();
         if (recording_request) drop_request();
         cursor.control([](auto& p) { if (p.mode == TransportMode::playing) p.mode = TransportMode::paused; });
+        midi.outputs.resume();
     }
 
     void stop() {
-        midi.outputs.cancel();
+        midi.outputs.cancel_now();
         end_input();
         cancel_intent();
         if (recording_request) drop_request();
         cursor.control([](auto& p) { p.mode = TransportMode::stopped; p.tick = {}; p.processed = false; });
+        midi.outputs.resume();
         cancel_audition();
         if (preview_pattern.value != 0) {
             preview_pattern = {};
@@ -1169,8 +1171,8 @@ public:
     }
 
     void seek(Tick position) {
-        midi.outputs.cancel();
         if (recording()) return;
+        midi.outputs.cancel_now();
         const auto target = Tick{std::clamp(position.value, std::int64_t{}, extent.value)};
         cursor.control([&](auto& p) {
             if (p.tick == target && p.mode != TransportMode::ended) return;
@@ -1179,6 +1181,7 @@ public:
             if (p.mode == TransportMode::playing && p.tick == extent) p.mode = TransportMode::ended;
             else if (p.mode == TransportMode::ended) p.mode = TransportMode::paused;
         });
+        midi.outputs.resume();
     }
 
     Tick position() const { return observation().tick; }
@@ -2386,7 +2389,9 @@ private:
             auto count = std::min(playback_block, output.size() - offset);
             if (live.loop_frames) count = static_cast<std::size_t>(std::min<std::uint64_t>(count, loop_end - next_frame));
             midi.outputs.render(plan, next_frame, count, live_offset + offset, latency, output_delay.load(),
-                                live.loop_frames ? loop_end : plan.frames, discontinuous && offset == 0, live.loop_frames, serial);
+                                live.loop_frames ? loop_end : plan.frames, discontinuous && offset == 0, live.loop_frames, serial,
+                                !live.loop_frames ? MidiClockLoop::none : live.pattern.value ? MidiClockLoop::pattern : MidiClockLoop::recording,
+                                live.loop_start);
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
             if (work.shared_input) {
@@ -2446,7 +2451,10 @@ private:
             : std::max(origin, next_frame - std::min(next_frame, latency));
         if (!live.loop_frames && next_frame == end) midi.inputs.reset();
         if (!cursor.publish(position, playback_tick(plan, presented), !live.loop_frames && next_frame == end)) {
-            midi.outputs.cancel();
+            // An edit that replaces the schedule keeps the place, and the clock runs on.
+            const auto now = cursor.read();
+            if (now.tick == position.tick && now.mode == position.mode) midi.outputs.cancel_notes();
+            else midi.outputs.cancel();
             // A stale block is silent, but retained DSP already consumed its input.
             // A seek or schedule change explicitly resets the cursor on the next block.
             if (!plan.processors.empty() || !plan.effect_lanes.empty()) frame = next_frame;

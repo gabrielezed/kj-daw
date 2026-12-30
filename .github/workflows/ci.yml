@@ -122,6 +122,9 @@ jobs:
         run: |
           mkdir -p .local/reports
           ctest --preset "$PRESET" --parallel "$(nproc)" --output-junit "$PWD/.local/reports/results.xml"
+      - name: Measure MIDI sender with a fake sink
+        if: matrix.preset == 'release'
+        run: .local/build/release/bin/kj-tests '[midi-clock-jitter]'
       - name: Check the generated agent state
         # The agent entry point trusts this file over prose, so it must match the build.
         if: matrix.preset == 'release'
@@ -235,10 +238,15 @@ jobs:
               Select-String '^(Switch,|FAIL)' | ForEach-Object Line
           }
           if ($env:SHARD -eq 'desktop') { Get-Content .local/build/msvc-debug/held-keys-verification/held-keys.txt -ErrorAction SilentlyContinue }
-          if ($env:SHARD -eq 'desktop' -and !$code) {
-            Copy-Item .local/build/msvc-debug/desktop-verification/workflow.txt .local/reports/desktop-workflow.txt
+          if ($env:SHARD -eq 'desktop') {
+            Get-Content .local/build/msvc-debug/desktop-verification/workflow.txt -ErrorAction SilentlyContinue
+            Copy-Item .local/build/msvc-debug/desktop-verification/workflow.txt .local/reports/desktop-workflow.txt -ErrorAction SilentlyContinue
           }
           exit $code
+      - name: Measure MIDI sender with a fake sink
+        if: matrix.shard == 'core'
+        shell: pwsh
+        run: .local/build/msvc-debug/bin/Debug/kj-tests.exe '[midi-clock-jitter]'
       - name: Record the build evidence
         shell: pwsh
         run: |
