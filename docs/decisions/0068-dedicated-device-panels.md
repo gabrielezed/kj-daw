@@ -1,6 +1,6 @@
 # ADR-068 | Dedicated device panels
 
-Status: proposed, implemented for Wave Synth (INST-003, G6). Owner review of the layout is open.
+Status: proposed, implemented for Wave Synth (INST-003, G6). The owner accepted the panel on December 30, 2026.
 
 **Context.** The generic editor lays out each parameter group as a panel of knobs. With 111 parameters, a drawable waveform and a modulation matrix, that is a long list without the relations between the controls. Generic code may not name a device, so the editor cannot special-case one.
 
