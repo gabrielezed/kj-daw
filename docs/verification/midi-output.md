@@ -19,7 +19,7 @@ The simulation in `tests/unit/midi_output.cpp` uses ten minutes per rate and blo
 | Dimension | Evidence |
 | --- | --- |
 | Desktop and devices | Settings > MIDI for local activation, timing and status. Track Instrument for project routing. Only the musician can enable a port. |
-| Canonical representation, operations and reads | Track output in format 35, old fixture in `tests/fixtures/lantern-crossing-v34.kj`. One replacement edit `tracks.set-midi-output`, fully read by `resources.tracks`. |
+| Canonical representation, operations and reads | Track output introduced in format 35 and retained in format 36, old fixture in `tests/fixtures/lantern-crossing-v34.kj`. One replacement edit `tracks.set-midi-output`, fully read by `resources.tracks`. |
 | Headless, live and MCP | Shared transaction discovery and reads. Live `midi.outputs` and `kj_midi_outputs` require device.read. Treat IDs and names as private. Headless render reports and live/MCP acknowledgements include externalMidiWarnings when relevant. |
 | Transactions and history | Standard preview and commit, revision guards, undo, redo, diff, combination and project plans. |
 | Observation | Revision changes, device status, activity LED and render warnings. No assertion of physical receipt. |
