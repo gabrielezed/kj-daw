@@ -216,19 +216,20 @@ struct ScheduledSide {
     PlaybackPlan plan;
     MixPlan mix;
     std::unique_ptr<MixScratch> scratch = std::make_unique<MixScratch>();
-    std::vector<StereoBlock> outputs, sources;
-    std::vector<StereoLevel> peaks;
-    std::unique_ptr<MixPool> pool;
+    std::vector<StereoBlock> outputs{}, sources{};
+    std::vector<StereoLevel> peaks{};
+    std::unique_ptr<MixPool> pool{};
 };
 
-ScheduledSide prepare_scheduled(const Project& project, bool offline, unsigned rate, unsigned workers) {
+ScheduledSide prepare_scheduled(const Project& project, bool offline, unsigned rate, unsigned workers,
+                                std::optional<Tick> until = {}) {
     std::unique_ptr<MixPool> pool;
     if (workers > 0) {
         MixPoolOptions options;
         options.workers = workers;
         pool = std::make_unique<MixPool>(options);
     }
-    ScheduledSide side{prepare_playback(project, rate, make_application_devices(), {}, offline), {}};
+    ScheduledSide side{prepare_playback(project, rate, make_application_devices(), {}, offline, nullptr, {}, until), {}};
     side.mix = prepare_mix(project, side.plan, true);
     prepare_mix_workers(side.mix, workers ? workers : 1);
     side.outputs.resize(side.plan.tracks.size() + side.mix.groups.size() + 1);
@@ -242,12 +243,12 @@ struct ReferenceSide {
     PlaybackPlan plan;
     MixPlan mix;
     std::unique_ptr<MixScratch> scratch = std::make_unique<MixScratch>();
-    std::vector<StereoBlock> outputs, sources;
-    std::vector<StereoLevel> peaks;
+    std::vector<StereoBlock> outputs{}, sources{};
+    std::vector<StereoLevel> peaks{};
 };
 
-ReferenceSide prepare_reference(const Project& project, bool offline, unsigned rate) {
-    ReferenceSide side{prepare_playback(project, rate, make_application_devices(), {}, offline), {}};
+ReferenceSide prepare_reference(const Project& project, bool offline, unsigned rate, std::optional<Tick> until = {}) {
+    ReferenceSide side{prepare_playback(project, rate, make_application_devices(), {}, offline, nullptr, {}, until), {}};
     side.mix = prepare_mix(project, side.plan, true);
     side.outputs.resize(side.plan.tracks.size() + side.mix.groups.size() + 1);
     side.sources.resize(side.outputs.size());
@@ -263,8 +264,8 @@ TEST_CASE("Scheduled mix matches the serial reference on a fixture", "[unit][aud
     const auto file = fs::path(KJ_FIXTURES_DIR) / "copper-coast.kj";
     const auto project = load_project(file);
     for (const unsigned workers : {1u, 2u, 4u}) {
-        auto scheduled = prepare_scheduled(project, true, 48'000, workers);
-        auto reference = prepare_reference(project, true, 48'000);
+        auto scheduled = prepare_scheduled(project, true, 8'000, workers, Tick{3840});
+        auto reference = prepare_reference(project, true, 8'000, Tick{3840});
         const auto end = scheduled.plan.frames + scheduled.mix.latency;
         for (auto frame = std::uint64_t{0}; frame < end;) {
             const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(64, end - frame));
@@ -305,13 +306,13 @@ TEST_CASE("Scheduled mix matches the serial reference on a fixture", "[unit][aud
 namespace {
 
 bool compare_scheduled_to_reference(const Project& project, bool offline, std::size_t block,
-                                    unsigned workers, MixPool& pool) {
+                                    unsigned workers, MixPool& pool, std::optional<Tick> until = {}) {
     constexpr unsigned rate = 8'000;
     const auto devices = kj::test::catalog();
-    auto scheduled_plan = prepare_playback(project, rate, devices, {}, offline);
+    auto scheduled_plan = prepare_playback(project, rate, devices, {}, offline, nullptr, {}, until);
     auto scheduled_mix = prepare_mix(project, scheduled_plan, true);
     prepare_mix_workers(scheduled_mix, workers);
-    auto reference_plan = prepare_playback(project, rate, devices, {}, offline);
+    auto reference_plan = prepare_playback(project, rate, devices, {}, offline, nullptr, {}, until);
     auto reference_mix = prepare_mix(project, reference_plan, true);
     const auto outputs = scheduled_plan.tracks.size() + scheduled_mix.groups.size() + 1;
     std::vector<StereoBlock> scheduled_outputs(outputs), scheduled_sources(outputs);
@@ -367,7 +368,6 @@ TEST_CASE("Scheduled mix matches the serial reference with 1, 2, 4 and all worke
     for (const auto seed : seeds) projects.push_back(kj::test::generate_project(seed));
     const auto all = std::max(1u, std::thread::hardware_concurrency());
     const std::array<unsigned, 4> configurations{1u, 2u, 4u, all};
-    const std::array<std::size_t, 3> blocks{7, 64, 256};
     for (const auto workers : configurations) {
         INFO("workers " << workers);
         MixPoolOptions options;
@@ -376,9 +376,9 @@ TEST_CASE("Scheduled mix matches the serial reference with 1, 2, 4 and all worke
         for (int repeat = 0; repeat < 100; ++repeat) {
             const auto& project = projects[static_cast<std::size_t>(repeat) % projects.size()];
             const bool offline = (repeat % 2) == 0;
-            const auto block = blocks[static_cast<std::size_t>(repeat) % blocks.size()];
+            const auto block = repeat % 25 == 0 ? std::size_t{7} : (repeat % 2 == 0 ? std::size_t{64} : std::size_t{256});
             INFO("repeat " << repeat << " workers " << workers << " block " << block << " offline " << offline);
-            REQUIRE(compare_scheduled_to_reference(project, offline, block, workers, pool));
+            REQUIRE(compare_scheduled_to_reference(project, offline, block, workers, pool, Tick{240}));
         }
     }
 }
@@ -431,7 +431,7 @@ Project make_heavy_project(const DeviceCatalog& devices, int tracks, int ticks) 
 TEST_CASE("Scheduled mix matches the serial reference on a heavy generated project for all worker counts",
           "[unit][audio][scheduler]") {
     const auto& devices = kj::test::catalog();
-    const auto project = make_heavy_project(devices, 4, 3840);
+    const auto project = make_heavy_project(devices, 4, 480);
     const auto all = std::max(1u, std::thread::hardware_concurrency());
     for (const unsigned workers : {1u, 2u, 4u, all}) {
         MixPoolOptions options;

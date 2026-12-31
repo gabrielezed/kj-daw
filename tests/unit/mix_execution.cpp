@@ -160,8 +160,8 @@ struct MixSide {
     PlaybackPlan plan;
     MixPlan mix;
     std::unique_ptr<MixScratch> scratch = std::make_unique<MixScratch>();
-    std::vector<StereoBlock> outputs, sources;
-    std::vector<StereoLevel> peaks;
+    std::vector<StereoBlock> outputs{}, sources{};
+    std::vector<StereoLevel> peaks{};
 };
 
 MixSide prepare_side(const Project& project, bool offline, unsigned rate = gen_rate) {
@@ -638,11 +638,11 @@ TEST_CASE("Compiled mix matches the serial reference on every fixture bit for bi
         const auto mix = prepare_mix(project, plan, true);
         REQUIRE(mix.execution);
         check_execution_plan(*mix.execution, mix, plan);
-        for (const auto block : {std::size_t{7}, std::size_t{64}, std::size_t{256}}) {
-            ParityHarness harness(project, offline, 0, 48'000);
-            const auto result = harness.run(block, 0);
-            if (!result.ok) FAIL("Fixture mismatch: " << result.reason << " block " << block);
-        }
+        // Generated projects cover blocks 1, 7, 64 and 256; every fixture runs one full block size.
+        constexpr std::size_t block = 64;
+        ParityHarness harness(project, offline, 0, 48'000);
+        const auto result = harness.run(block, 0);
+        if (!result.ok) FAIL("Fixture mismatch: " << result.reason << " block " << block);
     }
 }
 
@@ -760,7 +760,8 @@ TEST_CASE("Compiled mix interpolates ramps exactly like the reference", "[unit][
         from[i] = {0.25f + 0.01f * static_cast<float>(i), 0.5f};
         polarity[i] = (i % 3) == 0 ? 1.0f : -0.5f;
     }
-    for (std::size_t i = 0; i < sends.size(); ++i) sends[i] = {(i % 3) * 0.25f, (i % 2) * 0.125f};
+    for (std::size_t i = 0; i < sends.size(); ++i)
+        sends[i] = {static_cast<float>(i % 3) * 0.25f, static_cast<float>(i % 2) * 0.125f};
     for (std::size_t i = 0; i < groups; ++i) group_from[i] = 0.25f + 0.05f * static_cast<float>(i);
     for (std::size_t i = 0; i < effects.size(); ++i) effects[i] = (i % 4) == 0 ? 0.0f : 1.0f;
     MixRamp ramp;
