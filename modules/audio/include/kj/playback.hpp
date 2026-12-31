@@ -3,6 +3,7 @@
 #include <kj/disk_playback.hpp>
 #include <kj/device_load.hpp>
 #include <kj/frame_range.hpp>
+#include <kj/mix_execution.hpp>
 #include <kj/project.hpp>
 #include <kj/processor_domain.hpp>
 #include <kj/render_limits.hpp>
@@ -424,6 +425,8 @@ struct MixPlan {
     // Empty without keys and folders: channels then run in order, followed by the groups.
     std::vector<std::size_t> order{};
     std::vector<std::shared_ptr<LoadMeter>> loads{}; // ADR-103: only of a live mix.
+    // Compiled with the mix off the callback: dependencies, predecessor counts and ordered sums.
+    std::shared_ptr<const MixExecution> execution{};
 };
 
 // True when both mixes delay the same edges by the same amounts, so delay state can carry over.
@@ -575,6 +578,10 @@ void process_playback(const PlaybackPlan&, std::uint64_t first, std::span<float>
 bool mix_stereo(const PlaybackPlan&, const MixPlan&, std::uint64_t first, std::span<float> left,
                 std::span<float> right, MixScratch&, std::span<StereoLevel> peaks = {},
                 const MixRamp& ramp = {}, EffectTap* tap = nullptr) noexcept;
+// The original serial mix, kept in the build as the bit-exact reference for ENGINE-001 tests.
+bool mix_stereo_reference(const PlaybackPlan&, const MixPlan&, std::uint64_t first, std::span<float> left,
+                          std::span<float> right, MixScratch&, std::span<StereoLevel> peaks = {},
+                          const MixRamp& ramp = {}, EffectTap* tap = nullptr) noexcept;
 Tick playback_tick(const PlaybackPlan&, std::uint64_t frame) noexcept;
 
 } // namespace kj

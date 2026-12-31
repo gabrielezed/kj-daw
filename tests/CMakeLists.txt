@@ -10,6 +10,7 @@ add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp
 target_sources(kj-tests PRIVATE unit/device_reuse.cpp unit/item_placement.cpp)
 target_sources(kj-tests PRIVATE unit/history_steps.cpp unit/variant_switch.cpp unit/recording.cpp unit/disk_playback.cpp)
 target_sources(kj-tests PRIVATE unit/device_load.cpp)
+target_sources(kj-tests PRIVATE unit/mix_execution.cpp)
 target_sources(kj-tests PRIVATE unit/history_pack.cpp)
 # The history with a hook at each step of a write.
 add_executable(kj-history-faults integration/history_faults.cpp

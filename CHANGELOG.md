@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ENGINE-001: the stereo mix runs through a compiled node execution plan with stored dependencies, predecessor counts and ordered sum inputs, while the original serial loop stays in the build as the bit-exact reference. A fixed-seed generator checks over 1,000 valid projects, block sizes and seeks sample by sample; the parallel scheduler is next.
 - #287: **send a change to other versions**. After a fix in one mix, choose **Send Changes** in the menu of its variant. KJ lists what differs in the other versions, the last change first, with a lamp each. Light what to send and the versions that get it. A version that has a value of its own is shown and keeps it, unless you light it too. One Undo takes it all back, and what plays now does not change. Also `variants.send-settings` and `variants.sound-differences` for scripts and agents ([ADR-133](docs/decisions/0133-send-a-change-to-other-versions.md)).
 - #133: **a script can listen to its own changes and correct them**, for example until a chorus reaches a loudness. `kj.render`, `kj.analyze` and `kj.analyze_tracks` measure what the script has made so far, with up to 16 renders for each run.
 - #133: **a project can keep a script, only when you ask**. A randomizer or a generator saved with a name keeps its arguments and seed, runs again by name and can be shared by other scripts with `require`. A throwaway script leaves nothing but its music. Projects are saved in format 38 ([ADR-132](docs/decisions/0132-scripts-that-listen-and-stay.md)).
