@@ -552,6 +552,9 @@ private:
     // Writes separate tracks into a new folder. Throws when the choice holds nothing to write.
     std::shared_ptr<WaveExportTask> run_track_export(const std::filesystem::path& folder, std::shared_ptr<const Project>, RenderConfig,
                                                      const TrackExportOptions&);
+    // Writes one whole mix for each of these variants into a new folder. None takes the suggested ones.
+    std::shared_ptr<WaveExportTask> run_version_export(const std::filesystem::path& folder, std::shared_ptr<const Project>, RenderConfig,
+                                                       const std::vector<VariantId>&, const WaveExportOptions&);
     using ExportWork = std::function<void(WaveExportTask&, const std::function<void(ExportProgress)>&)>;
     // Runs one export on the background thread, or returns null while another one runs.
     std::shared_ptr<WaveExportTask> run_export(const std::filesystem::path&, std::shared_ptr<const Project>, const RenderConfig&,

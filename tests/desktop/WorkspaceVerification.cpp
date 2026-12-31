@@ -3748,6 +3748,38 @@ bool Workspace::verify(const juce::File& folder) {
             }
             dark = was_dark;
             change_theme();
+            // #287: one mix for each variant. The project does not change.
+            click("VERSIONS");
+            require(!control<juce::Button>(*render_panel, "Render")->isEnabled() && render_panel->summary().contains("no variants"),
+                    "Render does not say that the song has no variants");
+            const auto plain = state.view.project;
+            state.commit({TrySound{{}, "Vocal Up"}, SetMasterGain{-200}});
+            state.commit({TrySound{{0}, "Loud Master"}, SetMasterGain{-100}});
+            refresh_render();
+            const auto offered = state.view.project;
+            require(render_panel->version_choice().size() == 2 && render_panel->file_name() == "Stems", "The mixes are not the suggested versions");
+            control<juce::TextEditor>(*render_panel, "Folder name")->setText("Mixes", juce::sendNotificationSync);
+            click("None");
+            require(!control<juce::Button>(*render_panel, "Render")->isEnabled(), "Render stayed available without a version");
+            click("All");
+            require(render_panel->version_choice().size() == 3, "All left a version out");
+            click("Render");
+            require(export_busy, ("The versions did not start: " + render_panel->summary()).toRawUTF8());
+            wait();
+            require(state.view.project == offered && render_panel->summary().contains("3 versions"), render_panel->summary().toRawUTF8());
+            const auto mixes = renders.getChildFile("Mixes").findChildFiles(juce::File::findFiles, false, "*Vocal Up.wav");
+            require(mixes.size() == 1 && renders.getChildFile("Mixes").getNumberOfChildFiles(juce::File::findFiles) == 3,
+                    "The render of versions has missing or extra files");
+            for (const bool shade : {true, false}) {
+                dark = shade;
+                change_theme();
+                require(image(*render_panel, run.getChildFile(shade ? "render-versions-dark.png" : "render-versions-light.png"), 2.0f),
+                        "Cannot capture the versions");
+            }
+            dark = was_dark;
+            change_theme();
+            while (state.view.project->sounds != plain->sounds) state.history(false);
+            refresh_render();
             click("MASTER MIX");
             require(render_panel->getWidth() == single_width, "The master mix kept the track list open");
             render_panel = nullptr;
@@ -4778,6 +4810,14 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                 require(live.pending_file()->files >= 2, "The confirmation hides how many files it covers");
                 live.decide_file(request(true, L"Stems", root), true);
                 require(wait([&] { return !export_busy; }, 20s), "The track export did not finish");
+            });
+            // ADR-131: the same for whole mixes of several variants, which the confirmation names.
+            checkpoint("allow-versions", [&] {
+                const auto id = request(true, L"Mixes", root);
+                require(live.pending_file()->files == 2 && live.pending_file()->content.starts_with("2 files: Original, Louder. "),
+                        "The confirmation hides the versions it covers");
+                live.decide_file(id, true);
+                require(wait([&] { return !export_busy; }, 20s), "The export of versions did not finish");
             });
             // ADR-069: Allow All from one confirmation answers it and every later one of that client.
             checkpoint("allow-all-export", [&] {

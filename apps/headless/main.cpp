@@ -19,7 +19,9 @@
 #include <kj/media_services.hpp>
 #include <kj/asset_media.hpp>
 #include <kj/output_name.hpp>
+#include <kj/song_versions.hpp>
 #include <kj/track_export.hpp>
+#include <kj/version_export.hpp>
 #include <kj/wave_export.hpp>
 
 #include <array>
@@ -91,6 +93,7 @@ constexpr auto usage =
     "kj-headless discover-script\n"
     "kj-headless render PROJECT OUTPUT [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--solo | --only-tracks ID[,ID...]] [--overwrite | --keep-both] [--report [--loudness]]\n"
     "kj-headless render PROJECT FOLDER --stereo --tracks all|ID[,ID...] [--effects before|after|both] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--keep-both] [--report]\n"
+    "kj-headless render PROJECT FOLDER --stereo --versions suggested|all|VARIANT_ID[,VARIANT_ID...] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--keep-both] [--solo] [--report [--loudness]]\n"
     "kj-headless render-to-audio PROJECT TRACK|GROUP|master [--before-effects] [--range START_TICK END_TICK | --section NAME] [--items ITEM[,ITEM...]] [--cut-tail] [--rate HZ] [--name NAME] [--asset-only] [--mute-original] [--report]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] [--only-tracks ID[,ID...]]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] [--only-tracks ID[,ID...]] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
@@ -219,6 +222,35 @@ void write_track_report(const kj::TrackExportResult& result, const std::vector<k
     std::cout << "}\n";
 }
 
+void write_version_report(const kj::VersionExportResult& result, const std::vector<kj::TrackExportSkip>& warnings) {
+    using namespace kj;
+    const auto& wave = result.options;
+    std::cout << std::setprecision(15) << "{\"renderer\":\"native-stereo\",\"rendererVersion\":1,\"sampleRate\":" << result.sample_rate
+              << ",\"channels\":2,\"fileFormat\":\"" << audio_file_format_name(wave.format)
+              << "\",\"format\":\"" << wave_samples_name(wave.samples) << '"';
+    if (wave.format == AudioFileFormat::ogg) std::cout << ",\"quality\":" << wave.quality.value_or(vorbis_quality_default);
+    if (wave.format == AudioFileFormat::mp3) std::cout << ",\"bitrateKbps\":" << wave.bitrate_kbps.value_or(mp3_bitrate_default_kbps);
+    std::cout << ",\"dither\":" << (wave.dither ? "true" : "false") << ",\"tail\":\"" << wave_tail_name(wave.tail)
+              << "\",\"clippedSamples\":" << result.clipped_samples()
+              << ",\"folderName\":" << json_quote(utf8(result.folder.filename())) << ",\"files\":[";
+    const char* separator = "";
+    for (const auto& file : result.files) {
+        const auto peak = std::max(file.result.left_peak, file.result.right_peak);
+        std::cout << separator << "{\"fileName\":" << json_quote(file.file_name) << ",\"variantId\":\"" << file.id << "\",\"name\":"
+                  << json_quote(file.name) << ",\"frames\":" << file.result.frames
+                  << ",\"trimmedFrames\":" << file.result.trimmed_frames
+                  << ",\"effectTailTruncated\":" << (file.result.effect_tail_truncated ? "true" : "false")
+                  << ",\"peakDbfs\":" << decibels(peak > 0 ? std::optional{20 * std::log10(peak)} : std::nullopt);
+        if (wave.measure)
+            std::cout << ",\"truePeakDbtp\":" << decibels(file.result.true_peak_dbtp) << ",\"integratedLufs\":" << decibels(file.result.loudness_lufs);
+        std::cout << ",\"clippedSamples\":" << file.result.clipped_samples() << '}';
+        separator = ",";
+    }
+    std::cout << ']';
+    write_external_warnings(warnings);
+    std::cout << "}\n";
+}
+
 unsigned sample_rate(const std::string& value) {
     unsigned rate{};
     const auto* end = value.data() + value.size();
@@ -237,6 +269,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     bool replace{}, keep_both{}, report{}, set_rate{}, set_file_format{}, set_format{}, set_quality{}, set_bitrate{}, set_tail{}, set_silence{};
     std::optional<std::string> section;
     std::optional<TrackExportOptions> tracks;
+    std::optional<std::string> versions;
     bool set_effects{};
     for (std::size_t index = 3; index < args.size(); ++index) {
         const auto& option = args[index];
@@ -246,6 +279,8 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
             std::istringstream ids(list);
             if (list != "all") for (std::string id; std::getline(ids, id, ',');) tracks->channels.push_back(number(id));
             if (list != "all" && tracks->channels.empty()) throw Error(ErrorCode::invalid, "Expected all or track and group IDs");
+        } else if (option == "--versions" && !versions && args.size() - index >= 2) {
+            versions = args[++index];
         } else if (option == "--only-tracks" && config.tracks.empty() && args.size() - index >= 2) {
             config.tracks = track_ids(args[++index], listening_table_max_rows);
         } else if (option == "--effects" && !set_effects && tracks && args.size() - index >= 2) {
@@ -324,6 +359,9 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     if (tracks && !config.production_stereo) throw Error(ErrorCode::invalid, "--tracks requires --stereo");
     if (tracks && replace) throw Error(ErrorCode::invalid, "--tracks writes a new folder. Use --keep-both instead of --overwrite");
     if (tracks && options.measure) throw Error(ErrorCode::invalid, "--loudness measures one file, not separate tracks");
+    if (versions && (tracks || !config.tracks.empty())) throw Error(ErrorCode::invalid, "--versions writes whole mixes, not tracks");
+    if (versions && !config.production_stereo) throw Error(ErrorCode::invalid, "--versions requires --stereo");
+    if (versions && replace) throw Error(ErrorCode::invalid, "--versions writes a new folder. Use --keep-both instead of --overwrite");
     const auto input = path(args[1]);
     const auto project = load_project(input);
     if (section) config.range = section_range(project, *section);
@@ -339,6 +377,22 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
         const auto watch = watch_interrupt([&control] { control.cancel(); });
         const auto result = export_tracks(project, config, devices, output, control, *tracks);
         if (report) write_track_report(result, warnings);
+        return;
+    }
+    if (versions) {
+        if (keep_both) output = available_folder(output.parent_path(), utf8(output.filename()));
+        std::vector<VariantId> chosen;
+        if (*versions == "all") {
+            for (const auto& version : song_versions(project)) if (!version.away) chosen.push_back(version.variant);
+        } else if (*versions != "suggested") {
+            std::istringstream ids(*versions);
+            for (std::string id; std::getline(ids, id, ',');) chosen.push_back({number(id)});
+            if (chosen.empty()) throw Error(ErrorCode::invalid, "Expected suggested, all or variant IDs, where 0 is Original");
+        }
+        ExportControl control;
+        const auto watch = watch_interrupt([&control] { control.cancel(); });
+        const auto result = export_versions(versions_to_export(project, chosen, devices), config, devices, output, utf8(input.stem()), control, options);
+        if (report) write_version_report(result, warnings);
         return;
     }
     if (keep_both) {

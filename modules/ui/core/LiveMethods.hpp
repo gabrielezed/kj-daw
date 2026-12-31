@@ -13,6 +13,7 @@
 #include <kj/script_run.hpp>
 #include <kj/value.hpp>
 #include <kj/track_export.hpp>
+#include <kj/version_export.hpp>
 #include <kj/wave_export.hpp>
 #include <juce_core/juce_core.h>
 
@@ -66,7 +67,7 @@ enum Method {
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, instruments_list, inserts_list, automation_list,
     timing_position, device_describe, device_query, device_values, device_match, item_instrument, notes_outside_key, presets_list, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
-    project_save, project_save_as, export_wav, export_tracks, files_status, files_cancel,
+    project_save, project_save_as, export_wav, export_tracks, export_versions, files_status, files_cancel,
     preset_save, preset_rename, preset_remove, preset_export, preset_import,
     library_list, library_rescan, library_add, library_set_tag, library_analyze,
     script_run, script_status, script_commit, script_cancel, script_release,
@@ -190,6 +191,8 @@ inline constexpr struct MethodInfo {
     {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [solo] [wav|flac|ogg|mp3] [quality|bitrateKbps]"},
     // ADR-074, ADR-111: separate files of tracks and groups in one new folder.
     {"export.tracks", "audio.export", "baseRevision \"folder name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] before|after|both [trackOrGroupId,...] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [wav|flac|ogg|mp3] [quality|bitrateKbps]"},
+    // ADR-131: whole mixes of several variants in one new folder. Without a list, the suggested ones.
+    {"export.versions", "audio.export", "baseRevision \"folder name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [variantId,...] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [wav|flac|ogg|mp3] [quality|bitrateKbps]"},
     {"files.status", "authorized", "requestId"},
     {"files.cancel", "authorized", "requestId"},
     {"presets.save", "presets.manage", "baseRevision channelId slotId \"name\""},
@@ -416,7 +419,7 @@ inline juce::Array<var> method_fields(Method method) {
         return {base, files};
     }
     case project_save: return {base};
-    case project_save_as: case export_wav: case export_tracks: {
+    case project_save_as: case export_wav: case export_tracks: case export_versions: {
         auto name = field("name", "string");
         name.getDynamicObject()->setProperty("maxUtf8Bytes", int(max_output_name_bytes));
         if (method == project_save_as) return {base, name};
@@ -440,6 +443,11 @@ inline juce::Array<var> method_fields(Method method) {
             auto channels = field("channels", "ids", true);
             channels.getDynamicObject()->setProperty("maxItems", int(track_export_max_files));
             fields.addArray({capture, channels});
+        }
+        if (method == export_versions) {
+            auto variants = field("variants", "ids", true); // Zero is Original.
+            variants.getDynamicObject()->setProperty("maxItems", int(version_export_max_files));
+            fields.add(variants);
         }
         fields.addArray({samples, field("dither", "flag", true), tail, silence});
         if (method == export_wav) fields.add(field("solo", "flag", true));

@@ -5,6 +5,8 @@
 #include "../core/Text.hpp"
 #include "../inspector/DeviceControl.hpp"
 
+#include <kj/song_versions.hpp>
+
 #include <functional>
 #include <map>
 #include <optional>
@@ -15,12 +17,13 @@ namespace kj::ui {
 struct RenderSettings {
     enum class Range { whole, selection, section };
     enum class Existing { ask, replace, number };
-    enum class Source { mix, tracks };
+    enum class Source { mix, tracks, versions };
     enum class Effects { before, after, both };
     Source source{Source::mix};
     Effects effects{Effects::after};
     // Tracks and groups switched on or off by hand, in the project with this title. The others follow the default.
     std::map<std::uint64_t, bool> chosen;
+    std::map<std::uint64_t, bool> chosen_versions; // The same for variants, where zero is Original.
     juce::String chosen_in;
     Range range{Range::whole};
     std::string section;
@@ -59,7 +62,7 @@ struct RenderSettings {
             options = stored;
         } catch (const Error&) {} // Settings of another version keep their defaults.
         existing = static_cast<Existing>(std::clamp(store.getIntValue("renderExisting", 0), 0, 2));
-        source = static_cast<Source>(std::clamp(store.getIntValue("renderSource", 0), 0, 1));
+        source = static_cast<Source>(std::clamp(store.getIntValue("renderSource", 0), 0, 2));
         effects = static_cast<Effects>(std::clamp(store.getIntValue("renderEffects", 1), 0, 2));
         const auto path = store.getValue("renderFolder");
         if (juce::File::isAbsolutePath(path) && juce::File(path).isDirectory()) folder = juce::File(path);
@@ -86,7 +89,7 @@ struct RenderSettings {
 // export and shows its estimate, progress and measurements. The workspace starts and cancels the work.
 class RenderPanel final : public juce::Component {
 public:
-    static constexpr int panel_width = 660, panel_height = 666, tracks_width = 290;
+    static constexpr int panel_width = 690, panel_height = 666, tracks_width = 290;
 
     RenderPanel(Theme& appearance, RenderSettings initial)
         : settings(std::move(initial)), theme(appearance), back(appearance),
@@ -108,7 +111,8 @@ public:
             }
         };
         choose(source, {{"MASTER MIX", "One file with everything you hear, through the master"},
-                        {"SEPARATE TRACKS", "One or two files per track in a new folder, all with the same start and length"}},
+                        {"SEPARATE TRACKS", "One or two files per track in a new folder, all with the same start and length"},
+                        {"VERSIONS", "One master mix for each variant that you choose, together in a new folder"}},
                [this](int index) { settings.source = static_cast<RenderSettings::Source>(index); });
         choose(effects, {{"BEFORE FX", "The instrument or audio items alone, before inserts, volume and pan"},
                          {"AFTER FX", "After the track's inserts, volume, pan and automation, before its group and the master"},
@@ -221,14 +225,13 @@ public:
         for (auto* button : {&all, &none, &suggested}) {
             tracks.addAndMakeVisible(button);
             button->onClick = [this, button] {
-                settings.chosen.clear();
-                if (button != &suggested) for (const auto& row : tracks.rows) settings.chosen[row.id] = button == &all;
+                auto& chosen = versions() ? settings.chosen_versions : settings.chosen;
+                chosen.clear();
+                if (button != &suggested) for (const auto& row : tracks.rows) chosen[row.id] = button == &all;
                 changed();
             };
         }
-        all.setTooltip("Choose every track and group");
         none.setTooltip("Choose nothing");
-        suggested.setTooltip("Every track, and the groups that only receive sends, such as a shared reverb. These add up to the mix when no other group and no master effect changes the sound");
         addChildComponent(tracks);
         for (auto* child : std::initializer_list<juce::Component*>{&sections, &solo, &dither, &dither_label, &quality,
                                                                    &quality_label, &quality_info, &existing_label,
@@ -252,6 +255,7 @@ public:
         title = current_title;
         if (settings.chosen_in != title) {
             settings.chosen.clear();
+            settings.chosen_versions.clear();
             settings.chosen_in = title;
         }
         section_names.clear();
@@ -312,6 +316,17 @@ public:
     juce::String summary() const { return display.message; }
     juce::String file_name() const { return name.getText().trim(); }
     bool separate() const { return settings.source == RenderSettings::Source::tracks; }
+    bool versions() const { return settings.source == RenderSettings::Source::versions; }
+    bool folder_of_files() const { return separate() || versions(); } // With a list of what to write.
+
+    // Throws when no variant is chosen: an export without a list would take the suggested ones.
+    std::vector<VariantId> version_choice() const {
+        if (tracks.rows.empty()) throw Error(ErrorCode::invalid, "This song has no variants yet. Press + in the mixer or V to try one");
+        std::vector<VariantId> chosen;
+        for (const auto& row : tracks.rows) if (row.chosen) chosen.push_back({row.id});
+        if (chosen.empty()) throw Error(ErrorCode::invalid, "Choose at least one version");
+        return chosen;
+    }
 
     // Throws when no track is chosen: an export without a list would take the default ones.
     TrackExportOptions track_options() const {
@@ -356,8 +371,8 @@ public:
 
     void resized() override {
         auto area = getLocalBounds().reduced(12);
-        if (separate()) tracks.setBounds(area.removeFromRight(tracks_width - gap));
-        if (separate()) area.removeFromRight(gap);
+        if (folder_of_files()) tracks.setBounds(area.removeFromRight(tracks_width - gap));
+        if (folder_of_files()) area.removeFromRight(gap);
         auto footer = area.removeFromBottom(34);
         start.setBounds(footer.removeFromRight(130));
         footer.removeFromRight(10);
@@ -382,8 +397,11 @@ public:
             return bounds;
         };
         auto from = panel(inner.removeFromTop(74), "Source");
-        from = row(from, source, 142);
-        row(from.removeFromRight(3 * 100 + 8), effects, 100);
+        for (std::size_t i = 0; i < source.size(); ++i) {
+            source[i]->setBounds(from.removeFromLeft(std::array{110, 144, 98}[i]));
+            from.removeFromLeft(4);
+        }
+        row(from.removeFromRight(3 * 88 + 8), effects, 88);
         inner.removeFromTop(gap);
         auto extent = panel(inner.removeFromTop(74), "Range");
         solo.setBounds(extent.removeFromRight(92));
@@ -441,7 +459,7 @@ private:
     static constexpr int gap = 8;
     static constexpr std::array tails{WaveTail::trim, WaveTail::full, WaveTail::cut};
 
-    // The tracks and groups of the project, each with a lamp that puts it in the export.
+    // The tracks and groups of the project, or its variants, each with a lamp that puts it in the export.
     class Tracks final : public juce::Component, private juce::ListBoxModel {
     public:
         struct Row { std::uint64_t id; juce::String name, note; bool available, chosen; };
@@ -458,6 +476,11 @@ private:
 
         void refresh() {
             const auto& project = *host.project;
+            setTitle(host.versions() ? "Versions to render" : "Tracks to render");
+            list.setTitle(host.versions() ? "Versions" : "Tracks and groups");
+            back.panels = {{getLocalBounds(), host.versions() ? "Versions" : "Tracks"}};
+            back.repaint();
+            if (host.versions()) return refresh_versions(project);
             const auto suggested = default_export_channels(project);
             std::map<std::uint64_t, std::string_view> silent;
             for (const auto& item : silent_channels(project)) silent[item.channel] = item.reason;
@@ -476,13 +499,31 @@ private:
             list.updateContent();
             list.repaint();
         }
+        void refresh_versions(const Project& project) {
+            const auto all = song_versions(project);
+            const auto suggested = suggested_versions(all);
+            rows.clear();
+            for (const auto& version : all) {
+                const auto by_hand = host.settings.chosen_versions.find(version.variant.value);
+                juce::String note = version.away ? "put away" : version.mix ? "whole mix" : "";
+                if (host.announced && host.task && host.task->state == WaveExportTask::State::completed && host.task->versions)
+                    for (const auto& file : host.task->versions->files)
+                        if (file.id == version.variant.value)
+                            note = file.result.loudness_lufs ? juce::String(*file.result.loudness_lufs, 1) + " LUFS" : juce::String("silent");
+                rows.push_back({version.variant.value, juce::String::fromUTF8(version.name.c_str()), note, true,
+                                by_hand != host.settings.chosen_versions.end() ? by_hand->second
+                                    : std::ranges::find(suggested, version.variant) != suggested.end()});
+            }
+            list.updateContent();
+            list.repaint();
+        }
         void apply_theme() {
             list.setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
             repaint();
         }
         void resized() override {
             back.setBounds(getLocalBounds());
-            back.panels = {{getLocalBounds(), "Tracks"}};
+            back.panels = {{getLocalBounds(), host.versions() ? "Versions" : "Tracks"}};
             auto area = getLocalBounds().withTrimmedTop(ControlPanels::header).reduced(10, 9);
             auto buttons = area.removeFromBottom(26);
             const auto width = (buttons.getWidth() - 12) / 3;
@@ -531,7 +572,7 @@ private:
         void toggle(int index) {
             if (index < 0 || index >= getNumRows() || !rows[static_cast<std::size_t>(index)].available) return;
             const auto& row = rows[static_cast<std::size_t>(index)];
-            host.settings.chosen[row.id] = !row.chosen;
+            (host.versions() ? host.settings.chosen_versions : host.settings.chosen)[row.id] = !row.chosen;
             host.changed();
         }
 
@@ -591,6 +632,7 @@ private:
         auto text = title;
         if (settings.range == RenderSettings::Range::section) text += " - " + juce::String::fromUTF8(settings.section.c_str());
         if (separate()) text += " - Tracks";
+        if (versions()) text += " - Versions";
         text = text.replaceCharacters("<>:\"/\\|?*", "---------").trim();
         while (text.startsWithChar('.')) text = text.substring(1).trim();
         while (text.endsWithChar('.')) text = text.dropLastCharacters(1).trim();
@@ -664,14 +706,17 @@ private:
         rate[2]->setVisible(!is_mp3);
         rate[3]->setVisible(!is_mp3);
         light(tail, static_cast<std::size_t>(std::ranges::find(tails, options.tail) - tails.begin()));
-        // A folder of tracks never joins or replaces another one, so it always gets a free name.
-        light(existing, static_cast<std::size_t>(separate() ? RenderSettings::Existing::number : settings.existing));
-        for (auto& button : existing) button->setEnabled(!separate());
-        existing_label.setText(separate() ? "If the folder exists" : "If the file exists", juce::dontSendNotification);
-        name.setTitle(separate() ? "Folder name" : "File name");
-        if (separate()) tracks.refresh();
-        tracks.setVisible(separate());
-        if (const auto width = panel_width + (separate() ? tracks_width : 0); getWidth() && getWidth() != width) setSize(width, panel_height);
+        // A folder of files never joins or replaces another one, so it always gets a free name.
+        light(existing, static_cast<std::size_t>(folder_of_files() ? RenderSettings::Existing::number : settings.existing));
+        for (auto& button : existing) button->setEnabled(!folder_of_files());
+        existing_label.setText(folder_of_files() ? "If the folder exists" : "If the file exists", juce::dontSendNotification);
+        name.setTitle(folder_of_files() ? "Folder name" : "File name");
+        if (folder_of_files()) tracks.refresh();
+        tracks.setVisible(folder_of_files());
+        all.setTooltip(versions() ? "Choose every variant" : "Choose every track and group");
+        suggested.setTooltip(versions() ? "The variants of the whole mix that are not put away. Without two of them, every variant"
+            : "Every track, and the groups that only receive sends, such as a shared reverb. These add up to the mix when no other group and no master effect changes the sound");
+        if (const auto width = panel_width + (folder_of_files() ? tracks_width : 0); getWidth() && getWidth() != width) setSize(width, panel_height);
         range[1]->setEnabled(selection.has_value());
         range[2]->setEnabled(!section_names.empty());
         sections.setEnabled(!section_names.empty());
@@ -743,6 +788,12 @@ private:
                     muted.isNotEmpty() ? "Muted, so not in the file: " + muted :
                     soloed.isNotEmpty() ? juce::String("Solo is for listening. The file will hold every track") : juce::String("Ready to render");
             }
+            if (ready && versions()) {
+                const auto files = version_choice().size();
+                display.expected[1].value = size_about + juce::String(static_cast<double>(estimate.bytes * files) / 1e6, 1) + " MB";
+                display.expected[3].value = juce::String(static_cast<int>(files)) + (files == 1 ? " file" : " files");
+                if (!display.attention) display.message = "Ready to render. What plays now stays as it is";
+            }
             if (ready) {
                 const auto ids = separate() ? track_options().channels : std::vector<std::uint64_t>{};
                 const auto omitted = external_midi_warnings(*project, options.solo, {}, ids);
@@ -753,7 +804,7 @@ private:
                 }
             }
         } catch (const std::exception& e) {
-            display.expected = {{"LENGTH", "-"}, {"FILE SIZE", "-"}, {"FORMAT", "-"}, {"SOURCE", separate() ? "No files" : "Master mix"}};
+            display.expected = {{"LENGTH", "-"}, {"FILE SIZE", "-"}, {"FORMAT", "-"}, {"SOURCE", folder_of_files() ? "No files" : "Master mix"}};
             ready = false;
             display.message = error_text(e);
             display.error = true;
@@ -769,6 +820,22 @@ private:
                 {"HIGHEST PEAK", loudest.peak > 0 ? juce::String(20 * std::log10(loudest.peak), 1) + " dBFS" : juce::String("Silent"), loudest.peak > 1},
                 {"CLIPPING", clipped ? juce::String(static_cast<juce::int64>(clipped)) + " samples" : juce::String("None"), clipped > 0},
                 {"TOGETHER", !result.options.after ? "-" : result.plan.adds_up_to_mix ? "Equal the mix" : "Not the mix"}};
+        } else if (complete && task->versions) {
+            const auto& result = *task->versions;
+            double peak = 0;
+            std::optional<double> quietest, loudest;
+            for (const auto& file : result.files) {
+                peak = std::max({peak, file.result.left_peak, file.result.right_peak});
+                if (!file.result.loudness_lufs) continue;
+                quietest = std::min(quietest.value_or(*file.result.loudness_lufs), *file.result.loudness_lufs);
+                loudest = std::max(loudest.value_or(*file.result.loudness_lufs), *file.result.loudness_lufs);
+            }
+            const auto clipped = result.clipped_samples();
+            display.measured = {{"FILES", juce::String(static_cast<int>(result.files.size()))},
+                {"HIGHEST PEAK", peak > 0 ? juce::String(20 * std::log10(peak), 1) + " dBFS" : juce::String("Silent"), peak > 1},
+                {"LOUDNESS, LUFS", !loudest ? juce::String("Silent") : *loudest - *quietest < 0.05 ? juce::String(*loudest, 1)
+                                                               : juce::String(*quietest, 1) + " to " + juce::String(*loudest, 1)},
+                {"CLIPPING", clipped ? juce::String(static_cast<juce::int64>(clipped)) + " samples" : juce::String("None"), clipped > 0}};
         } else if (complete) {
             const auto& result = task->result;
             const auto level = [](std::optional<double> value, const char* unit) {
@@ -795,6 +862,13 @@ private:
                     (result.clipped_samples() ? ". 32-bit float WAV avoids the clipping" :
                      result.effect_tail_truncated ? ". An effect still sounded at the end, so its tail is cut" : "");
                 display.attention = result.clipped_samples() > 0 || result.effect_tail_truncated;
+                display.error = false;
+            } else if (complete && task->versions) {
+                const auto& result = *task->versions;
+                display.message = "Rendered " + juce::String(static_cast<int>(result.files.size())) + " versions in " + file +
+                    (result.clipped_samples() ? ". 32-bit float WAV avoids the clipping" :
+                     result.effect_tail_truncated() ? ". An effect still sounded at the end, so its tail is cut" : "");
+                display.attention = result.clipped_samples() > 0 || result.effect_tail_truncated();
                 display.error = false;
             } else if (complete) {
                 const auto& result = task->result;

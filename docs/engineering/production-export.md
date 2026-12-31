@@ -45,6 +45,17 @@ kj-headless render song.kj stems --stereo --tracks 3,5 --effects before --keep-b
 
 `--tracks` takes `all` or track and group IDs, `--effects` takes `before`, `after` (default) or `both`. Range, rate, file format, sample format, quality, bitrate, dither and tail work as for a mix. `--overwrite` and `--loudness` do not apply. A parent track holds its children, so `all` leaves out parents without material of their own. The report lists the files, the skipped channels and whether the files add up to the mix. [ADR-074](../decisions/0074-separate-track-files.md)
 
+### Several versions
+
+Set **Source** to **Versions** to write one master mix for each variant that you choose, such as a vocal up and two masters. **Suggested** chooses every whole mix that is not put away. The files go to a new folder and are named after the song and the variant.
+
+```powershell
+kj-headless render song.kj mixes --stereo --versions suggested --format pcm24 --report --loudness
+kj-headless render song.kj mixes --stereo --versions 0,112 --tail trim --keep-both
+```
+
+`--versions` takes `suggested`, `all` or variant IDs, where 0 is Original. The other options work as for a mix, except `--overwrite`. [ADR-131](../decisions/0131-versions-in-one-render.md)
+
 ## Timing and storage
 
 The stereo profile is `native-stereo`, version 1. Its frame endpoints use the admitted [exact integrated tempo map](timing-maps.md#numerical-contract). Meter supplies timeline context without changing frame positions. Full output starts at frame zero and ends at the greater of the last placement endpoint and the last prepared sounding endpoint. That includes provider release and one-shot tails and preserves arrangement gaps. The default empty arrangement has zero frames.
