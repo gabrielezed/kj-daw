@@ -16,7 +16,7 @@ Status: in development under VARIANT-001. Variants of what a track plays work, f
 - **Edges are cut without changing the sound.** `clips.split` shortens a note at the cut. Trying a variant needs a cut that keeps the note in the left clip at full length, with the MIDI controls that it still hears. A control that is moving at the cut goes on from the nearest MIDI value. An audio item is cut only outside its fades and without stretch or pitch. Otherwise it stays whole in the part where it starts. Pieces of a cut item that still follow each other play on one clock, so that a recording at another sample rate has no click at the cut. A pedal held across the edge no longer sees a repeated key after it.
 - **Files.** [Format 36](../engineering/project-formats.md) adds `part-variant`, `part`, `part-version` and the records of stored content, which reuse the present record syntax. Older files have none.
 - **Another instrument drops its automation in every version**, as it does for the version that plays. The lanes name parameters of the instrument that left.
-- **Comparison and combination** treat variants and parts as entities. Stored content is compared as a whole at first.
+- **Comparison and combination** treat variants and parts as entities. Comparison shows stored content as a whole. Combination works inside it ([ADR-137](0137-combination-inside-versions.md)).
 
 **Alternatives.** Hidden tracks for each version would reach every list, mixer strip and route. Layers of changes over an original, as in Houdini, keep files smaller but make each edit depend on what lies below: changing the original would silently change its variants. Storing versions as checkpoints would make each switch a history operation outside undo and would need a saved file.
 
