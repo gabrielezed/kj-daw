@@ -42,14 +42,6 @@ std::optional<juce::Rectangle<int>> Arrangement::track_switch(int index) const {
     return juce::Rectangle<int>(left, row(index) + (height >= 66 ? 49 : 27), text_right - left, VariantSwitch::height);
 }
 
-std::optional<juce::Rectangle<int>> Arrangement::track_plus(int index) const {
-    const auto& tracks = state.view.project->tracks;
-    if (index < 0 || index >= static_cast<int>(tracks.size()) || track_height(index) < 40 || track_switch(index)) return {};
-    const auto& track = tracks[static_cast<std::size_t>(index)];
-    if (track.clips.empty() && track.regions.empty()) return {}; // Nothing to try an alternative of.
-    return juce::Rectangle<int>(text_right - 16, row(index) + 26, 16, VariantSwitch::height);
-}
-
 std::optional<juce::Rectangle<int>> Arrangement::part_switch(const Part& part, int index) const {
     const auto height = track_height(index);
     if (automation || height < 40) return {}; // The points of a lane drawn over the items come first.
@@ -90,34 +82,18 @@ std::optional<juce::Rectangle<int>> Arrangement::section_switch(const Marker& ma
     return juce::Rectangle<int>(right - width, conductor_bottom() + 4, width, VariantSwitch::height);
 }
 
-std::optional<juce::Rectangle<int>> Arrangement::section_plus(const Marker& marker) const {
-    if (!marker_lane() || !marker.length.value || marker_drag) return {};
-    const auto left = static_cast<int>(std::max(0.0f, timeline.x(marker.start.value))) + header_width + 4;
-    const auto right = static_cast<int>(std::min(static_cast<float>(getWidth() - header_width), timeline.x(marker.start.value + marker.length.value))) + header_width - section_handle;
-    const auto& project = *state.view.project;
-    const auto place = place_of(marker);
-    if (right - left < 40 || section_choice(project, place).several()) return {};
-    const auto plays = [&](const auto& items) {
-        return std::ranges::any_of(items, [&](const auto& item) { return item.start >= place.start && item.start.value < place.end(); });
-    };
-    if (!plays(project.pattern_placements) &&
-        std::ranges::none_of(project.tracks, [&](const Track& track) { return plays(track.clips) || plays(track.regions); })) return {}; // Nothing to try an alternative of.
-    return juce::Rectangle<int>(right - 16, conductor_bottom() + 4, 16, VariantSwitch::height);
-}
-
 std::optional<Arrangement::SwitchHit> Arrangement::variant_switch_at(juce::Point<int> at) const {
     if (at.y < lane_top()) {
         if (at.x < header_width || at.y < conductor_bottom()) return {};
         if (at.y >= marker_bottom()) {
             for (const auto& part : state.view.project->parts)
                 if (part.track == pattern_row && stands_alone(*state.view.project, part))
-                    if (const auto area = row_switch(part); area && area->contains(at)) return SwitchHit{place_of(part), VariantSwitch::part_at(*area, at), false};
+                    if (const auto area = row_switch(part); area && area->contains(at)) return SwitchHit{place_of(part), VariantSwitch::part_at(*area, at)};
             return {};
         }
         const auto* marker = hit_marker(at.x);
         if (!marker) return {};
-        if (const auto area = section_switch(*marker); area && area->contains(at)) return SwitchHit{place_of(*marker), VariantSwitch::part_at(*area, at), false};
-        if (const auto area = section_plus(*marker); area && area->expanded(2).contains(at)) return SwitchHit{place_of(*marker), VariantSwitch::Part::name, true};
+        if (const auto area = section_switch(*marker); area && area->contains(at)) return SwitchHit{place_of(*marker), VariantSwitch::part_at(*area, at)};
         return {};
     }
     const auto index = lane_at(at.y);
@@ -125,13 +101,12 @@ std::optional<Arrangement::SwitchHit> Arrangement::variant_switch_at(juce::Point
     if ( index < 0 || index >= static_cast<int>(tracks.size())) return {};
     const auto track = tracks[static_cast<std::size_t>(index)].id;
     if (at.x < header_width) {
-        if (const auto area = track_switch(index); area && area->contains(at)) return SwitchHit{whole_track(track), VariantSwitch::part_at(*area, at), false};
-        if (const auto area = track_plus(index); area && area->expanded(2).contains(at)) return SwitchHit{whole_track(track), VariantSwitch::Part::name, true};
+        if (const auto area = track_switch(index); area && area->contains(at)) return SwitchHit{whole_track(track), VariantSwitch::part_at(*area, at)};
         return {};
     }
     for (const auto& part : state.view.project->parts)
         if (part.track == track && stands_alone(*state.view.project, part))
-            if (const auto area = part_switch(part, index); area && area->contains(at)) return SwitchHit{place_of(part), VariantSwitch::part_at(*area, at), false};
+            if (const auto area = part_switch(part, index); area && area->contains(at)) return SwitchHit{place_of(part), VariantSwitch::part_at(*area, at)};
     return {};
 }
 
@@ -143,7 +118,7 @@ void Arrangement::paint_track_switch(juce::Graphics& g, const Palette& p, int in
         const bool original = hearing_original && hearing_original->covers(track);
         VariantSwitch::paint(g, p, *area, variant_label(track_choice(*state.view.project, track), area->getWidth() - 2 * VariantSwitch::arrow, original),
                              original ? VariantSwitch::Part::name : over ? variant_hover->part : VariantSwitch::Part::none, 1.0f);
-    } else if (const auto plus = track_plus(index)) VariantSwitch::paint_plus(g, p, *plus, over && variant_hover->plus);
+    }
 }
 
 void Arrangement::paint_parts(juce::Graphics& g, const Palette& p) const {
@@ -418,7 +393,6 @@ void Arrangement::rename_variant(VariantId id) {
 }
 
 bool Arrangement::variant_mouse(const juce::MouseEvent& e) {
-    if (e.getNumberOfClicks() < 2) tried = false;
     const auto hit = variant_switch_at(e.getPosition());
     if (!hit || e.mods.isPopupMenu()) return false;
     const bool header = e.x < header_width;
@@ -426,11 +400,7 @@ bool Arrangement::variant_mouse(const juce::MouseEvent& e) {
         state.selection.choose(hit->place.tracks.front(), {}, false);
         state.publish();
     }
-    if (hit->plus) {
-        tried = true;
-        perform([&] { try_variant(hit->place); });
-    } else if (tried) return true; // The second half of a double click on the plus, where an arrow is now.
-    else if (hit->part == VariantSwitch::Part::name) {
+    if (hit->part == VariantSwitch::Part::name) {
         chosen_place = hit->place;
         if (open_versions) open_versions(hit->place);
     } else perform([&] { step_variant(hit->place, hit->part == VariantSwitch::Part::previous, header); });

@@ -48,7 +48,7 @@ A variant of a part cannot change length in this version. A longer Drop is a son
 `‹ name 2/3 ›` appears at the foot of a part, in a track header, in a section of the SECTIONS lane and beside the project name. In Mixing it appears on each channel strip for its sound, on the master, and once for the whole mix. It looks and works the same at each of them. The mix shows "Mixed" when its channels play different variants. Trying a new mix then first keeps what plays as a mix of its own.
 
 - The arrows choose the previous or next variant. The name selects the place and opens the tray. In the mixer it opens a list.
-- With one version there is only a small `+` on track, section and project headers, and none on parts. A musician who never uses variants sees nothing else.
+- With one version nothing is shown. V, the right-click menus and File > New Variant of the Song try one ([ADR-137](../decisions/0137-show-what-is-in-use.md)).
 - An audio item with several takes shows the same control for its takes in place of the Takes submenu. Delete Active Take, Crop to Active Take and Implode Items into Takes stay in the item menu.
 
 ### The tray
