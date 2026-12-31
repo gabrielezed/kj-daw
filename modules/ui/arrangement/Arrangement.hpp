@@ -2035,6 +2035,14 @@ public:
     void try_variant();
     void try_variant(const VariantPlace&);
     void choose_variant(const VariantPlace&, VariantId);
+    void choose_place(const VariantPlace& place) { chosen_place = place; repaint(); } // V, T and O are about it.
+    std::optional<VariantPlace> versions_here() const { return chosen_place ? chosen_place : version_place(); }
+    void compare_with(const VariantPlace&, VariantId);
+    void put_away(const VariantPlace&, VariantId);
+    void rename_variant(VariantId);
+    juce::PopupMenu away_menu(const VariantPlace&);
+    std::function<void(const VariantPlace&)> open_versions; // The tray of the owner.
+    std::function<void()> place_changed;
     void step_version(bool backwards);
     juce::PopupMenu variant_menu(const VariantPlace&);
 
@@ -2122,8 +2130,6 @@ private:
     std::string section_variant_name(const VariantPlace&) const;
     void follow_pattern(const Project& before);
     void step_variant(const VariantPlace&, bool backwards, bool header);
-    juce::PopupMenu away_menu(const VariantPlace&);
-    void rename_variant(VariantId);
     bool variant_mouse(const juce::MouseEvent&);
     template<class Action> void perform(Action action) {
         try { action(); } catch (const std::exception& e) { if (report) report(error_text(e)); }

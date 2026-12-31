@@ -47,13 +47,13 @@ A variant of a part cannot change length in this version. A longer Drop is a son
 
 `‹ name 2/3 ›` appears at the foot of a part, in a track header, in a section of the SECTIONS lane and beside the project name. In Mixing it appears on each channel strip for its sound, on the master, and once for the whole mix. It looks and works the same at each of them. The mix shows "Mixed" when its channels play different variants. Trying a new mix then first keeps what plays as a mix of its own.
 
-- The arrows choose the previous or next variant. The name selects the place and opens the tray. Until the tray exists it opens a list.
+- The arrows choose the previous or next variant. The name selects the place and opens the tray. In the mixer it opens a list.
 - With one version there is only a small `+` on track, section and project headers, and none on parts. A musician who never uses variants sees nothing else.
 - An audio item with several takes shows the same control for its takes in place of the Takes submenu. Delete Active Take, Crop to Active Take and Implode Items into Takes stay in the item menu.
 
 ### The tray
 
-The tray opens below the arrangement for the selected place. It has one card for each version: name, color, small picture of the notes or waveform, who made it and when, and its difference from Original in words, such as "+6 notes, new sound". The lit LED marks the one that plays. Buttons change the scope from this part to the whole track, the section or the song. Cards offer Rename and Put Away.
+The tray opens below the arrangement for the selected place. It has one card for each version: name, color, small picture of the notes or waveform, who made it and when, and its difference from Original in words, such as "+6 notes, new sound". The lit LED marks the one that plays. Buttons change the scope from this part to the whole track or the section. Cards offer Compare, Rename and Put Away. This works ([ADR-136](../decisions/0136-the-versions-side-by-side.md)), except who made a version and when, which comes with the [History strip](#increments), and the song as a scope.
 
 Put Away hides a variant and keeps it. Remove is only in the list of put away variants. It is one undo step.
 
