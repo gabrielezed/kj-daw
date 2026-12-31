@@ -1469,6 +1469,7 @@ struct Apply {
             for (const auto& version : sound.versions) used.insert(version.variant);
         }
         std::erase_if(project.part_variants, [&](const PartVariant& variant) { return !used.contains(variant.id); });
+        std::erase_if(project.kept_audio, [&](const KeptAudio& kept) { return kept.variant.value && !used.contains(kept.variant); });
     }
     PartEditor part_editor() {
         return {project, [this] { return allocate(); }, [this] { return hidden(); }, [this] { return next_source(); },
@@ -1537,6 +1538,18 @@ struct Apply {
         // Automation of an instrument that no version has any longer is gone.
         if (const auto track = std::ranges::find(project.tracks, TrackId{cmd.channel}, &Track::id); track != project.tracks.end())
             sound_editor().forget_lanes(*track);
+    }
+    void operator()(const KeepAudio& cmd) {
+        if (cmd.variant.value) get(project.part_variants, cmd.variant);
+        get(project.assets, cmd.asset);
+        const auto at = std::ranges::lower_bound(project.kept_audio, cmd.variant, {}, &KeptAudio::variant);
+        const KeptAudio kept{cmd.variant, cmd.asset, cmd.time};
+        if (at != project.kept_audio.end() && at->variant == cmd.variant) *at = kept;
+        else project.kept_audio.insert(at, kept);
+    }
+    void operator()(const ForgetAudio& cmd) {
+        if (!std::erase_if(project.kept_audio, [&](const KeptAudio& kept) { return kept.variant == cmd.variant; }))
+            throw Error(ErrorCode::missing, "This variant keeps no audio", {0, {}, "variant", {}, {}});
     }
     void operator()(const TryVariant& cmd) {
         auto length = cmd.length;
@@ -1782,7 +1795,7 @@ std::size_t estimated_bytes(const Project& project) {
     };
     std::size_t bytes = sizeof(Project) + sources(project.sources) + project.part_variants.size() * sizeof(PartVariant) + lanes(project.master_automation) + chain(project.master_inserts) +
         project.assets.size() * sizeof(AudioAsset) + project.pattern_placements.size() * sizeof(PatternPlacement) +
-        project.markers.size() * sizeof(Marker) + project.relations.size() * sizeof(Relation);
+        project.markers.size() * sizeof(Marker) + project.relations.size() * sizeof(Relation) + project.kept_audio.size() * sizeof(KeptAudio);
     for (const auto& script : project.scripts) bytes += sizeof(SavedScript) + script.source.size() + script.arguments.size();
     for (const auto& part : project.parts) {
         bytes += sizeof(Part);

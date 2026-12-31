@@ -50,6 +50,9 @@ struct SelectVariant { std::vector<TrackId> tracks; Tick start, length; VariantI
 // or "Mix 2" for several channels.
 struct TrySound { std::vector<std::uint64_t> channels; std::string name; };
 struct SelectSound { std::vector<std::uint64_t> channels; VariantId variant; }; // ID zero is Original.
+// ADR-134: this asset is the sound of a version as it was at this time, in seconds since 1970. It replaces an earlier one.
+struct KeepAudio { VariantId variant; AudioAssetId asset; std::uint64_t time; };
+struct ForgetAudio { VariantId variant; }; // The asset stays in the project.
 // ADR-133: gives a version that waits these settings of the sound that plays. sound_settings.hpp names them.
 struct SendSoundSettings { std::uint64_t channel; VariantId variant; std::vector<std::string> settings; };
 struct RenameVariant { VariantId variant; std::string name; };
@@ -302,7 +305,7 @@ using CommandVariant = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackP
                              SetMidiInput, SetMidiOutput, SetTrackRole, AddRelation, SetRelationState, SetRelationNote, MeasureRelation, RemoveRelation,
                              AddScript, RenameScript, SetScriptSource, AppendScriptSource, SetScriptArguments, SetScriptResults, RemoveScript,
                              TryVariant, SelectVariant, RenameVariant, SetVariantColour, PutAwayVariant, RemoveVariant,
-                             TrySound, SelectSound, SendSoundSettings>;
+                             TrySound, SelectSound, SendSoundSettings, KeepAudio, ForgetAudio>;
 
 // Copying, moving and destroying are compiled once, in session.cpp. In every file that holds a command they cost
 // hundreds of megabytes of symbols, because the name of each step of the variant lists all the types after it.

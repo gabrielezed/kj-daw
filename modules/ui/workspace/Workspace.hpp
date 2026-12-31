@@ -454,6 +454,11 @@ private:
     CompareBar compare_bar{theme};
     // Beside what plays now, the song after `choice`.
     void compare(const Command& choice, const juce::String& now, const juce::String& other);
+    // ADR-134: the render that a version of the song keeps, to hear it also without its plug-ins.
+    void keep_audio(VariantId);
+    void hear_kept(VariantId);
+    void compare_kept(VariantId);
+    void begin_compare(std::shared_ptr<CompareTask>, TickRange);
     void finish_compare(std::shared_ptr<CompareTask>);
     void hear_mix(std::size_t side);
     void match_mixes(bool);

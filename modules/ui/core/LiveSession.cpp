@@ -1043,8 +1043,15 @@ struct LiveSession::Request {
             bounce.tail = !flag("cutTail");
             placement.place = !flag("assetOnly");
             placement.mute_original = flag("muteOriginal");
+            if (!option.empty() && option.front() >= '0' && option.front() <= '9') {
+                placement.keep = VariantId{Record(option).integer<std::uint64_t>()};
+                placement.time = static_cast<std::uint64_t>(juce::Time::currentTimeMillis() / 1000);
+                option = header.more() ? header.word() : std::string{};
+                if (placement.place || !bounce.tail || !bounce.items.empty() || bounce.range || section)
+                    throw Error(ErrorCode::invalid, "The kept audio of a variant is the whole song: channel 0, full, with assetOnly and the tail");
+            }
             if (!option.empty())
-                throw Error(ErrorCode::format, "Expected item IDs, beforeEffects, cutTail, assetOnly and muteOriginal, in this order");
+                throw Error(ErrorCode::format, "Expected item IDs, beforeEffects, cutTail, assetOnly, muteOriginal and keepVariant, in this order");
         } else if (method == bounce_status || method == bounce_cancel) {
             audio_id = header.word();
             if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid audio job ID");
@@ -2908,6 +2915,7 @@ juce::var LiveSession::dispatch_bounce(Request& r, Grant& grant) {
         auto result = object({{"jobId", juce::String(job.id)}, {"kind", "bounce"}, {"state", states[static_cast<std::size_t>(task.state)]},
             {"baseRevision", number(job.base)}, {"channelId", number(task.placement.channel)}, {"name", utf8(task.placement.name)}});
         auto& out = *result.getDynamicObject();
+        if (task.placement.keep) out.setProperty("keptVariant", number(task.placement.keep->value));
         if (task.state == State::running) {
             out.setProperty("completedFrames", number(task.completed.load(std::memory_order_relaxed)));
             out.setProperty("totalFrames", number(task.total.load(std::memory_order_relaxed)));
@@ -2922,7 +2930,8 @@ juce::var LiveSession::dispatch_bounce(Request& r, Grant& grant) {
         out.setProperty("originalMuted", task.placement.mute_original);
         out.setProperty("startTick", tick_value(task.audio.ticks.start));
         out.setProperty("endTick", tick_value(task.audio.ticks.end));
-        out.setProperty("format", object({{"sampleRateHz", int(task.media.rate)}, {"channels", int(task.media.channels)}, {"samples", "float32"}}));
+        const auto* samples = task.media.bytes >= task.media.frames * task.media.channels * 4 ? "float32" : "pcm24";
+        out.setProperty("format", object({{"sampleRateHz", int(task.media.rate)}, {"channels", int(task.media.channels)}, {"samples", samples}}));
         out.setProperty("frameCount", number(task.media.frames));
         out.setProperty("tailFrames", number(task.audio.tail_frames));
         out.setProperty("tailTruncated", task.audio.tail_truncated);

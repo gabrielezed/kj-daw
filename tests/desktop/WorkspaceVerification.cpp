@@ -3655,6 +3655,34 @@ bool Workspace::verify(const juce::File& folder) {
                 arrangement.time_selection = selected;
             }
             {
+                // ADR-134: the render of a version stays with the project, is heard alone and then beside what plays now.
+                const auto song = state.view.project;
+                const auto clip = state.commit({AddClip{voice, "Kept", {}, {1920}}}).front();
+                state.commit({AddNote{ClipId{clip}, {{0}, {960}, 60, 100}}});
+                const auto version = mixes.offered[1];
+                mixer.keep_audio(version);
+                require(export_busy && active_render, ("Keep Audio does not render: " + status.getText()).toRawUTF8());
+                export_job.join();
+                finish_audio_render(active_render); // No message loop runs here.
+                const auto* kept = find_kept_audio(*state.view.project, version);
+                require(kept && kept->time && state.view.project->tracks.size() == song->tracks.size(), ("The audio was not kept: " + status.getText()).toRawUTF8());
+                mixer.hear_kept(version);
+                auto* compare_now = control<juce::TextButton>(compare_bar, "Compare With Now");
+                require(comparison && sounding()->tracks.size() == 1 && compare_now && compare_now->isVisible(), "The kept audio does not play alone");
+                require(key('t') && comparison->heard == 1, "T leaves the only mix there is");
+                require(image(*this, run.getChildFile("kept-audio.png"), 1.0f), "Cannot capture the kept audio");
+                compare_now->onClick();
+                require(export_busy && active_compare, "What plays now is not rendered");
+                export_job.join();
+                finish_compare(active_compare);
+                require(comparison && sounding()->tracks.size() == 2 && comparison->task->mixes[1].lufs, ("The kept audio is not compared: " + status.getText()).toRawUTF8());
+                require(image(*this, run.getChildFile("kept-compare.png"), 1.0f), "Cannot capture the kept audio beside the song");
+                compare_bar.finish();
+                state.commit(forget_commands(*state.view.project, version), state.view.revision);
+                require(state.view.project->kept_audio.empty() && state.view.project->assets.size() == song->assets.size(), "The kept audio was not removed");
+                while (state.view.project->tracks != song->tracks || state.view.project->kept_audio != song->kept_audio || state.view.project->assets.size() != song->assets.size()) dispatch(undo);
+            }
+            {
                 // The smallest docked mixer has no line for it, so the switch takes the place of the output.
                 const auto full = mixer.getBounds();
                 mixer.set_docked(true);

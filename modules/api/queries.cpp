@@ -794,10 +794,16 @@ QueryRows project_rows(std::string_view kind, const Project& project, const Devi
     if (kind == "production" || kind == "devices" || kind == "resources")
         return track_devices(project, devices, kind == "production", kind == "resources");
     if (kind == "assets")
-        return rows_of(project.assets, [](const AudioAsset& asset) {
+        return rows_of(project.assets, [&project](const AudioAsset& asset) {
             auto row = written([&](std::ostream& out) { write_audio_asset(out, asset); });
             restore_id(*member(row, "id"));
-            return std::get<ValueMap>(std::move(row.data));
+            // ADR-134: the versions of the song that this asset keeps the sound of.
+            ValueList kept;
+            for (const auto& each : project.kept_audio)
+                if (each.asset == asset.id) kept.push_back({table(field("variant", id(each.variant.value)), field("time", each.time))});
+            auto fields = std::get<ValueMap>(std::move(row.data));
+            fields.emplace_back("kept", Value{std::move(kept)});
+            return fields;
         });
     if (kind == "instruments") return instruments(project, devices);
     if (kind == "routing") return routing(project, devices);
