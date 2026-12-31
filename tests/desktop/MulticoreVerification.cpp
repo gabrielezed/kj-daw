@@ -106,24 +106,27 @@ int Workspace::verify_multicore(const juce::File& folder) {
         // The setting belongs to the computer, defaults off, and lives in Audio settings.
         juce::PropertiesFile prefs(folder.getChildFile("multicore.settings"), juce::PropertiesFile::Options{});
         {
-            Workspace default_host(state.devices, &prefs, true);
-            require(!default_host.transport.multicore_enabled(), "Multicore playback did not default off");
-            const auto status = default_host.transport.multicore_status();
-            require(!status.enabled && status.workers == 0 && status.scheduledBlocks == 0, "Default scheduler status is not off");
-            default_host.set_multicore_playback(true);
-            require(default_host.transport.multicore_enabled(), "The preference did not enable multicore playback");
+            const auto host = std::make_unique<Workspace>(state.devices, &prefs, true);
+            require(!host->transport.multicore_enabled(), "Multicore playback did not default off");
+            const auto initial_status = host->transport.multicore_status();
+            require(!initial_status.enabled && initial_status.workers == 0 && initial_status.scheduledBlocks == 0,
+                    "Default scheduler status is not off");
+            host->set_multicore_playback(true);
+            require(host->transport.multicore_enabled(), "The preference did not enable multicore playback");
             require(prefs.getBoolValue("multicorePlayback"), "The preference was not saved");
-            default_host.set_multicore_playback(false);
-            require(!default_host.transport.multicore_enabled() && !prefs.getBoolValue("multicorePlayback"),
+            host->set_multicore_playback(false);
+            require(!host->transport.multicore_enabled() && !prefs.getBoolValue("multicorePlayback"),
                     "The preference did not disable multicore playback");
         }
         {
-            Theme theme;
-            Transport settings_transport(state.devices, true);
+            const auto appearance = std::make_unique<Theme>();
+            const auto transport_owner = std::make_unique<Transport>(state.devices, true);
+            auto& settings_transport = *transport_owner;
             bool changed = false;
-            AudioSettings page(theme, settings_transport, [] {}, [] {},
+            const auto page_owner = std::make_unique<AudioSettings>(*appearance, settings_transport, [] {}, [] {},
                 [&] { return settings_transport.multicore_enabled(); },
                 [&](bool value) { changed = true; settings_transport.set_multicore_enabled(value); });
+            auto& page = *page_owner;
             const auto entry = std::ranges::find_if(page.entries, [](const SettingsSection::Entry& item) {
                 return item.name == "Play the mix on several cores";
             });
@@ -145,14 +148,15 @@ int Workspace::verify_multicore(const juce::File& folder) {
         {
             prefs.setValue("multicorePlayback", true);
             prefs.saveIfNeeded();
-            Workspace restored(state.devices, &prefs, true);
-            require(restored.transport.multicore_enabled(), "A saved multicore preference was not restored");
-            restored.set_multicore_playback(false);
+            const auto restored = std::make_unique<Workspace>(state.devices, &prefs, true);
+            require(restored->transport.multicore_enabled(), "A saved multicore preference was not restored");
+            restored->set_multicore_playback(false);
             require(!prefs.getBoolValue("multicorePlayback"), "Turning the saved preference off failed");
         }
 
         // Fake-device lifecycle: play, seek, edit, undo, setting changes, rate/device changes and close under load.
-        Workspace engine(state.devices, nullptr, true);
+        const auto engine_owner = std::make_unique<Workspace>(state.devices, nullptr, true);
+        auto& engine = *engine_owner;
         const auto project = std::make_shared<const Project>(multicore_project(state.devices, 4, Tick{7680}, Tick{7680}));
         engine.state.replace(*project);
         const auto active = engine.state.view.project;
@@ -162,17 +166,17 @@ int Workspace::verify_multicore(const juce::File& folder) {
         require(engine.transport.start_playback() == TransportError::none, "Live multicore playback did not start");
         std::array<float, 512> left{}, right{};
         run_blocks(engine.transport, std::span(left).first(128), std::span(right).first(128), 240);
-        auto status = engine.transport.multicore_status();
-        require(status.scheduledBlocks > 0, "The live callback never used the scheduler");
+        auto multicore_now = engine.transport.multicore_status();
+        require(multicore_now.scheduledBlocks > 0, "The live callback never used the scheduler");
         require(engine.transport.position().value > 0, "Live multicore playback did not advance");
         require(engine.transport.observed_playback_peak() > 0.001f, "Live multicore playback was silent");
-        require(status.callerNodes + status.helperNodes > 0, "The scheduler counted no nodes");
+        require(multicore_now.callerNodes + multicore_now.helperNodes > 0, "The scheduler counted no nodes");
 
         engine.transport.seek({1920});
-        const auto scheduled_before_seek = status.scheduledBlocks;
+        const auto scheduled_before_seek = multicore_now.scheduledBlocks;
         run_blocks(engine.transport, std::span(left).first(128), std::span(right).first(128), 30);
-        status = engine.transport.multicore_status();
-        require(engine.transport.position().value >= 1920 && status.scheduledBlocks > scheduled_before_seek,
+        multicore_now = engine.transport.multicore_status();
+        require(engine.transport.position().value >= 1920 && multicore_now.scheduledBlocks > scheduled_before_seek,
                 "Seek did not keep scheduled playback");
 
         const auto track = active->tracks.front().id;
@@ -268,7 +272,8 @@ int Workspace::verify_multicore_device(const juce::File& folder, double secondsP
     try {
         const auto project = std::make_shared<const Project>(
             multicore_project(state.devices, 16, Tick{5'760'000}, Tick{5'760'000}, true));
-        Transport output(state.devices, true);
+        const auto output_owner = std::make_unique<Transport>(state.devices, true);
+        auto& output = *output_owner;
         if (!output.open()) {
             log_file.replaceWithText("BLOCKED: " + output.error());
             return 2;
@@ -400,14 +405,14 @@ int Workspace::verify_multicore_device(const juce::File& folder, double secondsP
             output.pause();
             std::this_thread::sleep_for(60ms);
             const auto profile = output.callback_profile();
-            const auto status = output.multicore_status();
+            const auto endurance_status = output.multicore_status();
             report << "endurance minutes=" << enduranceMinutes << " rate=" << output.device_status().rate
                    << " block=" << output.device_status().block << " positionDelta=" << (output.position().value - startPosition)
                    << " profiles=" << profile.count << " p50=" << profile.p50Micros << " p99=" << profile.p99Micros
                    << " max=" << profile.maxMicros << " late=" << profile.lateBlocks
-                   << " scheduled=" << status.scheduledBlocks << " serial=" << status.serialBlocks
-                   << " fallbacks=" << status.deadlineFallbacks << " helpers=" << status.helperNodes
-                   << " callers=" << status.callerNodes << " priorityFailures=" << status.priorityFailures << "\n";
+                   << " scheduled=" << endurance_status.scheduledBlocks << " serial=" << endurance_status.serialBlocks
+                   << " fallbacks=" << endurance_status.deadlineFallbacks << " helpers=" << endurance_status.helperNodes
+                   << " callers=" << endurance_status.callerNodes << " priorityFailures=" << endurance_status.priorityFailures << "\n";
             output.stop();
         }
         output.begin_shutdown();

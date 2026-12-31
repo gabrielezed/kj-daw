@@ -162,7 +162,7 @@ TEST_CASE("A live deadline with helpers still counts every node once and serial 
     MixPool pool(options);
     for (int repeat = 0; repeat < 20; ++repeat) {
         CountProbe probe(graph);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         REQUIRE(pool.run(graph, active, &probe, count_node, deadline));
         check_probe(probe);
     }

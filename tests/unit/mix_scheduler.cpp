@@ -183,11 +183,16 @@ TEST_CASE("Every helper sets FTZ and DAZ before running a node", "[unit][audio][
     struct Context { std::atomic<int> mask{0}; std::atomic<int> flags{0}; } context;
     const auto run_node = [](void* raw, unsigned worker, std::uint32_t) noexcept {
         auto& self = *static_cast<Context*>(raw);
-        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(500);
-        while (std::chrono::steady_clock::now() < until) {}
-        self.mask.fetch_or(1 << worker, std::memory_order_relaxed);
+        if (worker == 0) {
+            // Wait for the helper to take one of the other ready nodes, so a slow or loaded
+            // machine cannot make worker 0 finish all nodes before the helper starts.
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while ((self.mask.load(std::memory_order_acquire) & 2) == 0 && std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+        self.mask.fetch_or(1 << worker, std::memory_order_release);
 #if defined(__x86_64__) || defined(_M_X64)
-        if ((_mm_getcsr() & 0x8040u) == 0x8040u) self.flags.fetch_or(1 << worker, std::memory_order_relaxed);
+        if ((_mm_getcsr() & 0x8040u) == 0x8040u) self.flags.fetch_or(1 << worker, std::memory_order_release);
 #endif
     };
     REQUIRE(pool.run(graph, active, &context, run_node));
