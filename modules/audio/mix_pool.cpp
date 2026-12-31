@@ -1,5 +1,6 @@
 #include <kj/mix_pool.hpp>
 #include <kj/playback.hpp>
+#include <kj/thread_priority.hpp>
 
 #include "subnormal.hpp"
 
@@ -29,6 +30,8 @@ void cpu_relax() noexcept {
 } // namespace
 
 struct MixPool::Impl {
+    enum class NodeRun { none, ran, deadline };
+
     MixPoolOptions options;
     unsigned participants{};
     std::vector<std::thread> helpers;
@@ -56,6 +59,13 @@ struct MixPool::Impl {
     void* job_context{};
     RunNode run_node{};
     std::vector<std::uint8_t> active_flags;
+    std::chrono::steady_clock::time_point job_deadline{};
+    // Set by the caller once the live deadline passed: helpers stop taking new nodes and the
+    // caller executes the ready remainder itself.
+    std::atomic<bool> deadline_hit{false};
+
+    std::atomic<std::uint64_t> scheduled{0}, serial{0}, deadline_fallbacks{0}, helper_nodes{0}, caller_nodes{0};
+    std::atomic<unsigned> priority_failures{0};
 
     // Ready-node scheduler. `remaining[n]` counts active predecessors not finished yet.
     // Initial counts and the ready stack are built by the caller before publication. A
@@ -85,6 +95,11 @@ struct MixPool::Impl {
         for (auto& helper : helpers) if (helper.joinable()) helper.join();
     }
 
+    bool deadline_timed_out() const noexcept {
+        return job_deadline != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() >= job_deadline;
+    }
+    bool deadline_active() const noexcept { return job_deadline != std::chrono::steady_clock::time_point{}; }
+
     void request_stop() noexcept {
         stop.store(true, std::memory_order_release);
         // Publish a generation change so a helper blocked in atomic::wait observes stop.
@@ -112,9 +127,16 @@ struct MixPool::Impl {
         return sentinel;
     }
 
-    bool run_one(unsigned worker) noexcept {
+    NodeRun run_one(unsigned worker) noexcept {
         const auto node = pop_ready();
-        if (node == sentinel) return false;
+        if (node == sentinel) return NodeRun::none;
+        if (worker != 0 && deadline_active() && deadline_timed_out()) {
+            // The deadline passed while this node was on the ready stack. Return it for worker 0.
+            push_ready(node);
+            return NodeRun::deadline;
+        }
+        if (worker == 0) caller_nodes.fetch_add(1, std::memory_order_relaxed);
+        else helper_nodes.fetch_add(1, std::memory_order_relaxed);
         run_node(job_context, worker, node);
         // Release publishes node outputs and node_valid before successors can observe completion.
         completed.fetch_add(1, std::memory_order_acq_rel);
@@ -122,26 +144,52 @@ struct MixPool::Impl {
             if (successor >= active_flags.size() || !active_flags[successor]) continue;
             if (remaining[successor].fetch_sub(1, std::memory_order_acq_rel) == 1) push_ready(successor);
         }
-        return true;
+        return NodeRun::ran;
     }
 
     void run_ready(unsigned worker, bool caller) noexcept {
         unsigned idle = 0;
+        if (caller) {
+            bool fallback = false;
+            for (;;) {
+                if (completed.load(std::memory_order_acquire) == active_nodes.load(std::memory_order_acquire)) return;
+                if (!fallback && deadline_active() &&
+                    (deadline_hit.load(std::memory_order_acquire) || deadline_timed_out())) {
+                    fallback = true;
+                    if (!deadline_hit.exchange(true, std::memory_order_acq_rel))
+                        deadline_fallbacks.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (run_one(worker) == NodeRun::ran) {
+                    idle = 0;
+                    continue;
+                }
+                if (completed.load(std::memory_order_acquire) == active_nodes.load(std::memory_order_acquire)) return;
+                // A stopped or late helper never blocks completion: worker 0 runs every remaining
+                // ready node itself. A node already in flight on a helper is joined by finish().
+                if (++idle < 1000) cpu_relax();
+                else std::this_thread::yield();
+            }
+        }
         for (;;) {
-            if (run_one(worker)) {
+            if (closed.load(std::memory_order_seq_cst) || stop.load(std::memory_order_acquire)) return;
+            const auto result = run_one(worker);
+            if (result == NodeRun::ran) {
                 idle = 0;
                 continue;
             }
-            if (closed.load(std::memory_order_seq_cst)) return;
-            if (caller && completed.load(std::memory_order_acquire) == active_nodes.load(std::memory_order_acquire))
+            if (result == NodeRun::deadline) return;
+            if (closed.load(std::memory_order_seq_cst) || stop.load(std::memory_order_acquire)) return;
+            ++idle;
+            if (deadline_active() && ((idle & 63u) == 1u) && (deadline_hit.load(std::memory_order_acquire) || deadline_timed_out()))
                 return;
-            if (stop.load(std::memory_order_acquire)) return;
-            if (++idle < 1000) cpu_relax();
+            if (idle < 1000) cpu_relax();
             else std::this_thread::yield();
         }
     }
 
     void worker_loop(unsigned worker) noexcept {
+        const RealtimeThreadPriority priority;
+        if (options.realtime_priority && !priority.raised()) priority_failures.fetch_add(1, std::memory_order_relaxed);
         const ScopedSubnormalGuard subnormal_guard;
         if (options.start_delay.count() > 0) {
             const auto until = std::chrono::steady_clock::now() + options.start_delay;
@@ -155,7 +203,8 @@ struct MixPool::Impl {
             if (current == seen) {
                 bool changed = false;
                 const auto until = active_until_ns.load(std::memory_order_relaxed);
-                if (options.spin_iterations && until != 0 && closed.load(std::memory_order_acquire)) {
+                if (options.spin_iterations && until != 0 && closed.load(std::memory_order_acquire) &&
+                    worker < job_worker_limit.load(std::memory_order_acquire)) {
                     for (unsigned spin = 0; spin < options.spin_iterations; ++spin) {
                         if (stop.load(std::memory_order_acquire)) return;
                         if (generation.load(std::memory_order_acquire) != seen) {
@@ -189,13 +238,15 @@ struct MixPool::Impl {
     }
 
     bool publish(const MixExecution& graph, std::span<const std::uint8_t> node_active, void* context,
-                 RunNode function) noexcept {
+                 RunNode function, std::chrono::steady_clock::time_point deadline) noexcept {
         const auto count = graph.nodes.size();
         if (node_active.size() != count || count > max_nodes) return false;
         for (std::size_t i = 0; i < count; ++i) active_flags[i] = node_active[i] ? 1 : 0;
         execution = &graph;
         job_context = context;
         run_node = function;
+        job_deadline = deadline;
+        deadline_hit.store(false, std::memory_order_relaxed);
         ready_head.store(sentinel, std::memory_order_relaxed);
         std::size_t active_count = 0;
         for (std::size_t i = 0; i < count; ++i) {
@@ -245,12 +296,21 @@ unsigned MixPool::workers() const noexcept { return impl->participants; }
 
 void MixPool::request_stop() noexcept { impl->request_stop(); }
 
+void MixPool::record_serial() noexcept { impl->serial.fetch_add(1, std::memory_order_relaxed); }
+
+MixPoolStats MixPool::stats() const noexcept {
+    return {impl->scheduled.load(std::memory_order_relaxed), impl->serial.load(std::memory_order_relaxed),
+            impl->deadline_fallbacks.load(std::memory_order_relaxed), impl->helper_nodes.load(std::memory_order_relaxed),
+            impl->caller_nodes.load(std::memory_order_relaxed), impl->priority_failures.load(std::memory_order_relaxed)};
+}
+
 bool MixPool::run(const MixExecution& execution, std::span<const std::uint8_t> active, void* context,
-                  RunNode run_node) noexcept {
+                  RunNode run_node, std::chrono::steady_clock::time_point deadline) noexcept {
     const ScopedSubnormalGuard subnormal_guard;
-    if (!impl->publish(execution, active, context, run_node)) return false;
+    if (!impl->publish(execution, active, context, run_node, deadline)) return false;
     impl->run_ready(0, true);
     impl->finish();
+    impl->scheduled.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 

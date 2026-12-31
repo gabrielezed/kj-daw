@@ -2571,7 +2571,7 @@ bool mix_stereo_compiled(const PlaybackPlan& plan, const MixPlan& mix, std::uint
         if (should_schedule_parallel(workspace, *pool)) {
             ParallelMixContext context{&plan, &mix, &workspace_context, &workspace, first, last, left, right,
                                        peaks, &ramp, tap};
-            if (pool->run(*mix.execution, workspace.node_active, &context, run_parallel_node)) {
+            if (pool->run(*mix.execution, workspace.node_active, &context, run_parallel_node, workspace_context.deadline)) {
                 bool valid = true;
                 for (std::size_t i = 0; i < workspace.node_valid.size(); ++i)
                     if (workspace.node_active[i] && !workspace.node_valid[i]) {
@@ -2584,11 +2584,15 @@ bool mix_stereo_compiled(const PlaybackPlan& plan, const MixPlan& mix, std::uint
                 }
                 return valid;
             }
+            pool->record_serial();
         } else {
+            pool->record_serial();
             CompiledMix<false> serial{plan, mix, workspace_context, workspace, workspace.workers[0], first, last,
                                       left, right, peaks, ramp, tap};
             return serial.run_serial();
         }
+    } else if (pool) {
+        pool->record_serial();
     }
     CompiledMix<false> run{plan, mix, workspace_context, workspace, workspace.workers[0], first, last,
                            left, right, peaks, ramp, tap};

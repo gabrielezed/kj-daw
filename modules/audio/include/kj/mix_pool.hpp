@@ -18,9 +18,17 @@ struct MixPoolOptions {
     std::chrono::microseconds active_spin{2000};
     // Maximum pause iterations per wake loop; zero disables spinning (always block in wait).
     unsigned spin_iterations{1'000'000};
+    // Best-effort real-time priority for helpers, requested once at their startup.
+    bool realtime_priority{};
     // Diagnostics and pool tests: do not spawn helpers, or delay their first loop.
     bool start_workers{true};
     std::chrono::microseconds start_delay{};
+};
+
+// Counters read by transport status. Advisory snapshots; all fields are atomic in the pool.
+struct MixPoolStats {
+    std::uint64_t scheduledBlocks{}, serialBlocks{}, deadlineFallbacks{}, helperNodes{}, callerNodes{};
+    unsigned priorityFailures{};
 };
 
 class MixPool {
@@ -36,10 +44,15 @@ public:
 
     // Executes every active node once, after its active predecessors. The calling thread is worker
     // 0 and always finishes the job alone if helpers never wake. Returns false for an invalid graph.
+    // With a non-zero deadline, helpers stop taking nodes at the deadline and worker 0 executes the
+    // ready remainder itself; a node already in flight is always joined.
     bool run(const MixExecution& execution, std::span<const std::uint8_t> active, void* context,
-             RunNode run_node) noexcept;
+             RunNode run_node, std::chrono::steady_clock::time_point deadline = {}) noexcept;
     // Asks helpers to leave after their current node. The calling thread still finishes the active job.
     void request_stop() noexcept;
+    // The caller passed this pool to a mix that stayed on the direct serial path (threshold or fallback).
+    void record_serial() noexcept;
+    MixPoolStats stats() const noexcept;
 
 private:
     struct Impl;

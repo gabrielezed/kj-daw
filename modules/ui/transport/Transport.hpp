@@ -1,5 +1,6 @@
 #pragma once
 
+#include <kj/mix_pool.hpp>
 #include <kj/playback.hpp>
 #include <kj/render.hpp>
 #include "MidiPorts.hpp"
@@ -49,6 +50,52 @@ public:
     // Copies the live input of one processor insert for its open editor. Read on the message thread.
     EffectTap& effect_tap() noexcept { return *tap; }
     unsigned output_rate() const noexcept { return device_rate.load(); }
+
+    // ENGINE-001 phase 2: opt-in live multicore playback (ADR-150). Computer setting, off by default.
+    struct MulticoreStatus {
+        bool enabled{};
+        unsigned workers{};
+        std::uint64_t scheduledBlocks{}, serialBlocks{}, deadlineFallbacks{}, deadlineMisses{};
+        std::uint64_t helperNodes{}, callerNodes{};
+        unsigned priorityFailures{};
+    };
+    bool multicore_enabled() const noexcept { return multicore_live.load(std::memory_order_acquire); }
+    void set_multicore_enabled(bool enabled) {
+        if (closing) return;
+        if (enabled) {
+            if (!live_pool) {
+                MixPoolOptions options;
+                options.workers = live_worker_count();
+                options.realtime_priority = true;
+                options.active_spin = std::chrono::microseconds{250};
+                live_pool = std::make_unique<MixPool>(options);
+                live_pool_pointer.store(live_pool.get(), std::memory_order_release);
+            }
+            if (!multicore_live.exchange(true, std::memory_order_acq_rel) && prepared) ++requested;
+        } else {
+            multicore_live.store(false, std::memory_order_release);
+        }
+    }
+    MulticoreStatus multicore_status() const noexcept {
+        MulticoreStatus result;
+        result.enabled = multicore_live.load(std::memory_order_acquire);
+        const auto* pool = live_pool_pointer.load(std::memory_order_acquire);
+        result.serialBlocks = live_serial_blocks.load(std::memory_order_relaxed);
+        if (pool) {
+            const auto values = pool->stats();
+            if (result.enabled) result.workers = pool->workers();
+            result.scheduledBlocks = values.scheduledBlocks;
+            result.deadlineFallbacks = values.deadlineFallbacks;
+            result.helperNodes = values.helperNodes;
+            result.callerNodes = values.callerNodes;
+            result.priorityFailures = values.priorityFailures;
+            // MixPool serialBlocks counts blocks that took its direct serial path (threshold or
+            // insufficient workspace); Transport counts blocks rendered with no pool at all.
+            result.serialBlocks += values.serialBlocks;
+        }
+        result.deadlineMisses = profile_late.load(std::memory_order_relaxed);
+        return result;
+    }
 
     MidiPorts midi;
     // Prepares the selected instrument before the first typed key.
@@ -134,6 +181,12 @@ public:
         if (live_monitor) live_monitor->worker.request_stop();
         if (monitor_job) monitor_job->worker.request_stop();
         manager.removeAudioCallback(this);
+        if (live_pool) {
+            multicore_live.store(false, std::memory_order_release);
+            live_pool_pointer.store(nullptr, std::memory_order_release);
+            live_pool->request_stop();
+            live_pool.reset();
+        }
         offered_live_monitor.store(nullptr);
         if (live_monitor && live_monitor->done.load()) live_monitor.reset();
         end_take_now();
@@ -888,7 +941,7 @@ public:
                     }
                     pending = std::make_unique<Preparation>(audible, preview_pattern, loop, rate, devices, processors, requested,
                                                             std::move(bindings), extension, false, recording_track, ahead ? &cursor : nullptr,
-                                                            &disk, position());
+                                                            &disk, position(), live_mix_workers());
                     pending->project = project;
                     last_error = "Preparing instrument playback";
                     plan_failed = false;
@@ -935,6 +988,7 @@ public:
                 repeats ? schedule->timing.frame(recording_scope.to).value - loop_start : 0;
             if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
             auto mix = warmed ? std::move(*warmed) : prepare_mix(*project, *schedule, pattern != nullptr, &live_compensation_pool());
+            if (live_pool) prepare_mix_workers(mix, live_pool->workers());
             // ADR-065: a schedule with the same clock that keeps such an instrument takes over without a restart.
             const auto continues = reuse || (same_output && current->loop_frames == loop_frames && current->loop_start == loop_start && current->pattern == preview_pattern && current->loop == loop &&
                 prepared->tempos == project->tempos && prepared->meters == project->meters &&
@@ -1249,16 +1303,29 @@ public:
         return {peak, !track.value && !group.value ? master_clipped : peak.left > 1 || peak.right > 1};
     }
     unsigned late_blocks() const { return profile_late.load(); }
-    juce::String profile() const {
+    struct CallbackProfile {
+        unsigned count{};
+        std::uint64_t p50Micros{}, p99Micros{}, maxMicros{}, lateBlocks{};
+    };
+    CallbackProfile callback_profile() const {
         const auto count = profile_count.load();
-        if (!count) return {};
+        if (!count) return {0, 0, 0, 0, profile_late.load()};
         std::vector<std::uint64_t> samples(count);
         std::copy_n(durations.begin(), count, samples.begin());
         std::sort(samples.begin(), samples.begin() + count);
         const auto percentile = [&](std::size_t percent) { return samples[(count * percent + 99) / 100 - 1]; };
-        return "Callback kernel, microseconds, n=" + juce::String(count) + ", p50=" + juce::String(percentile(50)) +
-               ", p99=" + juce::String(percentile(99)) + ", max=" + juce::String(percentile(100)) +
-               ", blocks over nominal deadline=" + juce::String(profile_late.load()) + ".";
+        return {count, percentile(50), percentile(99), percentile(100), profile_late.load()};
+    }
+    void reset_profile() noexcept {
+        profile_count.store(0);
+        profile_late.store(0);
+    }
+    juce::String profile() const {
+        const auto values = callback_profile();
+        if (!values.count) return {};
+        return "Callback kernel, microseconds, n=" + juce::String(values.count) + ", p50=" + juce::String(values.p50Micros) +
+               ", p99=" + juce::String(values.p99Micros) + ", max=" + juce::String(values.maxMicros) +
+               ", blocks over nominal deadline=" + juce::String(values.lateBlocks) + ".";
     }
     bool running() const { return observation().mode == TransportMode::playing; }
     const juce::String& error() const { return last_error; }
@@ -1306,6 +1373,16 @@ public:
 #endif
 
 private:
+    static unsigned live_worker_count() noexcept {
+        const auto count = std::thread::hardware_concurrency();
+        return std::clamp(count / 2u, 1u, 8u);
+    }
+    unsigned live_mix_workers() const noexcept { return live_pool ? live_pool->workers() : 1u; }
+    std::unique_ptr<MixPool> live_pool;
+    std::atomic<MixPool*> live_pool_pointer{};
+    std::atomic<bool> multicore_live{};
+    std::atomic<std::uint64_t> live_serial_blocks{};
+
     struct Lead {
         std::vector<Click> clicks;
         std::uint64_t length{}, frame{};
@@ -1705,9 +1782,9 @@ private:
         Preparation(std::shared_ptr<const Project> snapshot, PatternId id, std::optional<LoopTempo> tempo, unsigned hz,
                     const DeviceCatalog& catalog, ProcessorDomain& domain, std::uint64_t serial, std::vector<ProcessorBinding> bindings = {},
                     std::optional<Tick> until = {}, bool inputs = false, TrackId recording_track = {}, const TransportCursor* now = nullptr,
-                    DiskReader* reader = nullptr, Tick place = {})
+                    DiskReader* reader = nullptr, Tick place = {}, unsigned mix_workers = 1)
             : source(std::move(snapshot)), pattern(id), loop(tempo), rate(hz), generation(serial), at_least(until), live(inputs), playing(now),
-              worker([this, catalog, &domain, recording_track, reader, place, bindings = std::move(bindings)](std::stop_token token) {
+              worker([this, catalog, &domain, recording_track, reader, place, mix_workers, bindings = std::move(bindings)](std::stop_token token) {
                 try {
                     auto plan = std::make_shared<PlaybackPlan>(live ? prepare_live_inputs(*source, rate, catalog, token, &domain, bindings) :
                         pattern.value ?
@@ -1719,6 +1796,7 @@ private:
                     if (playing) {
                         warm.emplace();
                         warm->mix = prepare_mix(*source, *result, false, &live_compensation_pool());
+                        prepare_mix_workers(warm->mix, mix_workers);
                         catch_up(token);
                     }
                 } catch (...) { failure = std::current_exception(); }
@@ -2211,14 +2289,17 @@ private:
         render_audition(output, right);
         for (auto channel : {output, right})
             for (auto& sample : channel) sample = silent ? 0.0f : std::clamp(sample, -1.0f, 1.0f);
-        if (silent && position.mode == TransportMode::playing) {
-            const auto used = profile_count.load();
-            if (used < durations.size()) {
-                const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count();
-                const auto rate = device_rate.load();
-                if (rate && elapsed > std::int64_t{count} * 1'000'000'000 / rate) profile_late.fetch_add(1);
-                durations[used] = static_cast<std::uint64_t>(elapsed / 1000);
-                profile_count.store(used + 1);
+        if (position.mode == TransportMode::playing) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count();
+            const auto rate = device_rate.load();
+            if (rate && elapsed > std::int64_t{count} * 1'000'000'000 / rate)
+                profile_late.fetch_add(1, std::memory_order_relaxed);
+            if (silent) {
+                const auto used = profile_count.load();
+                if (used < durations.size()) {
+                    durations[used] = static_cast<std::uint64_t>(elapsed / 1000);
+                    profile_count.store(used + 1);
+                }
             }
         }
     }
@@ -2450,6 +2531,8 @@ private:
         const auto block_start = frame;
         const bool click = live.clicks && metronome.load(std::memory_order_relaxed);
         if (!click) click_sound.stop();
+        MixPool* pool = multicore_live.load(std::memory_order_acquire)
+            ? live_pool_pointer.load(std::memory_order_acquire) : nullptr;
         for (std::size_t offset = 0; offset < output.size();) {
             if (live.loop_frames && next_frame >= loop_end) next_frame = live.loop_start;
             auto count = std::min(playback_block, output.size() - offset);
@@ -2469,7 +2552,8 @@ private:
                      std::span<const SendLevel>(work.sends_from).first(channels * max_sends),
                      std::span(work.groups_from).first(live.mix.groups.size()), level, work.item,
                      std::span<const float>(work.polarity_from).first(channels),
-                     std::span<const float>(work.effects_from).first(channels + live.mix.groups.size() + 1)}, tap.get());
+                     std::span<const float>(work.effects_from).first(channels + live.mix.groups.size() + 1)}, tap.get(), pool);
+            if (!pool) live_serial_blocks.fetch_add(1, std::memory_order_relaxed);
             work.scratch.live_left = {};
             work.scratch.live_right = {};
             if (!valid_timing) {
