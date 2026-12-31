@@ -41,7 +41,7 @@ One run of the table command at `7fc80045`; the machine is shared, so repeat run
 | heavy | 8 / 8 | 256 | 16 (all) | 5.87 | 3.16 | 0.538 | 51.81 | 16.42 | 127.9 → 36.0 |
 | copper-coast | 3 / 0 | 128 | 4 | 1.83 | 0.99 | — | 60.04 | 60.85 | 14.1 → 15.3 |
 
-The 3-track fixture stays on the serial threshold path and is within noise of serial (below 5 %). Four or more active track nodes use the scheduler. With 16 logical participants on 8 physical cores, oversubscription can reduce efficiency on some blocks; block 256 still meets the 50 % target in this run, and the earlier `[.mix-bench]` development runs reached 0.62–0.76 at 4 workers and 0.67–0.68 at 8 workers. The pool defaults and worker-count choice are discussed in the stage 3 decision record; the logical-processor count is not a speed guarantee.
+The 3-track fixture stays on the serial threshold path and is within noise of serial (below 5 %). Four or more active track nodes use the scheduler. With 16 logical participants on 8 physical cores, oversubscription can reduce efficiency on some blocks; block 256 still meets the 50 % target in this run, and the earlier `[.mix-bench]` development runs reached 0.62–0.76 at 4 workers and 0.67–0.68 at 8 workers. The pool defaults and worker-count choice are discussed in [ADR-150](../decisions/0150-dependent-mix-scheduler.md); the logical-processor count is not a speed guarantee.
 
 ## Workspace memory
 
