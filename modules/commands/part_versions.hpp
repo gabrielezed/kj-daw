@@ -30,7 +30,8 @@ private:
     void cut_content(PartContent& content, Tick at);
     void divide(TrackId track, Tick at, bool cut_outside);
     PartContent take_out(const Part& part);
-    void put_in(const Part& part, PartContent content);
+    void put_in(const Part& part, VariantId variant, PartContent content);
+    bool played_by(TrackId id, VariantId variant, SourceId source);
     void order();
 
     Project& project_;

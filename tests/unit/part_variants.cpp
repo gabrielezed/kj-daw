@@ -57,6 +57,27 @@ TEST_CASE("Trying a variant of a range changes no sample and undo is exact", "[u
     CHECK(song.project().parts.size() == 1);
 }
 
+TEST_CASE("A version that wakes stays apart from what another version placed elsewhere", "[unit][variants]") {
+    Song song;
+    const auto track = song.add("tracks.add \"Lead\"");
+    const auto clip = song.add("clips.add " + track + " \"Line\" 0 1920");
+    song.run("midi.add-notes " + clip + " 0,480,60,100");
+    const auto variant = song.add("variants.try " + track + " 0 1920 \"Heavy\"");
+    // The new version plays the same notes still, and places them once more after the part.
+    song.run("clips.place-source " + std::to_string(song.project().tracks.front().clips.front().source.value) + " " + track + " \"Again\" 3840");
+    song.run("variants.select " + track + " 0 1920 0");
+    const auto source_at = [&](std::int64_t start) {
+        const auto& clips = song.project().tracks.front().clips;
+        return *find_source(song.project(), std::ranges::find_if(clips, [&](const MidiClip& item) { return item.start.value == start; })->source);
+    };
+    song.run("midi.edit-note " + std::to_string(source_at(0).notes.front().id.value) + " 0 480 72 100");
+    CHECK(source_at(0).notes.front().data.pitch == 72);
+    CHECK(source_at(3840).notes.front().data.pitch == 60);
+    song.run("variants.select " + track + " 0 1920 " + variant);
+    CHECK(source_at(0).notes.front().data.pitch == 60);
+    CHECK(source_at(0).id == source_at(3840).id);
+}
+
 TEST_CASE("Each version keeps its own notes, items and instrument automation", "[unit][variants]") {
     Song song;
     const std::array<Command, 1> admit{AdmitAudioAsset{"Take", sweep(48'000, 96'000)}};

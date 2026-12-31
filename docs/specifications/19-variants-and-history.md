@@ -11,7 +11,7 @@
 | Up to 16 takes of an audio item, chosen with arrows on the item ([ADR-034](../decisions/0034-item-takes.md)), and variants of what a track plays, whole or in a range ([ADR-118](../decisions/0118-variants-of-parts.md)), of a whole section ([ADR-135](../decisions/0135-variants-of-a-section.md)), or how a channel sounds ([ADR-128](../decisions/0128-variants-of-the-sound.md)) | Alternatives of another length |
 | Whole-project variants and checkpoints in a separate window ([ADR-032](../decisions/0032-checkpoints-and-variants.md)) | A switch where the music is. Today a name must be typed first |
 | Opening a variant as a new session ([ADR-037](../decisions/0037-live-musical-history.md)) | A switch that keeps playback, undo and agent access |
-| Comparison by entity and three-way combination ([ADR-041](../decisions/0041-semantic-project-diff.md), [ADR-042](../decisions/0042-three-way-combination.md)) | A way to choose parts by ear |
+| Comparison by entity and three-way combination ([ADR-041](../decisions/0041-semantic-project-diff.md), [ADR-042](../decisions/0042-three-way-combination.md), inside each version with [ADR-137](../decisions/0137-combination-inside-versions.md)) | A way to choose parts by ear |
 
 ## Words
 

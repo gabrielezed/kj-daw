@@ -26,4 +26,4 @@ The sounds that wait hold at most 1,000,000 settings and points and 64 MB of opa
 - `variants.sounds` lists the versions of each channel and `variants.sound-content` gives their complete settings. The bytes of an opaque state stay with their provider, as in every read. `automation.list` marks a lane that sleeps with `asleep`.
 - An operation on an effect or a send that waits names its variant and the operation that chooses it.
 - Choosing a sound changes plug-in instances like any other edit. Side by side listening without a restart is VARIANT-004.
-- Combination of two edits does not merge variants yet.
+- Combination of two songs works inside each sound ([ADR-137](0137-combination-inside-versions.md)).

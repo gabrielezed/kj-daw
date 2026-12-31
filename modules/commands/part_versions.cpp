@@ -231,7 +231,16 @@ PartContent PartEditor::take_out(const Part& part) {
     return content;
 }
 
-void PartEditor::put_in(const Part& part, PartContent content) {
+// Two halves of a version can both hold a source that they share. In any other place, one with the same ID and the same
+// notes is that of another version, and an edit of one must not reach the other.
+bool PartEditor::played_by(TrackId id, VariantId variant, SourceId source) {
+    const auto& clips = track(id).clips;
+    return std::ranges::any_of(project_.parts, [&](const Part& part) {
+        return part.track == id && part.active == variant && std::ranges::any_of(clips, [&](const MidiClip& clip) {
+            return clip.source == source && inside(part, clip.start); }); });
+}
+
+void PartEditor::put_in(const Part& part, VariantId variant, PartContent content) {
     // An edit can have moved an object out of this part while another version played. The project keeps that one.
     const auto claim = [&](auto& id) {
         if (!taken_.insert(id.value).second) taken_.insert((id = {hidden_()}).value);
@@ -245,7 +254,7 @@ void PartEditor::put_in(const Part& part, PartContent content) {
     for (auto& source : content.sources) {
         const auto old = source.id;
         const auto* present = find_source(project_, old);
-        if (present && *present == source) continue;
+        if (present && *present == source && (!source_uses(project_, old) || played_by(part.track, variant, old))) continue;
         if (present) renamed.emplace(old, source.id = source_());
         for (auto& note : source.notes) claim(note.id);
         project_.sources.insert(std::ranges::lower_bound(project_.sources, source.id, {}, &MidiSource::id), std::move(source));
@@ -294,7 +303,7 @@ void PartEditor::try_variant(const std::vector<TrackId>& tracks, Tick start, Tic
         for (auto& part : project_.parts) {
             if (part.track != id || part.start < start || part.start >= end) continue;
             auto stored = take_out(part);
-            put_in(part, stored);
+            put_in(part, part.active, stored);
             // What is also placed elsewhere stays linked to the version that was there. The new one gets its own copy.
             std::map<SourceId, SourceId> copies;
             if (id == pattern_row) {
@@ -341,7 +350,7 @@ bool PartEditor::select_variant(const std::vector<TrackId>& tracks, Tick start, 
             auto stored = take_out(part);
             auto content = std::move(chosen->content);
             part.versions.erase(chosen);
-            put_in(part, std::move(content));
+            put_in(part, variant, std::move(content));
             part.versions.insert(std::ranges::lower_bound(part.versions, part.active, {}, &PartVersion::variant),
                                  {part.active, std::move(stored)});
             part.active = variant;
