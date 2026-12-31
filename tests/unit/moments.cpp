@@ -173,7 +173,8 @@ TEST_CASE("Moments that wait stay on their line", "[unit][history]") {
     CHECK(desk.state.waiting_moments().empty());
     CHECK(desk.state.version_base.empty());
     CHECK(desk.head() == present);
-    CHECK(desk.history().checkpoints[3].parents == List{old});
+    // One continues the variant, one the older version.
+    CHECK(std::ranges::count(desk.history().checkpoints, List{old}, &Checkpoint::parents) == 2);
     // Save As takes them along.
     desk.add("Organ");
     desk.state.hold_moment(Moment::interval, "While working");
