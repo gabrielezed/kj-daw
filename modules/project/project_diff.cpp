@@ -208,6 +208,16 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
             ",\"clarity\":" + number(std::uint64_t{m->clarity}) + ",\"start\":" + number(m->start) + ",\"frames\":" + number(m->frames) +
             ",\"version\":" + number(std::uint64_t{m->version}) + '}');
     }
+    for (const auto& script : project.scripts) {
+        auto& e = b.add("script", "script:" + number(script.id.value));
+        Builder::set(e, "name", json_text(script.name));
+        Builder::set(e, "source", json_text(script.source));
+        Builder::set(e, "arguments", json_text(script.arguments));
+        Builder::set(e, "seed", number(script.seed));
+        Builder::set(e, "runtime", json_text(script.runtime));
+        const auto& made = script.results;
+        Builder::set(e, "results", '[' + number(made.first) + ',' + number(made.end) + ',' + number(made.first_source) + ',' + number(made.end_source) + ']');
+    }
     for (const auto& marker : project.markers) {
         auto& e = b.add("marker", "marker:" + number(marker.id.value));
         Builder::set(e, "name", json_text(marker.name));

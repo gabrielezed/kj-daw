@@ -56,7 +56,7 @@ std::vector<Published> published_operations(const DeviceCatalog& devices) {
 // Where the ends are valid depends on what the project holds: which entities exist, how long the material is, which
 // notes would move. Every other field takes both of its published ends in any project.
 bool depends_on_project(std::string_view name, std::string_view type) {
-    constexpr std::array material{"offset", "frames", "firstBeat", "fadeIn", "fadeOut", "snap", "position", "index", "times", "semitones", "slices"};
+    constexpr std::array material{"offset", "frames", "firstBeat", "fadeIn", "fadeOut", "snap", "position", "index", "times", "semitones", "slices", "first", "end", "firstSource", "endSource"};
     return type.ends_with("Id") || type == "tick" || std::ranges::find(material, name) != material.end();
 }
 
@@ -296,7 +296,7 @@ TEST_CASE("Every project query answers with typed rows", "[contract][coverage]")
     const auto read = [&](std::string_view kind, const ValueMap& fields = {}) { return read_project(kind, project, fixture.devices, fields); };
     const auto text = [](const char* value) { return Value{std::string(value)}; };
     const std::map<std::string_view, ValueMap> given{
-        {"clips", {{"track", number("track")}}}, {"connections", {{"track", number("track")}}}, {"variant_content", {{"part", number("part")}}}, {"variant_sound_content", {{"sound", number("sound")}}}, {"ordinary_clips", {{"track", number("track")}}}, {"notes", {{"clip", number("clip")}}},
+        {"clips", {{"track", number("track")}}}, {"connections", {{"track", number("track")}}}, {"variant_content", {{"part", number("part")}}}, {"variant_sound_content", {{"sound", number("sound")}}}, {"script_text", {{"script", number("script")}}}, {"script_results", {{"script", number("script")}}}, {"ordinary_clips", {{"track", number("track")}}}, {"notes", {{"clip", number("clip")}}},
         {"source_notes", {{"source", number("source")}}}, {"source_controls", {{"source", number("source")}}},
         {"pattern_lanes", {{"pattern", number("pattern")}}}, {"timing", {{"tick", {std::int64_t{960}}}}}, {"device_type", {{"type", text("kj.sampler")}}},
         {"instrument_from_item", {{"region", number("region")}, {"type", text("kj.sampler")}}},

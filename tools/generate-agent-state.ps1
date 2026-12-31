@@ -79,7 +79,7 @@ foreach ($match in [regex]::Matches($apiSource, '(?s)operation<\[\]\(Input& r\)\
     $operationOf[$type.Groups[1].Value].Add($match.Groups[2].Value)
 }
 $sessionSource = Get-Content -Raw -LiteralPath (Join-Path $root 'modules/commands/include/kj/session.hpp')
-$commandTypes = ([regex]::Match($sessionSource, '(?s)using Command = std::variant<(.*?)>;').Groups[1].Value -split ',') | ForEach-Object { $_.Trim() }
+$commandTypes = ([regex]::Match($sessionSource, '(?s)using CommandVariant = std::variant<(.*?)>;').Groups[1].Value -split ',') | ForEach-Object { $_.Trim() }
 $uiRoot = Join-Path $root 'modules/ui'
 $actions = [ordered]@{}
 # Commands are detected where the desktop brace-initializes them, the style the desktop uses.

@@ -13,6 +13,12 @@
 #include <utility>
 
 namespace kj {
+
+Command::Command(const Command&) = default;
+Command::Command(Command&&) noexcept = default;
+Command& Command::operator=(const Command&) = default;
+Command& Command::operator=(Command&&) noexcept = default;
+Command::~Command() = default;
 namespace {
 
 template<class Entity, class Key>
@@ -374,6 +380,37 @@ struct Apply {
         relation.measured = media.measure(project, *placed);
     }
     void operator()(const RemoveRelation& cmd) { erase(project.relations, cmd.relation); }
+    void check_script_name(const std::string& name, ScriptId own = {}) const {
+        for (const auto& script : project.scripts)
+            if (script.name == name && script.id != own)
+                throw Error(ErrorCode::invalid, "The project already has a script with this name: " + std::to_string(script.id.value));
+    }
+    void operator()(const AddScript& cmd) {
+        check_script_name(cmd.name);
+        project.scripts.push_back({{allocate()}, cmd.name, cmd.source, cmd.arguments, cmd.seed, std::string(script_runtime)});
+    }
+    void operator()(const RenameScript& cmd) {
+        check_script_name(cmd.name, cmd.script);
+        get(project.scripts, cmd.script).name = cmd.name;
+    }
+    void operator()(const SetScriptSource& cmd) {
+        auto& script = get(project.scripts, cmd.script);
+        script.source = cmd.source;
+        script.runtime = script_runtime;
+    }
+    void operator()(const AppendScriptSource& cmd) {
+        auto& source = get(project.scripts, cmd.script).source;
+        // Here too, because a batch could append without end before its result is checked.
+        if (source.size() + cmd.source.size() > max_script_bytes) throw Error(ErrorCode::limit, "A script is limited to 64 KiB");
+        source += cmd.source;
+    }
+    void operator()(const SetScriptArguments& cmd) {
+        auto& script = get(project.scripts, cmd.script);
+        script.arguments = cmd.arguments;
+        script.seed = cmd.seed;
+    }
+    void operator()(const SetScriptResults& cmd) { get(project.scripts, cmd.script).results = cmd.results; }
+    void operator()(const RemoveScript& cmd) { erase(project.scripts, cmd.script); }
     void operator()(const AddTrack& cmd) {
         auto instrument = devices.default_type().empty() ? DeviceState{} : devices.defaults(devices.default_type());
         project.tracks.push_back({{allocate()}, cmd.name, {}, std::move(instrument)});
@@ -1728,6 +1765,7 @@ std::size_t estimated_bytes(const Project& project) {
     std::size_t bytes = sizeof(Project) + sources(project.sources) + project.part_variants.size() * sizeof(PartVariant) + lanes(project.master_automation) + chain(project.master_inserts) +
         project.assets.size() * sizeof(AudioAsset) + project.pattern_placements.size() * sizeof(PatternPlacement) +
         project.markers.size() * sizeof(Marker) + project.relations.size() * sizeof(Relation);
+    for (const auto& script : project.scripts) bytes += sizeof(SavedScript) + script.source.size() + script.arguments.size();
     for (const auto& part : project.parts) {
         bytes += sizeof(Part);
         for (const auto& [variant, content] : part.versions)
@@ -2174,6 +2212,16 @@ Snapshot Session::undo(Revision base, const MusicOrigin& here) {
 Snapshot Session::redo(Revision base, const MusicOrigin& here) {
     const std::scoped_lock lock(mutex_);
     return restore(base, redo_, undo_, here);
+}
+
+std::shared_ptr<const Project> heard_project(std::shared_ptr<const Project> project, std::span<const Command> commands) {
+    if (!any_solo(*project)) return project;
+    auto result = without_solo(*project);
+    for (const auto& command : commands)
+        if (const auto* solo = std::get_if<SetTrackSolo>(&command))
+            if (const auto track = std::ranges::find(result.tracks, solo->track, &Track::id); track != result.tracks.end())
+                track->mix.solo = solo->solo;
+    return std::make_shared<const Project>(std::move(result));
 }
 
 } // namespace kj

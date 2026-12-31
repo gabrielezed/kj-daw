@@ -74,6 +74,9 @@ end
 4. When the musician asked for the change, call `kj_run_script` with `run_id` and `action: commit`. It publishes exactly what you previewed as one undo step, named by `step`. For a small, clear change send `mode: commit` at once.
 5. While `state` is `running`, call again with `run_id`. On `failed`, read the line in `error`, correct the program and run it again: nothing was changed. On `conflict`, read what changed and run on the new revision.
 
+6. To reach a measured result, such as a loudness or a balance, listen inside the script: `kj.analyze{ analyzers = { "loudness" } }.whole["loudness.integratedLufs"]` measures the changes made so far, and `kj.analyze_tracks{}` gives a row for each track. At most 16 renders for each run. It needs `audio.render` and `audio.analyze`.
+7. Most scripts are used once: do not save them. Add `save: "Name"` only when the musician wants to use the program again, such as a randomizer or a generator with choices in `args`. Before you write one, read the kind `scripts`. Run a saved one with `saved: "Name"` and no `source`, with other `args` or `seed` when needed.
+
 The musician sees the name in the footer and can press **Stop Script**. When they do, do not start it again by yourself.
 
 ## Build or adjust a mix by describing it

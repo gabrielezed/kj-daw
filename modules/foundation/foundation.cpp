@@ -78,4 +78,44 @@ std::string json_quote(std::string_view text) {
     return out + '"';
 }
 
+std::string escape_lines(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const auto c : text) {
+        if (c == '\\') out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else out += c;
+    }
+    return out;
+}
+
+std::string unescape_lines(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != '\\') {
+            out += text[i];
+            continue;
+        }
+        const char next = ++i < text.size() ? text[i] : ' ';
+        if (next != '\\' && next != 'n' && next != 'r' && next != 't') throw Error(ErrorCode::format, "Expected \\\\, \\n, \\r or \\t after a backslash");
+        out += next == 'n' ? '\n' : next == 'r' ? '\r' : next == 't' ? '\t' : '\\';
+    }
+    return out;
+}
+
+std::vector<std::string_view> text_pieces(std::string_view text, std::size_t bytes) {
+    std::vector<std::string_view> pieces;
+    while (!text.empty()) {
+        auto size = std::min(text.size(), bytes);
+        if (size < text.size())
+            while (size > 1 && (static_cast<unsigned char>(text[size]) & 0xc0) == 0x80) --size;
+        pieces.push_back(text.substr(0, size));
+        text.remove_prefix(size);
+    }
+    return pieces;
+}
+
 } // namespace kj

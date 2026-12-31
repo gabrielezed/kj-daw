@@ -137,6 +137,8 @@ struct Fixture {
         name("placement", "pattern-placements.add {pattern} 0");
         name("marker", "markers.add \"Verse\" 0 960");
         name("relation", "relations.add \"double\" {track} {other} \"proposed\" \"agent\" \"\"");
+        name("script", "scripts.add \"Idea\" \"return\\\\n1\" \"{}\" 5");
+        run("scripts.set-results {script} " + ids["track"] + ' ' + std::to_string(std::stoull(ids["track"]) + 1) + " 0 0");
         ids["tempo"] = std::to_string(run("tempo.add-point 3840 90000").created_timing.front());
         ids["meter"] = std::to_string(run("meter.add-point 7680 3 4").created_timing.front());
         run("automation.set {track} 0 \"gain\" 0:0,480:-600");
@@ -298,6 +300,13 @@ inline const std::map<std::string, std::string> samples{
     {"relations.set-note", "{relation} \"Second-pass\""},
     {"relations.measure", "{pair}"},
     {"relations.remove", "{relation}"},
+    {"scripts.add", "\"New\" \"return\\\\t2\" \"{}\" 7"},
+    {"scripts.rename", "{script} \"New\""},
+    {"scripts.set-source", "{script} \"return\\\\n3\""},
+    {"scripts.append-source", "{script} \"+1\""},
+    {"scripts.set-arguments", "{script} \"{}\" 9"},
+    {"scripts.set-results", "{script} 1 2 0 0"},
+    {"scripts.remove", "{script}"},
     {"variants.try", "{track},{other} 0 1920 \"\""},
     {"variants.select", "{twin} 0 0 0"},
     {"variants.try-sound", "all \"\""},
@@ -341,6 +350,7 @@ inline ValueMap typed_fields(std::string_view declaration, const std::vector<std
         if (text.front() == '"') text = text.substr(1, text.size() - 2);
         Value value;
         if (type == "string" || type == "digest") value.data = text;
+        else if (type == "text") value.data = unescape_lines(unescape_lines(text)); // The quoted field, then its own escapes.
         else if (type == "parameterValue") value.data = text.starts_with("f:") ? Value{whole(std::string_view(text).substr(2))}.data : Value{text}.data;
         else if (type == "noteList") {
             ValueList notes;

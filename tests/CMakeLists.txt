@@ -53,7 +53,7 @@ target_sources(kj-tests PRIVATE unit/sample_analysis_pages.cpp)
 target_sources(kj-tests PRIVATE unit/pitch_and_key_check.cpp)
 target_sources(kj-tests PRIVATE unit/piano_roll_key_check.cpp)
 target_sources(kj-tests PRIVATE unit/sample_fit_rhythm_candidates.cpp)
-target_sources(kj-tests PRIVATE unit/script_frames.cpp unit/script_run.cpp unit/script_project.cpp unit/script_runs.cpp unit/script_sandbox.cpp)
+target_sources(kj-tests PRIVATE unit/script_frames.cpp unit/script_run.cpp unit/script_project.cpp unit/script_runs.cpp unit/script_sandbox.cpp unit/script_listening.cpp unit/script_saving.cpp)
 target_compile_definitions(kj-tests PRIVATE KJ_SCRIPT_PROGRAM="$<TARGET_FILE:kj-script>")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
     # Without kj_configure, because sanitizers need system calls that the sandbox forbids.

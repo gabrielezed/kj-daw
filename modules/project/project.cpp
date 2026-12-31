@@ -271,6 +271,12 @@ const Pattern* find_pattern(const Project& project, PatternId id) {
     return found == project.patterns.end() || found->id != id ? nullptr : &*found;
 }
 
+const SavedScript& find_script(const Project& project, std::string_view name) {
+    const auto found = std::ranges::find(project.scripts, name, &SavedScript::name);
+    if (found == project.scripts.end()) throw Error(ErrorCode::missing, "This project has no script \"" + std::string(name) + '"');
+    return *found;
+}
+
 const Relation* find_relation(const Project& project, RelationKind kind, TrackId a, TrackId b) {
     const auto found = std::ranges::find_if(project.relations, [&](const Relation& relation) {
         return relation.kind == kind && ((relation.from == a && relation.to == b) || (relation.from == b && relation.to == a));
@@ -828,6 +834,31 @@ void validate(const Project& project) {
         require(!prior_relation || prior_relation->id < relation.id, "Relations must be ordered by ID");
         prior_relation = &relation;
     }
+    if (project.scripts.size() > max_scripts) throw Error(ErrorCode::limit, "A project holds at most 64 scripts");
+    std::size_t script_bytes = 0;
+    std::set<std::string_view> script_names;
+    const SavedScript* prior_script{};
+    const auto script_text = [](std::string_view text) {
+        return valid_utf8(text) && std::ranges::none_of(text, [](char c) { return static_cast<unsigned char>(c) < 0x20 && c != '\n' && c != '\r' && c != '\t'; });
+    };
+    for (const auto& script : project.scripts) {
+        check_id(script.id);
+        require(valid_name(script.name), "Invalid script name");
+        require(script_names.insert(script.name).second, "Two scripts have the same name");
+        if (script.source.size() > max_script_bytes) throw Error(ErrorCode::limit, "A script is limited to 64 KiB");
+        if (script.arguments.size() > max_script_argument_bytes) throw Error(ErrorCode::limit, "The saved arguments of a script are limited to 4 KiB");
+        script_bytes += script.source.size() + script.arguments.size();
+        require(script_text(script.source) && script_text(script.arguments), "A script must be UTF-8 text without control characters");
+        require(script.arguments.empty() || (script.arguments.front() == '{' && script.arguments.back() == '}'), "Script arguments are a JSON object");
+        require(script.seed <= max_entity_id, "Invalid script seed");
+        require(valid_name(script.runtime), "Invalid script runtime");
+        const auto& made = script.results;
+        require(made.first <= made.end && made.end <= project.next_id && made.first_source <= made.end_source && made.end_source <= project.next_source_id,
+                "Invalid results of a script");
+        require(!prior_script || prior_script->id < script.id, "Scripts must be ordered by ID");
+        prior_script = &script;
+    }
+    if (script_bytes > max_all_script_bytes) throw Error(ErrorCode::limit, "The scripts of a project are limited to 1 MiB");
     if (project.part_variants.size() > max_part_variants) throw Error(ErrorCode::limit, "Too many variants (1,024)");
     std::map<VariantId, bool> variants; // Whether a part has it.
     VariantId prior_variant{};

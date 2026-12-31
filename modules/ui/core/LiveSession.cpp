@@ -409,17 +409,6 @@ var soloed_tracks(const Project& project) {
     return tracks;
 }
 
-// What a measurement hears: the music, and of the Solo switches only those that the batch itself turned on.
-std::shared_ptr<const Project> rendered(std::shared_ptr<const Project> project, std::span<const Command> commands = {}) {
-    if (!any_solo(*project)) return project;
-    auto result = without_solo(*project);
-    for (const auto& command : commands)
-        if (const auto* solo = std::get_if<SetTrackSolo>(&command))
-            if (const auto track = std::ranges::find(result.tracks, solo->track, &Track::id); track != result.tracks.end())
-                track->mix.solo = solo->solo;
-    return std::make_shared<const Project>(std::move(result));
-}
-
 var runtime_status(const Transport& transport, const WorkspaceState& state, const std::string& session) {
     const auto& snapshot = state.view;
     const auto position = transport.observation();
@@ -748,7 +737,7 @@ struct LiveSession::Request {
         if ((method >= tracks && method <= automation_list) || method == transport_meters) {
             base = header.integer<Revision>();
             if (method == clips || method == notes || method == source_notes || method == source_controls || method == ordinary_clips || method == connections_list ||
-                method == lanes_list || method == variant_content || method == variant_sound_content) parent = header.integer<std::uint64_t>();
+                method == lanes_list || method == variant_content || method == variant_sound_content || method == script_text || method == script_results) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
             count = header.integer<std::size_t>();
             if ((method == automation_list || method == inserts_list) && header.more() && !header.quoted())
@@ -888,6 +877,18 @@ struct LiveSession::Request {
             if (header.more()) {
                 step = header.name();
                 if (!valid_name(*step) || step->size() > max_step_name_bytes) throw Error(ErrorCode::invalid, "Invalid step name");
+            }
+            if (header.more()) {
+                auto word = header.word();
+                if (word == "save") {
+                    script.save = header.name();
+                    if (!valid_name(script.save)) throw Error(ErrorCode::invalid, "Invalid script name");
+                    word = next_word(header);
+                }
+                if (word == "saved") {
+                    script.saved = header.name();
+                    if (!valid_name(script.saved)) throw Error(ErrorCode::invalid, "Invalid script name");
+                } else if (!word.empty()) throw Error(ErrorCode::format, "Expected save or saved and the name of a script");
             }
         } else if (scripting()) {
             audio_id = header.word();
@@ -2653,6 +2654,12 @@ juce::var LiveSession::dispatch_script(const Request& r, Grant& grant) {
             if (operation.reads_audio && !(scopes & scope_for("audio.analyze")))
                 throw Error(ErrorCode::invalid, "This device query reads audio and requires audio.analyze");
         };
+        request.domain = &transport.domain();
+        request.admit_listening = [scopes = grant.scopes](script::Listening what) {
+            const bool renders = what == script::Listening::render;
+            if (!(scopes & (renders ? audio_render_scope : scope_for("audio.analyze"))))
+                throw Error(ErrorCode::invalid, renders ? "Rendering in a script requires audio.render" : "Measuring in a script requires audio.analyze");
+        };
         const auto none = [](const ValueMap& fields) {
             if (!fields.empty()) throw Error(ErrorCode::format, "This query has no fields");
         };
@@ -3039,7 +3046,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                     source.project = candidate_project();
                     source.candidate = platform::LocalPipe::random_id();
                 }
-                source.project = rendered(std::move(source.project), scripted.empty() ? r.commands : scripted);
+                source.project = heard_project(std::move(source.project), scripted.empty() ? r.commands : scripted);
                 auto config = r.render_config;
                 config.domain = &transport.domain();
                 if (r.section) config.range = section_range(*source.project, *r.section);
@@ -3056,7 +3063,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 auto config = r.render_config;
                 config.domain = &transport.domain();
                 if (r.section) config.range = section_range(*source.project, *r.section);
-                source.project = rendered(std::move(source.project), r.commands);
+                source.project = heard_project(std::move(source.project), r.commands);
                 admitted = audio.submit_table(owner, platform::LocalPipe::random_id(), std::move(source), config, r.table);
             } else if (r.method == analysis_asset) {
                 if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");

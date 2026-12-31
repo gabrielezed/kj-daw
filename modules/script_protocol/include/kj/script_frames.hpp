@@ -13,7 +13,7 @@
 // child as hostile: every read checks types, sizes and nesting.
 namespace kj::script {
 
-inline constexpr std::int64_t protocol_version = 2;
+inline constexpr std::int64_t protocol_version = 3;
 
 enum class FrameKind : std::uint8_t {
     ready = 1, // Child: the process started. Empty.
@@ -103,7 +103,8 @@ FrameHeader read_header(std::string_view header, std::size_t max_bytes);
 
 struct Limits {
     std::int64_t script_ms{10'000}; // Without the time spent waiting for KJ.
-    std::int64_t total_ms{30'000};
+    std::int64_t total_ms{30'000};  // Without the time spent listening.
+    std::int64_t listen_ms{300'000}; // For all calls that listen, together.
     std::int64_t memory_bytes{std::int64_t{256} * 1024 * 1024};
     std::int64_t printed_bytes{64 * 1024};
 };
@@ -115,7 +116,8 @@ struct Start {
     std::int64_t seed{};
     bool check_only{};                  // Compile without running.
     Limits limits;
-    std::vector<std::string> functions; // Dotted names under `kj`. A call names one by its index.
+    std::vector<std::string> functions; // Dotted names under `kj`, or require. A call names one by its index.
+    std::size_t listening{};            // So many functions at the end render or measure audio, on a budget of their own.
 };
 void write_start(Writer&, const Start&);
 

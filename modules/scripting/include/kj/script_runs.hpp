@@ -27,6 +27,8 @@ struct RunRequest {
     std::function<bool(const Command&)> needs_preparation;
     std::function<void(const Command&)> prepare;
     std::function<void(const DeviceOperation&)> admit; // On the worker.
+    std::function<void(Listening)> admit_listening;    // On the worker.
+    ProcessorDomain* domain{};                         // Of the renders.
     std::map<std::string, std::function<Value(const ValueMap&)>, std::less<>> queries; // Inside service().
 };
 

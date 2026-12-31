@@ -161,6 +161,27 @@ struct Relation {
     bool operator==(const Relation&) const = default;
 };
 
+// SCRIPT-001 S7 (ADR-132): a Lua program that travels with the project. It never runs by itself, and the music that it
+// made is ordinary music that does not need it.
+struct SavedScript {
+    // What its last saved run made. A run takes IDs in a row and nobody uses them again, so two ranges say it all. What
+    // was removed since is simply no longer found. Both ends are zero when nothing was made.
+    struct Results {
+        std::uint64_t first{}, end{}, first_source{}, end_source{}; // Half open.
+        bool operator==(const Results&) const = default;
+    };
+    ScriptId id;
+    std::string name;        // Unique among the scripts, because other scripts and clients call it by name.
+    std::string source;      // May be empty.
+    std::string arguments{}; // A JSON object, or empty.
+    std::uint64_t seed{};
+    std::string runtime;     // The language that it was written for.
+    Results results{};
+    bool operator==(const SavedScript&) const = default;
+};
+inline constexpr std::string_view script_runtime = "Lua 5.5";
+inline constexpr std::size_t max_scripts = 64, max_script_bytes = 64 * 1024, max_script_argument_bytes = 4096, max_all_script_bytes = 1024 * 1024;
+
 inline constexpr int silent_gain = -6001;
 inline constexpr int min_gain = -6000;
 inline constexpr int max_gain = 1200;
@@ -499,6 +520,7 @@ struct Project {
     std::vector<PartVariant> part_variants{}; // Ordered by ID. Each one is a version of at least one part or sound.
     std::vector<Part> parts{};                // Ordered by track, then start.
     std::vector<SoundPart> sounds{};          // Ordered by channel, the master first.
+    std::vector<SavedScript> scripts{};       // Ordered by ID.
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
@@ -527,6 +549,8 @@ struct HeardPair { std::int64_t delay_us{}; bool inverted{}; };
 std::optional<HeardPair> heard_pair(const Project&, const Relation&);
 // The relation of this kind between two tracks, in either direction.
 const Relation* find_relation(const Project&, RelationKind, TrackId, TrackId);
+// Throws missing when no script has this name.
+const SavedScript& find_script(const Project&, std::string_view name);
 bool same_music(const Project&, const Project&); // Equal apart from Solo.
 bool any_solo(const Project&) noexcept;
 Project without_solo(Project);
