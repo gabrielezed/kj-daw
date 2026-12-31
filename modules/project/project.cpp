@@ -171,6 +171,11 @@ const Send* find_send(const Track& track, GroupId destination) noexcept {
     return found == track.sends.end() ? nullptr : &*found;
 }
 
+const KeptAudio* find_kept_audio(const Project& project, VariantId variant) noexcept {
+    const auto found = std::ranges::find(project.kept_audio, variant, &KeptAudio::variant);
+    return found == project.kept_audio.end() ? nullptr : &*found;
+}
+
 bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
     const auto bound = [id](const DeviceState& state) {
         return std::ranges::find(state.audio_bindings, id, &DeviceAudioBinding::asset) != state.audio_bindings.end();
@@ -178,7 +183,8 @@ bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
     const auto chain = [&](const std::vector<Insert>& inserts) {
         return std::ranges::any_of(inserts, [&](const Insert& insert) { return bound(insert.state); });
     };
-    return std::ranges::any_of(project.sounds, [&](const SoundPart& sound) {
+    return std::ranges::find(project.kept_audio, id, &KeptAudio::asset) != project.kept_audio.end() ||
+           std::ranges::any_of(project.sounds, [&](const SoundPart& sound) {
                return std::ranges::any_of(sound.versions, [&](const SoundVersion& version) {
                    return std::ranges::binary_search(version.content.facts().assets, id.value); });
            }) || std::ranges::any_of(project.parts, [&](const Part& part) {
@@ -868,6 +874,14 @@ void validate(const Project& project) {
         prior_variant = variant.id;
         require(valid_name(variant.name) && variant.colour <= 0xffffff, "Invalid variant name or colour");
         variants.emplace(variant.id, false);
+    }
+    const KeptAudio* prior_kept{};
+    for (const auto& kept : project.kept_audio) {
+        require(!prior_kept || prior_kept->variant < kept.variant, "A variant keeps one audio, in the order of the variants");
+        require(!kept.variant.value || variants.contains(kept.variant), "Audio is kept for a variant that does not exist");
+        require(find_asset(project, kept.asset) != nullptr, "The kept audio of a variant is an asset of the project. variants.forget-audio lets it go");
+        require(kept.time <= max_entity_id, "Invalid time of kept audio");
+        prior_kept = &kept;
     }
     const auto known = [&](VariantId id) {
         if (!id.value) return true;

@@ -211,7 +211,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     compare_bar.render_again = [this] {
         if (!comparison) return;
         const auto task = comparison->task;
-        try { compare(task->choice, juce::String::fromUTF8(task->mixes[0].name.c_str()), juce::String::fromUTF8(task->mixes[1].name.c_str())); }
+        if (task->kept) return compare_kept(*task->kept);
+        try { compare(*task->choice, juce::String::fromUTF8(task->mixes[0].name.c_str()), juce::String::fromUTF8(task->mixes[1].name.c_str())); }
         catch (const std::exception& e) { report(error_text(e)); }
     };
     compare_bar.keep = [this] { stop_comparing(true); };
@@ -219,6 +220,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         stop_comparing();
         report("Comparison closed  /  Playing the song", false);
     };
+    mixer.keep_audio = [this](VariantId variant) { keep_audio(variant); };
+    mixer.hear_kept = [this](VariantId variant) { hear_kept(variant); };
     mixer.compare = arrangement.compare = [this](const Command& choice, const juce::String& now, const juce::String& other) {
         try { compare(choice, now, other); }
         catch (const std::exception& e) { report(error_text(e)); }
@@ -1434,7 +1437,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         return true;
     }
     if (comparison && !key.getModifiers().isAnyModifierKeyDown() && (code == 't' || code == 'T')) {
-        hear_mix(1 - comparison->heard);
+        if (comparison->task->mixes[1 - comparison->heard].audio) hear_mix(1 - comparison->heard);
         return true;
     }
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 't' || code == 'T') && !state.selection.piano) {
@@ -3820,6 +3823,7 @@ std::shared_ptr<AudioRenderTask> Workspace::run_audio_render(std::shared_ptr<con
                                                              RenderPlacement placement, bool requested_by_client) {
     if (export_busy || close_after_export) return {};
     request.domain = &transport.domain();
+    if (placement.keep) project = std::make_shared<const Project>(song_to_keep(*project, *placement.keep, state.devices));
     (void) channel_render_range(*project, request);
     const auto task = std::make_shared<AudioRenderTask>();
     task->placement = checked_placement(*project, std::move(placement));
@@ -3846,6 +3850,8 @@ void Workspace::finish_audio_render(std::shared_ptr<AudioRenderTask> task) {
     });
     if (task->state == AudioRenderTask::State::failed) report(juce::String::fromUTF8(task->error.c_str()));
     else if (task->state == AudioRenderTask::State::cancelled) report("Render cancelled", false);
+    else if (task->placement.keep && !task->requested_by_client)
+        report("Audio kept  /  " + mixer.sound_name(*task->placement.keep) + "  /  " + juce::File::descriptionOfSizeInBytes(static_cast<juce::int64>(task->media.bytes)), false);
     else {
         if (!task->requested_by_client) {
             if (task->track) {

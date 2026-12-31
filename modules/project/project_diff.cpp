@@ -333,6 +333,11 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "colour", number(std::uint64_t{variant.colour}));
         Builder::set(e, "away", boolean(variant.away));
     }
+    for (const auto& kept : project.kept_audio) {
+        auto& e = b.add("variantAudio", "variantAudio:" + number(kept.variant.value));
+        Builder::set(e, "asset", number(kept.asset.value));
+        Builder::set(e, "time", number(kept.time));
+    }
     for (const auto& part : project.parts) {
         auto& e = b.add("variantPart", "variantPart:" + number(part.id.value));
         Builder::set(e, "track", number(part.track.value));

@@ -352,6 +352,9 @@ def compare(text, reads):
         elif record == "same-automation" and arity(fields, 3, record):
             only = lambda rows: [row for row in rows if [row["slotId"], row["parameter"]] == fields[:2]]
             check(where, True, bool(only(of("automation"))) and only(of("automation", fields[2])) == only(of("automation")))
+        elif record == "kept-audio" and arity(fields, 3, record):
+            check(where, {"variant": fields[0], "time": int(fields[2])},
+                  next((row for row in assets.get(fields[1], {}).get("kept", []) if str(row["variant"]) == fields[0]), None))
         elif record == "end":
             break
         elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "script", "script-arguments", "script-source", "role", "input", "midi-input", "midi-output", "source", "note", "control", "track",

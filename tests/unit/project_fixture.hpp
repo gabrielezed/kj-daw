@@ -148,6 +148,7 @@ struct Fixture {
         name("mix", "variants.try-sound {twin},{return},0 \"Mix\"");
         run("groups.set-gain {return} -50\nmaster.set-gain -50"); // The versions of a sound differ.
         ids["sound"] = std::to_string(session.snapshot().project->sounds.front().id.value);
+        run("variants.keep-audio 0 " + ids["asset"] + " 1798700000");
     }
 };
 
@@ -315,6 +316,8 @@ inline const std::map<std::string, std::string> samples{
     {"variants.send-settings", "{twin} 0 \"gain\""},
     {"variants.rename", "{variant} \"New\""},
     {"variants.set-colour", "{variant} 255"},
+    {"variants.keep-audio", "{variant} {asset} 1798710000"},
+    {"variants.forget-audio", "0"},
     {"variants.put-away", "{variant} 1"},
     {"variants.remove", "{idle}"},
 };
@@ -324,7 +327,7 @@ inline const std::map<std::string, std::string> preparation{
     {"project.set-tempo", "tempo.remove-point {tempo}"},
     {"meter.add-point", "meter.remove-point {meter}"},
     {"tracks.remove", "tracks.remove {child}\npattern-lanes.remove {pattern} {lane2}"},
-    {"assets.remove", "tracks.remove {twin}\naudio-regions.remove {region}\naudio-regions.remove {next}\ndevices.remove-instrument {track}"},
+    {"assets.remove", "variants.forget-audio 0\ntracks.remove {twin}\naudio-regions.remove {region}\naudio-regions.remove {next}\ndevices.remove-instrument {track}"},
     {"patterns.remove", "pattern-placements.remove {placement}"},
     {"variants.send-settings", "tracks.set-gain {twin} -200"},
 };

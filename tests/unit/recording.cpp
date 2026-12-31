@@ -445,7 +445,7 @@ TEST_CASE("AUDIO-005 the recording input of a track is part of the project", "[r
     std::istringstream again(out.str());
     CHECK(read_project(again) == armed);
     auto older = out.str();
-    older.replace(older.find("KJ-PROJECT 38"), 13, "KJ-PROJECT 30");
+    older.replace(older.find("KJ-PROJECT 39"), 13, "KJ-PROJECT 30");
     std::istringstream refused(older);
     CHECK_THROWS_AS(read_project(refused), Error);
 

@@ -236,6 +236,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "cutTail", "type": "flag", "optional": true},
 					obj{"name": "assetOnly", "type": "flag", "optional": true},
 					obj{"name": "muteOriginal", "type": "flag", "optional": true},
+					obj{"name": "keepVariant", "type": "id", "optional": true, "minimum": "0", "maximum": "9007199254740991"},
 				}},
 				obj{"name": "script.run", "permission": "project.read", "sequence": "write", "fields": []any{base,
 					obj{"name": "mode", "type": "enum", "enum": []any{"check", "read", "preview", "commit"}, "default": "preview"},
@@ -1224,6 +1225,7 @@ func TestRenderToAudio(t *testing.T) {
 	}{
 		{obj{"channel": "3"}, `7 3 "" 48000 full`},
 		{obj{"channel": "0", "section": "Drop A", "asset_only": true}, `7 0 "" 48000 section "Drop A" assetOnly`},
+		{obj{"channel": "0", "asset_only": true, "keep_variant": "0"}, `7 0 "" 48000 full assetOnly 0`},
 		{obj{"channel": "3", "name": "Bass print", "sample_rate_hz": 44100, "tick_range": obj{"start": 0, "end": 1920}, "items": []any{4, 6},
 			"before_effects": true, "cut_tail": true, "asset_only": false, "mute_original": true},
 			`7 3 "Bass print" 44100 ticks 0 1920 4,6 beforeEffects cutTail muteOriginal`},

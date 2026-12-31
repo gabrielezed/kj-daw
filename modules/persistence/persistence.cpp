@@ -127,7 +127,7 @@ Project read_records(std::istream& stream, unsigned format) {
     const auto record_limit = (format == 1 ? max_entities : (format >= 10 ? 5 : format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points) +
         (format >= 11 ? max_automation_lanes + max_automation_points : 0) + (format >= 22 ? 2 * max_control_points : 0) +
         (format >= 36 ? 2 * max_waiting_entities + max_part_variants * (max_part_versions + 1) : 0) +
-        (format >= 37 ? max_waiting_sound_records : 0);
+        (format >= 37 ? max_waiting_sound_records : 0) + (format >= 39 ? max_part_variants + 1 : 0);
     for (std::size_t count = 0;; ++count) {
         auto record = next(stream);
         const auto kind = record.word();
@@ -183,6 +183,12 @@ Project read_records(std::istream& stream, unsigned format) {
             if (project.sounds.size() > max_entities) throw Error(ErrorCode::limit, "Too many sounds");
             sound = {&project.sounds.back(), {}, false, false, false};
             playing = sound_of(project, channel);
+        } else if (format >= 39 && kind == "kept-audio" && !source && (!track || version || sound.open)) {
+            // Format 39 ends with the renders that variants keep.
+            close_version();
+            sound = {};
+            if (project.kept_audio.size() > max_part_variants) throw Error(ErrorCode::limit, "Too much kept audio");
+            project.kept_audio.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::uint64_t>()}, record.integer<std::uint64_t>()});
         } else if (sound.part && kind == "sound-version") {
             close_version();
             if (sound.part->versions.size() == max_part_versions) throw Error(ErrorCode::limit, "A part has at most 32 versions");
@@ -826,6 +832,8 @@ void write_project(std::ostream& stream, const Project& project) {
             written.emplace_back(variant, &*content);
         }
     }
+    for (const auto& kept : project.kept_audio)
+        emit([&](auto& line) { line << "kept-audio " << kept.variant.value << ' ' << kept.asset.value << ' ' << kept.time << '\n'; });
     stream.write("end\n", 4);
     if (!stream) throw Error(ErrorCode::io, "Project write failed");
 }

@@ -123,7 +123,7 @@ The same control serves an engineer who mixes a recorded band and never writes a
 
 - Each version keeps the complete state of every plug-in, also settings that KJ cannot name. The difference shown in words uses readable parameters. For other changes it says "settings changed in the plug-in".
 - Settings that differ need another running copy during a live switch. Each VST3 copy is a process, and [128 of them](../engineering/vst3-instruments.md) can exist at a time. A heavy mix cannot always run twice, so devices that are equal in both versions are shared, and side by side listening needs only one version at a time.
-- **A kept mix must stay audible.** KJ refuses a VST3 build other than the one that made the settings, so an updated plug-in can silence an old mix. Keep Audio stores the render of a named mix with it. The musician chooses it, because a stereo mix of four minutes at 48 kHz and 24 bits takes about 69 MB before compression. Space Used lists it.
+- **A kept mix must stay audible.** KJ refuses a VST3 build other than the one that made the settings, so an updated plug-in can silence an old mix. Keep Audio stores the render of a mix with it, to hear alone or beside the song as it plays now. This works ([ADR-134](../decisions/0134-keep-the-audio-of-a-version.md)). The musician chooses it, because a stereo mix of four minutes at 48 kHz and 24 bits takes about 69 MB before compression. Space Used lists it.
 - A plug-in with random movement does not render the same twice. Side by side listening is then a comparison of two performances.
 
 Recordings are never copied by a variant, so versions of a mix of large multitrack recordings cost only settings, plus the renders that the musician keeps.
@@ -149,6 +149,7 @@ All are registered, previewable and shared by desktop, CLI, live session and MCP
 | `variants.rename`, `variants.set-colour`, `variants.put-away`, `variants.remove` | The variant itself. Removing the active one is refused |
 | `variants.take-from-song` | Parts of a checkpoint or song variant into the current song |
 | `variants.send-settings` | Named settings of the sound that plays now into a version of the same channel that waits |
+| `variants.keep-audio`, `variants.forget-audio` | An audio asset as the sound of a version at a time, and its release |
 | `variants.list`, `variants.parts` | Variants with their state and the number of parts; parts with their versions and the active one. Author, time and the difference from Original come with the tray |
 | `variants.content` | Pages of the notes, items and automation in every version of a part, active or not |
 | `variants.try-sound`, `variants.select-sound` | The same for the sound of channels, one or `all` |
