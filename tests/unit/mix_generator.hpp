@@ -158,8 +158,8 @@ struct MixSide {
     PlaybackPlan plan;
     MixPlan mix;
     std::unique_ptr<MixScratch> scratch = std::make_unique<MixScratch>();
-    std::vector<StereoBlock> outputs, sources;
-    std::vector<StereoLevel> peaks;
+    std::vector<StereoBlock> outputs{}, sources{};
+    std::vector<StereoLevel> peaks{};
 };
 
 MixSide prepare_side(const Project& project, bool offline, unsigned rate = gen_rate) {
