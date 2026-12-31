@@ -1,6 +1,6 @@
 # Scripting runtime
 
-**Status: contract for REQ-08, SCRIPT-001, approved by the owner on December 23, 2026. The owner started development on December 24, 2026. Implemented: S1 to S5, the first release.** Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) makes general-purpose musical scripting strategic priority 2. On December 23, 2026 the owner chose Lua and asked for this extended specification.
+**Status: contract for REQ-08, SCRIPT-001, approved by the owner on December 23, 2026. The owner started development on December 24, 2026. Implemented: S1 to S7.** Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) makes general-purpose musical scripting strategic priority 2. On December 23, 2026 the owner chose Lua and asked for this extended specification.
 
 A client sends one Lua program. KJ runs it in an isolated process against a private candidate of the open project, then previews or commits the result as one undo step. The script uses the operations and queries that already exist. It is a real programming language, never a catalogue of genre generators or macros.
 
@@ -26,8 +26,8 @@ Raising the limits would fix two rows. A script fixes all five, and works in cli
 | --- | --- |
 | Every operation of the public registry, including future ones, without script changes | Import, save and export: they need a musician's confirmation |
 | Every project query, answered from the candidate | Transport control: it is not transactional |
-| Pure computation: tables, functions, closures, coroutines, seeded randomness | Rendering and analysis inside a script (package S6) |
-| Preview, render of a previewed run, commit, cancel | Saved scripts, modules and packages (S7, [SDK](17-extension-sdk.md)) |
+| Pure computation: tables, functions, closures, coroutines, seeded randomness | Packages with manifests and distribution ([SDK](17-extension-sdk.md)) |
+| Preview, render of a previewed run, commit, cancel. Rendering and analysis inside a script, saved scripts and modules (section 12) | A script that starts by itself |
 | MCP, live session and `kj-headless` | Real-time DSP, MIDI effects or user interface in Lua. Never on the audio thread |
 
 ## 3. Decisions
@@ -170,7 +170,7 @@ end
 
 The return value becomes the JSON result. Tables must be plain lists or string-keyed records.
 
-There is no built-in chord, scale or rhythm library in version 1. Scripts define what they need in a few lines, and the design stays theirs. Shared libraries belong to S7.
+There is no built-in chord, scale or rhythm library in version 1. Scripts define what they need in a few lines, and the design stays theirs. A project can keep its own modules (section 12.2).
 
 ### 7.4 Errors
 
@@ -180,9 +180,9 @@ An error is a table with `code`, `message`, `operation`, `field`, `expected`, `r
 
 | Kept | Removed |
 | --- | --- |
-| Base functions, `math`, `string`, `table`, `utf8`, `coroutine` | `io`, `os`, `package`, `require`, `debug`, `load`, `loadfile`, `dofile`, `collectgarbage`, `string.dump`, the `%p` format |
+| Base functions, `math`, `string`, `table`, `utf8`, `coroutine` | `io`, `os`, `package`, `debug`, `load`, `loadfile`, `dofile`, `collectgarbage`, `string.dump`, the `%p` format |
 
-Source must be text. Precompiled Lua is always refused, because the interpreter does not verify it. `tostring` on a table or function gives a stable label instead of a memory address.
+`require` loads only saved scripts of the project (section 12.2). Source must be text. Precompiled Lua is always refused, because the interpreter does not verify it. `tostring` on a table or function gives a stable label instead of a memory address.
 
 ## 8. Limits and isolation
 
@@ -191,7 +191,8 @@ Source must be text. Precompiled Lua is always refused, because the interpreter 
 | Source | — | 64 KiB of UTF-8 |
 | Arguments, printed text, result | — | 64 KiB each. Longer printed text is cut and marked |
 | Script time, without host waits | 10 s | 60 s |
-| Total time | 30 s | 120 s |
+| Total time, without listening | 30 s | 120 s |
+| Listening | 5 minutes in total | 5 minutes, 16 renders, 96 MiB of kept audio |
 | Lua memory | 256 MiB | 256 MiB. The process limit is 384 MiB |
 | Commands | — | 20,000 |
 | Created entities | — | 50,000, and never above the project limit of 100,000 |
@@ -217,12 +218,12 @@ Only one run is active in an open project, whichever client started it and in ev
 - **There is no queue.** Two runs from the same base could not both commit: the first commit changes the revision and the second gets `conflict`. A queued script would also start on music its author has not read.
 - **Ordinary edits stay possible** during a run, from the musician and from other clients. If one lands first, the commit of the run gets `conflict` and changes nothing.
 - **Finished previews do not block.** Several can wait for a decision, but after one is committed the others on the old base get `conflict` and must run again.
-- **Only its own client or the musician can stop a run.** The time limits guarantee that a forgotten one ends within two minutes.
+- **Only its own client or the musician can stop a run.** The time limits guarantee that a forgotten one ends within two minutes, or seven when it listens.
 - Inside a script, coroutines take turns on one thread. There is no parallel execution.
 
 Separate KJ windows with different projects are independent. `kj-headless script` writes a new file and never touches an open session.
 
-Parallel runs would only help read-only or long listening scripts. Reconsider for S6 if measured waits justify it.
+Parallel runs would only help read-only or long listening scripts. S6 keeps one run. Reconsider if measured waits justify it.
 
 ## 9. Reproducibility
 
@@ -255,6 +256,7 @@ The source does not fit the one-line records of `KJ-EDIT`. The body is `KJ-SCRIP
 | `source`, `args`, `seed` | The program and its input |
 | `mode` | `check` compiles only. `read` allows queries and rejects operations. `preview` is the default. `commit` publishes when the run succeeds |
 | `step` | Name of the undo step. Default: "Script" |
+| `save`, `saved` | Keep the program in the project under a name, or run a kept one instead of `source`. Without `save` nothing is kept |
 | `run_id`, `action` | `status`, `commit`, `cancel` or `release` for an earlier run |
 
 The worker waits up to 10 seconds and returns the report, or `running` with the `runId`. The report has `state`, `revision` or `candidateRevision`, `seed`, `result`, `printed`, `commands` counted by operation, created IDs, elapsed time and the error if any. Created notes are only counted, because listing thousands of IDs would bring the original problem back. The script returns the IDs it cares about.
@@ -288,11 +290,27 @@ kj-headless discover-script
 
 The first form writes a new project, like `apply`. `discover-script` prints type annotations for editors, generated from the registry. Linux CI can therefore test the whole path except the live session and the Windows sandbox.
 
-## 12. Later packages
+## 12. Listening and reuse
 
-**S6, listening inside a script.** `kj.render{...}` and `kj.analyze{...}` submit ordinary audio jobs on the candidate and suspend the script. An algorithm can then search for a result by measurement, for example adjusting levels until a loudness target is met. It needs `audio.render` and `audio.analyze`, a separate time budget and at most 16 renders per run.
+[ADR-132](../decisions/0132-scripts-that-listen-and-stay.md) records both.
 
-**S7, reusable scripts.** Source, arguments, seed and runtime version saved in the project, with a link to the material they made, plus modules and packages from the [SDK](17-extension-sdk.md). Generated notes stay ordinary notes and open without the runtime. This changes the project format, so it needs its own decision record, and the owner decides whether a script list appears in the desktop.
+### 12.1 Listening inside a script (S6)
+
+An algorithm can search for a result by measurement, for example adjust levels until a loudness target is met. All three functions hear the candidate as it is at that moment. They take a range (`start` and `["end"]`, or `section`) and `tracks`, with the meaning of `kj_render_audio`.
+
+| Name | Meaning |
+| --- | --- |
+| `kj.render{...}` | Renders and keeps the audio in KJ. Returns its number and its range, length and rate |
+| `kj.analyze{...}` | Measures a kept `render`, or the candidate directly. `compare` names a second render of the same length. `analyzers`, `bars` and `events` are those of the analysis tools |
+| `kj.analyze_tracks{...}` | One row for each track, group and the mix. `bars` is the number of bars in a section, `mix_only` leaves the tracks out |
+
+They need the scopes `audio.render` and `audio.analyze` and work in every mode that runs. Their time and number are limited apart from the program (section 8). The audio itself never enters Lua.
+
+### 12.2 Saved scripts and modules (S7)
+
+A run keeps nothing by default. With `save` and a name, the project keeps source, arguments, seed and runtime version, linked to the material that the run made. That is meant for generators and randomizers that will be used again. `saved` runs one by name, with its own arguments and seed unless others are given.
+
+`require("Name")` runs another saved script once and returns its value, so scripts can share functions. Generated notes stay ordinary notes and open without the runtime. No script starts by itself. The owner decides whether a script list appears in the desktop.
 
 ## 13. Design measurements
 
@@ -353,7 +371,7 @@ At that rate, process calls would add about 2 ms to the song and about 25 ms to 
 | **S4** Desktop | `script.*` methods, worker thread, watchdog, Windows sandbox, footer with Stop, L5, dialog text, decision record | S3 | Safety list passes on Windows |
 | **S5** MCP | `kj_run_script`, `run_id` in renders, discovery examples, skill | S4 | Use list passes |
 | **S6** Listening | Section 12 | S5 | A script reaches a loudness target on a fixture |
-| **S7** Reuse | Section 12, with SDK-001 | S5 and an owner decision | Own specification |
+| **S7** Reuse | Section 12, without packages (SDK-001) | S5 and an owner decision | A script saved on request runs again after reopening, and modules load |
 
 S1 to S5 are the first release. The bridge problem of section 1 is solved only when S5 is done. The Windows sandbox of S4 is the riskiest part. It was reviewed independently on December 25, 2026 ([ADR-084](../decisions/0084-scripts-in-the-open-project.md)).
 

@@ -14,7 +14,7 @@ namespace kj::script {
 
 inline constexpr std::size_t max_source_bytes = 64 * 1024;
 inline constexpr std::size_t max_json_bytes = 64 * 1024; // Of the arguments, and of the result.
-inline constexpr Limits max_limits{.script_ms = 60'000, .total_ms = 120'000};
+inline constexpr Limits max_limits{.script_ms = 60'000, .total_ms = 120'000, .listen_ms = 300'000};
 // After a deadline the script still has this long to end by itself and report its line.
 inline constexpr std::chrono::milliseconds kill_grace{250};
 
@@ -22,16 +22,16 @@ inline constexpr std::chrono::milliseconds kill_grace{250};
 struct RunAborted { Failure failure; };
 
 // Answers one call. Every argument comes from a hostile process and needs a full check. A kj::Error becomes an error
-// that the script can catch.
+// that the script can catch. Long work watches the stop token, which also reports a passed deadline.
 using Answer = std::variant<List, Failure>;
-using CallHandler = std::function<Answer(std::size_t function, const List& arguments)>;
+using CallHandler = std::function<Answer(std::size_t function, const List& arguments, std::stop_token)>;
 
 struct Outcome {
     Value result;
     std::string printed;
     bool printed_cut{};
     std::optional<Failure> failure; // Empty when the script finished.
-    std::chrono::milliseconds script_time{}, total_time{};
+    std::chrono::milliseconds script_time{}, total_time{}, listen_time{};
 };
 
 // Runs one program in its own process and returns when that process has ended. The handler runs on the calling thread,

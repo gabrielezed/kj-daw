@@ -6,6 +6,7 @@ a new persistent field cannot ship without a public read or a stated exemption.
 """
 
 import math
+import re
 import shlex
 
 # Stored values that are deliberately not public, with the reason.
@@ -17,7 +18,7 @@ EXEMPT = {
 }
 
 PAGED = ("assets", "tempos", "meters", "sources", "resources", "routing", "patterns", "pattern_placements", "automation",
-         "markers", "relations", "variants", "variant_parts", "variant_sounds")
+         "markers", "relations", "variants", "variant_parts", "variant_sounds", "scripts")
 
 
 async def collect(tool, base, status):
@@ -41,7 +42,13 @@ async def collect(tool, base, status):
     reads["pattern_lanes"] = {row["id"]: await pages("pattern_lanes", row["id"]) for row in reads["patterns"]}
     reads["variant_content"] = {row["id"]: await pages("variant_content", row["id"]) for row in reads["variant_parts"]}
     reads["variant_sound_content"] = {row["id"]: await pages("variant_sound_content", row["id"]) for row in reads["variant_sounds"]}
+    reads["script_text"] = {row["id"]: await pages("script_text", row["id"]) for row in reads["scripts"]}
     return reads
+
+
+def plain_text(piece):
+    """Undo the escapes of a line, which a record adds to a saved script."""
+    return re.sub(r"\\(.)", lambda found: {"n": "\n", "r": "\r", "t": "\t"}.get(found[1], found[1]), piece)
 
 
 def parameter_value(encoded):
@@ -61,6 +68,7 @@ def compare(text, reads):
     by_id = lambda rows: {str(row["id"]): row for row in rows}
     assets, tempos, meters = by_id(reads["assets"]), by_id(reads["tempos"]), by_id(reads["meters"])
     sources, resources, patterns = by_id(reads["sources"]), by_id(reads["resources"]), by_id(reads["patterns"])
+    scripts, texts, script = by_id(reads["scripts"]), {}, None
     channels = {(row["kind"], str(row["id"])): row for row in reads["routing"]}
     placements, markers, relations = by_id(reads["pattern_placements"]), by_id(reads["markers"]), by_id(reads["relations"])
     lane_slot = lambda row: "asleep " + row["asleep"] if "asleep" in row else str(row.get("slotId", "0"))
@@ -122,6 +130,14 @@ def compare(text, reads):
             check(where + " name", fields[1], row.get("name"))
             check(where + " start", int(fields[2]), row.get("start"))
             check(where + " length", int(fields[3]), row.get("length"))
+        elif record == "script" and arity(fields, 8, record):
+            row = scripts.get(fields[0], {})
+            texts[fields[0]] = {"arguments": "", "source": ""}
+            script = fields[0]
+            for key, value in zip(("name", "runtime", "seed", "first", "end", "firstSource", "endSource"), fields[1:]):
+                check(f"{where} {key}", value, row.get(key))
+        elif record in ("script-arguments", "script-source") and arity(fields, 1, record):
+            texts[script][record.removeprefix("script-")] += plain_text(fields[0])
         elif record == "relation" and arity(fields, 16 if len(fields) > 7 else 7, record):
             row = relations.get(fields[0], {})
             for key, value in zip(("kind", "from", "to", "state", "author", "note"), fields[1:7]):
@@ -338,7 +354,7 @@ def compare(text, reads):
             check(where, True, bool(only(of("automation"))) and only(of("automation", fields[2])) == only(of("automation")))
         elif record == "end":
             break
-        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "input", "midi-input", "midi-output", "source", "note", "control", "track",
+        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "script", "script-arguments", "script-source", "role", "input", "midi-input", "midi-output", "source", "note", "control", "track",
                             "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device", "insert-audio", "effects-bypass",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
                             "pattern-placement", "part-variant", "part", "part-version", "asleep", "sound", "sound-version", "sound-mixer",
@@ -351,11 +367,14 @@ def compare(text, reads):
     for key, row in channels.items():
         check(f"{' '.join(key)} effects bypass", key in bypassed, row.get("effectsBypass"))
     # Every stored entity is read, and the reads hold no entity the file lacks.
-    for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("marker", markers), ("relation", relations), ("source", by_id(reads["sources"])),
+    for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("marker", markers), ("relation", relations), ("script", scripts), ("source", by_id(reads["sources"])),
                          ("track", resources), ("pattern", patterns), ("pattern-placement", placements),
                          ("part-variant", variants)):
         if counts.get(record, 0) != len(rows):
             problems.append(f"{counts.get(record, 0)} {record} records but {len(rows)} public rows")
+    for owner, stored in texts.items():
+        for part, text in stored.items():
+            check(f"script {owner} {part}", text, "".join(row["text"] for row in reads["script_text"].get(owner, []) if row["part"] == part))
     if seen_parts != len(parts):
         problems.append(f"{seen_parts} part records but {len(parts)} public rows")
     if seen_sounds != len(sounds):

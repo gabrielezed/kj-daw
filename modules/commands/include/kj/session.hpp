@@ -36,6 +36,13 @@ struct SetRelationState { RelationId relation; RelationState state; };
 struct SetRelationNote { RelationId relation; std::string note; };
 struct MeasureRelation { RelationId relation; };
 struct RemoveRelation { RelationId relation; };
+struct AddScript { std::string name, source, arguments; std::uint64_t seed{}; };
+struct RenameScript { ScriptId script; std::string name; };
+struct SetScriptSource { ScriptId script; std::string source; };
+struct AppendScriptSource { ScriptId script; std::string source; };
+struct SetScriptArguments { ScriptId script; std::string arguments; std::uint64_t seed{}; };
+struct SetScriptResults { ScriptId script; SavedScript::Results results; };
+struct RemoveScript { ScriptId script; };
 // VARIANT-001 (ADR-118). A length of zero reaches the end of the song. An empty name becomes "Variant 2" and so on.
 struct TryVariant { std::vector<TrackId> tracks; Tick start, length; std::string name; };
 struct SelectVariant { std::vector<TrackId> tracks; Tick start, length; VariantId variant; }; // ID zero is Original.
@@ -268,7 +275,7 @@ using MoveSourceNotes = ShiftNotes<SourceId>;
 using QuantizeSourceNotes = SnapNotes<SourceId>;
 using DuplicateSourceNotes = CopyNotes<SourceId>;
 
-using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, SetTrackAudio, RenameTrack, RemoveTrack, AddClip, MoveClip,
+using CommandVariant = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, SetTrackAudio, RenameTrack, RemoveTrack, AddClip, MoveClip,
                              RemoveClip, AddNote, AddNotes, ReplaceClipNotes, EditNote, RemoveNote, RenameClip, ResizeClip, DuplicateClip,
                              MoveNotes, QuantizeNotes, DuplicateNotes, AddSource, RenameSource, ResizeSource,
                              DuplicateSource, RemoveSource, RemoveUnusedSources, PlaceSource, DuplicateLinked, MakeUnique, RebindClip,
@@ -293,8 +300,20 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              InvokeDeviceOperation, InvokeInsertOperation, ApplyDevicePreset, ApplyInsertPreset, SetDeviceLabel, SetInsertLabel,
                              AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker,
                              SetMidiInput, SetMidiOutput, SetTrackRole, AddRelation, SetRelationState, SetRelationNote, MeasureRelation, RemoveRelation,
+                             AddScript, RenameScript, SetScriptSource, AppendScriptSource, SetScriptArguments, SetScriptResults, RemoveScript,
                              TryVariant, SelectVariant, RenameVariant, SetVariantColour, PutAwayVariant, RemoveVariant,
                              TrySound, SelectSound, SendSoundSettings>;
+
+// Copying, moving and destroying are compiled once, in session.cpp. In every file that holds a command they cost
+// hundreds of megabytes of symbols, because the name of each step of the variant lists all the types after it.
+struct Command : CommandVariant {
+    using CommandVariant::CommandVariant;
+    Command(const Command&);
+    Command(Command&&) noexcept;
+    Command& operator=(const Command&);
+    Command& operator=(Command&&) noexcept;
+    ~Command();
+};
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
@@ -474,5 +493,9 @@ private:
     std::uint64_t open_owner_{};
     Revision open_revision_{};
 };
+
+// What a render hears of a project that these commands made: the music, and of the Solo switches only those that the
+// commands themselves set (ADR-073).
+std::shared_ptr<const Project> heard_project(std::shared_ptr<const Project>, std::span<const Command> = {});
 
 } // namespace kj

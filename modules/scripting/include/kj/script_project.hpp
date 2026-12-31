@@ -13,9 +13,14 @@
 
 // Connects one script with a project. The script edits a private candidate through the public operations and reads it
 // through the public queries. Nothing reaches the project before the caller commits the recorded commands.
+namespace kj {
+class ProcessorDomain;
+}
+
 namespace kj::script {
 
-inline constexpr std::size_t max_commands = 20'000, max_created = 50'000, max_caught_errors = 1'000;
+inline constexpr std::size_t max_commands = 20'000, max_created = 50'000, max_caught_errors = 1'000, max_renders = 16;
+inline constexpr std::uint64_t max_render_bytes = 96 * 1024 * 1024; // Of the audio that one run keeps.
 
 enum class Mode {
     check,  // Compiles only.
@@ -27,14 +32,20 @@ struct Request {
     std::string source;
     Value args;
     std::optional<std::int64_t> seed; // Chosen and reported when empty.
+    std::string saved{}; // Runs this script of the project instead of `source`. Its arguments and seed hold unless given.
+    std::string save{};  // Keeps the program under this name in the project, together with what the run changes.
     Mode mode{Mode::preview};
     Limits limits;
 };
+
+enum class Listening { render, measure };
 
 // What a client adds to a run. All of them are called on the thread of the run.
 struct Hooks {
     std::function<void(const Command&)> before;                  // Before an operation, to load the device it names.
     std::function<void(const DeviceOperation&)> admit;           // Can refuse a device query that reads audio.
+    std::function<void(Listening)> admit_listening;             // Can refuse a render or a measurement.
+    ProcessorDomain* domain{};                                  // Where the plug-ins of a render live. Outlives the run.
     std::function<void(double fraction, const std::string&)> progress;
     std::map<std::string, std::function<Value(const ValueMap&)>, std::less<>> queries; // Reads that need more than the project.
 };
@@ -46,6 +57,8 @@ struct Report {
     std::map<std::string, std::size_t, std::less<>> operations;        // How often each one was applied.
     std::map<std::string, std::vector<std::uint64_t>, std::less<>> created; // The main result of each operation, by kind.
     std::size_t created_total{};
+    ScriptId saved{};      // Where the project keeps the program now.
+    std::size_t renders{}; // Renders and streamed measurements.
     EditResult edit; // The base after a failure and when nothing changed.
 };
 

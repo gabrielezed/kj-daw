@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -29,7 +30,9 @@ end
 kj.midi.add_notes{ clip = clip, notes = notes }
 return { track = track, notes = #notes }
 
-Every operation is a function of kj with "_" for "-": audio-regions.set-fades is kj.audio_regions.set_fades. It takes one table with the fields of kj_discover_operations and returns the main created ID, then a receipt. kj.query.KIND{...} returns the complete list of a kj_query kind, including what the script has changed. Also: kj.args, kj.tick(bar, beat), kj.position(tick), kj.random(seed), kj.check(), kj.progress(fraction, text), print. No files, network or clock. An error changes nothing and reports the line.
+Every operation is a function of kj with "_" for "-": audio-regions.set-fades is kj.audio_regions.set_fades. It takes one table with the fields of kj_discover_operations and returns the main created ID, then a receipt. kj.query.KIND{...} returns the complete list of a kj_query kind, including what the script has changed. Also: kj.args, kj.tick(bar, beat), kj.position(tick), kj.random(seed), kj.check(), kj.progress(fraction, text), print.
+The script can hear its own work: kj.render{ start = 0, ["end"] = bar } or { section = "Drop" } returns a render, kj.analyze{ render = id, compare = other } measures it, kj.analyze{} measures the whole music now, and kj.analyze_tracks{} every track and group. Measures are fields such as result.whole["loudness.integrated"], nil in silence. At most 16 renders in a run; needs audio.render and audio.analyze.
+By default the program is not kept. Set save to a name only for a generator, randomizer or tool that the musician will use again, never for a one-off edit: it then travels with the project and links to what it made. Run it again with saved instead of source, with other args or seed when wanted. require("Name") loads a saved script as a module. No files, network or clock. An error changes nothing and reports the line.
 Preview is the default. The reply waits up to 10 seconds, then returns state running with a runId. Follow or finish it with run_id and action: status, commit (publishes the preview exactly as it ran), cancel or release. Render a finished preview with kj_render_audio and run_id. A run on a changed project gets conflict: read the changes and run it again.`
 
 // scriptTool folds the methods of a script run into one tool (SCRIPT-001).
@@ -45,6 +48,16 @@ func (c *catalog) scriptTool(run obj) *definition {
 	args["description"] = "values the program reads as kj.args"
 	seed["description"] = "of math.random. The report returns the one that was used"
 	step["description"] = `name of the undo step and of the run in the KJ footer. Default: "Script"`
+	props := obj{}
+	for name, about := range map[string]string{
+		"save":  "keep the program in the project under this name, for one that will be used again. Omit it for a one-off script. It replaces a saved script with this name",
+		"saved": "name of a saved script to run instead of source, from kj_query kind scripts. Its args and seed hold unless given",
+	} {
+		if fields[name] != nil { // An older desktop keeps no scripts.
+			props[name] = schema(fields[name])
+			dict(props[name])["description"] = about
+		}
+	}
 	mode := schema(fields["mode"])
 	mode["description"] = "check only compiles. read refuses operations. commit publishes at once when the program succeeds"
 	runID, action := str(), enum(actions)
@@ -52,6 +65,7 @@ func (c *catalog) scriptTool(run obj) *definition {
 	d := &definition{description: scriptAbout, props: obj{
 		"base": schema(fields["base"]), "source": source, "args": args, "seed": seed, "step": step, "mode": mode, "run_id": runID, "action": action,
 	}}
+	maps.Copy(d.props, props)
 	d.run = func(ctx context.Context, a obj) (obj, live.Error) {
 		if a["run_id"] != nil || a["action"] != nil {
 			return c.followScript(ctx, a, actions)
@@ -92,8 +106,27 @@ func scriptRequest(fields map[string]obj, a obj) (header, source, args string, e
 		}
 		parts = append(parts, part)
 	}
+	saving := false
+	for _, key := range []string{"save", "saved"} {
+		if a[key] == nil || fields[key] == nil {
+			continue
+		}
+		part := encode("string", a[key])
+		if part == "" || part == `""` {
+			return "", "", "", valueError(nil, name, key, fields[key], a[key])
+		}
+		if !saving && a["step"] == nil && fields["step"]["default"] == nil {
+			parts = append(parts, `"Script"`) // Fields in order: the names follow the step.
+		}
+		saving = true
+		parts = append(parts, key, part)
+	}
 	source, _ = a["source"].(string)
-	if source == "" || !utf8.ValidString(source) || strings.ContainsRune(source, 0) {
+	if a["saved"] != nil && fields["saved"] != nil {
+		if a["source"] != nil {
+			return "", "", "", argError("arguments", nil, name, "source", formatReceived(a["source"]), "omitted with saved", "run a saved script or a new one, not both")
+		}
+	} else if source == "" || !utf8.ValidString(source) || strings.ContainsRune(source, 0) {
 		return "", "", "", argError("arguments", nil, name, "source", formatReceived(a["source"]), "the text of a Lua program", `missing or invalid field "source"`)
 	}
 	if a["args"] != nil {
@@ -129,7 +162,7 @@ func (c *catalog) followScript(ctx context.Context, a obj, actions []any) (obj, 
 	if !slices.Contains(actions, any(action)) || c.methods["script."+action] == nil {
 		return nil, argError("arguments", nil, name, "action", formatReceived(a["action"]), "one of: status, commit, cancel, release", "unknown action")
 	}
-	for _, key := range []string{"base", "source", "args", "seed", "mode", "step"} {
+	for _, key := range []string{"base", "source", "args", "seed", "mode", "step", "save", "saved"} {
 		if a[key] != nil {
 			return nil, argError("arguments", nil, name, key, formatReceived(a[key]), "omitted with run_id", "an earlier run keeps its program and options")
 		}

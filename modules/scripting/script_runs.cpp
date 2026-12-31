@@ -22,6 +22,8 @@ struct ScriptRuns::Active {
           request(std::move(asked)) {
         Hooks hooks;
         hooks.admit = request.admit;
+        hooks.admit_listening = request.admit_listening;
+        hooks.domain = request.domain;
         hooks.progress = [this](double fraction, const std::string& text) {
             const std::scoped_lock lock(mutex);
             run.progress = fraction;

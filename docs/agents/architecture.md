@@ -18,7 +18,7 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | reference_sine, poly_synth, sampler, wave_synth, drum, drive, mix, equalizer, compressor, limiter, multiband, distortion, convolver | device_contracts; sampler also signal | Independent production instrument and effect descriptions, validation and processing |
 | application_devices | device_contracts, reference_sine, poly_synth, sampler, wave_synth, drum, drive, mix, equalizer, compressor, limiter, multiband, distortion, convolver | Explicit static product catalog |
 | script_protocol | foundation, headers only | Frame codec between KJ and `kj-script`, compiled into both |
-| scripting | script_protocol, api, platform, Threads | Script runs: process, deadlines, checked calls, `kj` binding, report and annotations |
+| scripting | script_protocol, api, audio, platform, Threads | Script runs: process, deadlines, checked calls, `kj` binding, listening, report and annotations |
 | kj-script (separate process) | pinned Lua, script_protocol sources | Lua state, library allowlist, memory and time limits, Linux sandbox. No KJ library |
 | headless | api, persistence, media, audio, scripting, application_devices | Process composition, arguments and exit status |
 | vst3_adapter (Windows x64 desktop only) | device_contracts, Windows API and pinned JUCE hosting and cryptography linked at composition | Scanner, local binary admission, stable ABI identities, opaque presets, original editor and retained VST3 processing |

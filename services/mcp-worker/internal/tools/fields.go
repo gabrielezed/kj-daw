@@ -41,7 +41,7 @@ func knownField(f obj) bool {
 		return f["follows"] == editBatch || f["follows"] == importBatch
 	case "document":
 		return f["follows"] == planDocument
-	case "id", "revision", "integer", "offset", "limit", "tick", "string", "digest", "target", "enum", "csv", "ids", "keys", "object", "flag", "u32", "i32", "automationPoints", "noteList":
+	case "id", "revision", "integer", "offset", "limit", "tick", "string", "digest", "target", "enum", "csv", "ids", "keys", "object", "flag", "text", "u32", "i32", "u64", "automationPoints", "noteList":
 		return true
 	default:
 		return strings.HasSuffix(t, "Id") || strings.HasSuffix(t, "Ids")
@@ -52,7 +52,7 @@ func schema(f obj) obj {
 	kind := get(f, "type")
 	s := str()
 	switch kind {
-	case "integer", "offset", "limit", "tick", "u32", "i32":
+	case "integer", "offset", "limit", "tick", "u32", "i32", "u64":
 		s = typ("integer")
 	case "batch":
 		if f["follows"] == importBatch {
@@ -269,6 +269,12 @@ func encode(kind string, value any) string {
 			return ""
 		}
 		return "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(s) + "\""
+	case kind == "text":
+		// Several lines in one quoted record field: KJ reads the escapes.
+		if _, ok := value.(string); !ok || strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) && !strings.ContainsRune("\n\r\t", r) }) {
+			return ""
+		}
+		return encode("string", strings.NewReplacer("\\", `\\`, "\n", `\n`, "\r", `\r`, "\t", `\t`).Replace(s))
 	case kind == "id" || kind == "revision" || strings.HasSuffix(kind, "Id"):
 		// Operation fields also take a name that an earlier operation of the batch gave.
 		if unsigned.MatchString(s) || strings.HasSuffix(kind, "Id") && batchName.MatchString(s) {
@@ -361,7 +367,7 @@ func encode(kind string, value any) string {
 			parts = append(parts, part)
 		}
 		return strings.Join(parts, ",")
-	case kind == "integer" || kind == "tick" || kind == "offset" || kind == "limit" || kind == "u32" || kind == "i32":
+	case kind == "integer" || kind == "tick" || kind == "offset" || kind == "limit" || kind == "u32" || kind == "i32" || kind == "u64":
 		return numeric(value)
 	}
 	return ""
@@ -538,7 +544,7 @@ func describeField(f obj) string {
 		return `"all" or array of decimal channelId strings, "0" for the master`
 	case strings.HasSuffix(kind, "Ids"):
 		return "array of decimal " + strings.TrimSuffix(kind, "s") + " strings"
-	case kind == "integer" || kind == "tick" || kind == "offset" || kind == "limit" || kind == "u32" || kind == "i32":
+	case kind == "integer" || kind == "tick" || kind == "offset" || kind == "limit" || kind == "u32" || kind == "i32" || kind == "u64":
 		minVal, hasMin := f["minimum"]
 		maxVal, hasMax := f["maximum"]
 		if hasMin && hasMax {

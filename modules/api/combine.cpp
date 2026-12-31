@@ -109,13 +109,13 @@ public:
         // updates lane-owned sources before source diffs are evaluated.
         static constexpr std::array forward_kinds{
             "asset", "tempo", "meter", "marker", "project", "group", "track", "send", "insert", "pattern", "source", "note", "control", "clip",
-            "audioItem", "patternLane", "patternPlacement", "automation", "relation"};
+            "audioItem", "patternLane", "patternPlacement", "automation", "relation", "script"};
         for (const auto* kind : forward_kinds)
             for (const auto& key : keys(kind)) entity(kind, key, false);
         // Phase 2: removals, contents before containers, so referencing clips/items/lanes and tracks are
         // removed before their sources, assets or groups.
         static constexpr std::array reverse_kinds{
-            "relation", "automation", "patternPlacement", "patternLane", "pattern", "audioItem", "clip", "note", "control",
+            "script", "relation", "automation", "patternPlacement", "patternLane", "pattern", "audioItem", "clip", "note", "control",
             "insert", "send", "track", "group", "source", "marker", "meter", "tempo", "asset", "project"};
         for (const auto* kind : reverse_kinds)
             for (const auto& key : keys(kind)) entity(kind, key, true);
@@ -224,6 +224,9 @@ private:
     }
     static std::pair<CombineField, std::string> text(std::string name, const std::string& json) {
         return {{std::move(name), json}, record_text(unquote(json))};
+    }
+    static std::pair<CombineField, std::string> long_text(std::string name, std::string_view text) {
+        return {{std::move(name), json_quote(text)}, record_text(escape_lines(text))};
     }
     static std::pair<CombineField, std::string> flag(std::string name, const std::string& json) {
         return {{std::move(name), json == "true" ? "1" : "0"}, json == "true" ? "1" : "0"};
@@ -567,7 +570,7 @@ private:
         static const std::map<std::string, std::pair<std::string, std::string>> removals{
             {"asset", {"assets.remove", "asset"}},
             {"tempo", {"tempo.remove-point", "point"}}, {"meter", {"meter.remove-point", "point"}},
-            {"marker", {"markers.remove", "marker"}}, {"relation", {"relations.remove", "relation"}},
+            {"marker", {"markers.remove", "marker"}}, {"relation", {"relations.remove", "relation"}}, {"script", {"scripts.remove", "script"}},
             {"group", {"groups.remove", "group"}},
             {"track", {"tracks.remove", "track"}}, {"source", {"sources.remove", "source"}},
             {"note", {"midi.remove-note", "note"}}, {"clip", {"clips.remove", "clip"}},
@@ -646,6 +649,13 @@ private:
         return false;
     }
 
+    // In pieces that fit in a record.
+    void script_source(const std::string& key, std::uint64_t script, const std::string& source) {
+        const auto pieces = text_pieces(source, 230);
+        step(key, "scripts.set-source", {number("script", script), long_text("source", pieces.empty() ? std::string_view{} : pieces.front())});
+        for (std::size_t i = 1; i < pieces.size(); ++i) step(key, "scripts.append-source", {number("script", script), long_text("source", pieces[i])});
+    }
+
     void add(const std::string& kind, const std::string& key) {
         const auto& f = theirs_.at(key);
         const auto get = [&](const char* name) { return f.at(name); };
@@ -671,6 +681,14 @@ private:
                 created(key, "relation", r->created.front());
                 // Measured again: the numbers come from the recordings, so they agree.
                 if (get("measured") != "null") step(key, "relations.measure", {number("relation", r->created.front())});
+            }
+        } else if (kind == "script") {
+            // Its results are IDs of theirs, which name other things here.
+            if (const auto r = step(key, "scripts.add", {text("name", get("name")), long_text("source", {}), long_text("arguments", unquote(get("arguments"))),
+                                                         number("seed", get("seed"))});
+                r && !r->created.empty()) {
+                created(key, "script", r->created.front());
+                if (const auto source = unquote(get("source")); !source.empty()) script_source(key, r->created.front(), source);
             }
         } else if (kind == "marker") {
             if (const auto r = step(key, "markers.add", {text("name", get("name")), number("start", get("start")),
@@ -1069,6 +1087,12 @@ private:
             if (use({"state"})) step(key, "relations.set-state", {number("relation", *id), text("state", value("state"))});
             if (use({"measured"}) && value("measured") != "null") step(key, "relations.measure", {number("relation", *id)});
             if (use({"note"})) step(key, "relations.set-note", {number("relation", *id), text("note", value("note"))});
+        } else if (kind == "script") {
+            if (use({"name"})) step(key, "scripts.rename", {number("script", *id), text("name", value("name"))});
+            if (use({"source"})) script_source(key, *id, unquote(value("source")));
+            if (use({"arguments", "seed"}))
+                step(key, "scripts.set-arguments", {number("script", *id), long_text("arguments", unquote(value("arguments"))), number("seed", value("seed"))});
+            use({"runtime", "results"}); // The first follows the source, and the second names IDs of theirs.
         } else if (kind == "marker") {
             if (use({"name"})) step(key, "markers.rename", {number("marker", *id), text("name", value("name"))});
             if (use({"start"})) step(key, "markers.move", {number("marker", *id), number("start", value("start"))});

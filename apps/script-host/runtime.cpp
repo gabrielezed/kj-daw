@@ -19,17 +19,18 @@ using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 
 constexpr int hook_interval = 10'000;
-constexpr const char* chunk_name = "=script";
+constexpr std::string_view chunk_name = "=script";
 constexpr std::string_view chunk_prefix = "script:";
 
 // Keys of private registry and metatable entries. Scripts cannot create light userdata, so they cannot reach them.
-constexpr char label_key{}, failure_key{}, target_key{};
+constexpr char label_key{}, failure_key{}, target_key{}, module_key{};
 
 struct Host {
     const Exchange& exchange;
     std::size_t memory_limit{}, memory_used{};
     Clock::time_point started{Clock::now()};
-    Clock::duration waited{}, script_limit{}, total_limit{};
+    Clock::duration waited{}, listened{}, script_limit{}, total_limit{};
+    lua_Integer listening_from{}; // Functions from this index on render or measure audio.
     bool expired{};
     int line{};
     std::int64_t labels{};
@@ -71,11 +72,15 @@ void* allocate(void* data, void* block, std::size_t old_size, std::size_t new_si
     return result;
 }
 
-// The line of the innermost Lua function on the stack, or 0.
-int current_line(lua_State* L) {
+// The line of the innermost function of the program itself on the stack, or 0. `module` gets the place in a module that
+// the program called, such as "Chords:12".
+int current_line(lua_State* L, std::string* module = nullptr) {
     lua_Debug frame{};
-    for (int level = 0; lua_getstack(L, level, &frame); ++level)
-        if (lua_getinfo(L, "l", &frame) && frame.currentline > 0) return frame.currentline;
+    for (int level = 0; lua_getstack(L, level, &frame); ++level) {
+        if (!lua_getinfo(L, "Sl", &frame) || frame.currentline <= 0) continue;
+        if (std::string_view(frame.source, frame.srclen) == chunk_name) return frame.currentline;
+        if (module && module->empty()) *module = std::string(frame.short_src) + ':' + std::to_string(frame.currentline);
+    }
     return 0;
 }
 
@@ -83,7 +88,7 @@ void check_time(lua_State* L, lua_Debug*) {
     auto& state = host(L);
     if (!state.expired) {
         const auto elapsed = Clock::now() - state.started;
-        if (elapsed - state.waited < state.script_limit && elapsed < state.total_limit) return;
+        if (elapsed - state.waited < state.script_limit && elapsed - state.listened < state.total_limit) return;
         state.expired = true;
         state.line = current_line(L);
     }
@@ -392,13 +397,15 @@ void push_failure(lua_State* L, const Failure& failure) {
         lua_pushlstring(L, text.data(), text.size());
         lua_setfield(L, -2, name);
     };
+    std::string module;
+    const int line = current_line(L, &module);
     set("code", failure.code);
-    set("message", failure.message);
+    set("message", module.empty() ? failure.message : failure.message + " (in " + module + ')');
     set("operation", failure.operation);
     set("field", failure.field);
     set("expected", failure.expected);
     set("received", failure.received);
-    if (const int line = current_line(L)) {
+    if (line) {
         lua_pushinteger(L, line);
         lua_setfield(L, -2, "line");
     }
@@ -409,7 +416,8 @@ void push_failure(lua_State* L, const Failure& failure) {
 int call_host(lua_State* L) {
     auto& state = host(L);
     Writer frame(FrameKind::call);
-    frame.integer(lua_tointeger(L, lua_upvalueindex(1)));
+    const auto function = lua_tointeger(L, lua_upvalueindex(1));
+    frame.integer(function);
     const int count = lua_gettop(L);
     frame.list(static_cast<std::size_t>(count));
     for (int index = 1; index <= count; ++index) {
@@ -419,7 +427,9 @@ int call_host(lua_State* L) {
     if (frame.size() > max_frame_from_child) return luaL_error(L, "the arguments are too large for one call");
     const auto before = Clock::now();
     const auto answer = state.exchange(frame.take());
-    state.waited += Clock::now() - before;
+    const auto wait = Clock::now() - before;
+    state.waited += wait;
+    if (function >= state.listening_from) state.listened += wait;
     Reader reader(answer.payload);
     if (answer.kind == FrameKind::fault) {
         push_failure(L, reader.failure());
@@ -431,6 +441,45 @@ int call_host(lua_State* L) {
     for (std::size_t index = 0; index < results; ++index) push_value(L, reader);
     reader.end();
     return static_cast<int>(results);
+}
+
+// require: runs another script of the project once and keeps what it returned.
+int load_module(lua_State* L) {
+    const char* const name = luaL_checkstring(L, 1);
+    lua_settop(L, 1);
+    lua_rawgetp(L, LUA_REGISTRYINDEX, &module_key); // 2
+    lua_pushvalue(L, 1);
+    if (lua_rawget(L, 2) != LUA_TNIL) {
+        if (lua_touserdata(L, -1) == &module_key) return luaL_error(L, "the script '%s' requires itself", name);
+        return 1;
+    }
+    lua_pop(L, 1);
+    lua_pushvalue(L, lua_upvalueindex(1)); // Asks KJ.
+    lua_pushvalue(L, 1);
+    lua_call(L, 1, 1); // 3
+    std::size_t size{};
+    const char* const source = lua_tolstring(L, 3, &size);
+    if (!source) return luaL_error(L, "the script '%s' has no text", name);
+    lua_pushfstring(L, "=%s", name); // 4
+    // Its error names the module and the line.
+    if (luaL_loadbufferx(L, source, size, lua_tostring(L, 4), "t") != LUA_OK) return lua_error(L);
+    lua_pushvalue(L, 1);
+    lua_pushlightuserdata(L, const_cast<char*>(&module_key));
+    lua_rawset(L, 2);
+    if (lua_pcall(L, 0, 1, 0) != LUA_OK) {
+        lua_pushvalue(L, 1); // Not loaded, so a script that catches the error can ask again.
+        lua_pushnil(L);
+        lua_rawset(L, 2);
+        return lua_error(L);
+    }
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        lua_pushboolean(L, true);
+    }
+    lua_pushvalue(L, 1);
+    lua_pushvalue(L, -2);
+    lua_rawset(L, 2);
+    return 1;
 }
 
 // State
@@ -518,6 +567,9 @@ int prepare(lua_State* L) {
     lua_rawsetp(L, LUA_REGISTRYINDEX, &failure_key);
 
     lua_newtable(L);
+    lua_rawsetp(L, LUA_REGISTRYINDEX, &module_key);
+
+    lua_newtable(L);
     push_value(L, reader, true);
     lua_setfield(L, -2, "args");
     for (auto constants = reader.record(); constants > 0; --constants) {
@@ -540,7 +592,18 @@ int prepare(lua_State* L) {
     state.memory_limit = static_cast<std::size_t>(reader.integer());
     state.printed_limit = static_cast<std::size_t>(reader.integer());
     const auto functions = reader.list();
-    for (std::size_t index = 0; index < functions; ++index) bind_function(L, reader.text(), static_cast<lua_Integer>(index));
+    for (std::size_t index = 0; index < functions; ++index) {
+        const auto name = reader.text();
+        if (name == "require") { // The one function outside `kj`. KJ answers with the text of a module.
+            lua_pushinteger(L, static_cast<lua_Integer>(index));
+            lua_pushcclosure(L, guarded<call_host>, 1);
+            lua_pushcclosure(L, load_module, 1);
+            lua_setglobal(L, "require");
+        } else {
+            bind_function(L, name, static_cast<lua_Integer>(index));
+        }
+    }
+    state.listening_from = static_cast<lua_Integer>(functions) - reader.integer();
     reader.end();
     return 0;
 }
@@ -636,7 +699,7 @@ std::string run_program(std::string_view start_payload, const Exchange& exchange
     if (lua_pcall(L, 2, 0, 0) != LUA_OK) return failed_frame(L, LUA_ERRMEM, "script_memory");
 
     lua_pushcfunction(L, remember_line);
-    if (const int status = luaL_loadbufferx(L, program.source.data(), program.source.size(), chunk_name, "t"); status != LUA_OK)
+    if (const int status = luaL_loadbufferx(L, program.source.data(), program.source.size(), chunk_name.data(), "t"); status != LUA_OK)
         return failed_frame(L, status, "script_syntax");
     if (program.check_only) {
         program.finished.nil();
