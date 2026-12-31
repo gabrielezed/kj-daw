@@ -117,8 +117,8 @@ private:
         if (!shown || missing() != offers_restore) {
             menu.clear(juce::dontSendNotification);
             menu.addItem("Empty", clear_id);
-            menu.addItem("Load a file...", load_id);
-            if (offers_restore = missing(); offers_restore) menu.addItem("Locate the missing file...", restore_id);
+            menu.addItem("Load a File...", load_id);
+            if (offers_restore = missing(); offers_restore) menu.addItem("Locate the Missing File...", restore_id);
             if (!items.empty()) menu.addSeparator();
             for (std::size_t i = 0; i < items.size(); ++i)
                 menu.addItem(items[i].name + (items[i].available ? "" : " (Unavailable)"), first_id + static_cast<int>(i));

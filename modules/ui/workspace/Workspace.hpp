@@ -436,7 +436,7 @@ private:
     juce::ComboBox snap, tool, lane_height;
     juce::Label position, elapsed, effective_tempo, meter, arrange_title, context, status, device_label;
     juce::Label export_status;
-    juce::TextButton export_cancel{"Cancel export"};
+    juce::TextButton export_cancel{"Cancel Export"};
     double export_fraction{-1.0};
     juce::ProgressBar export_progress{export_fraction};
     std::unique_ptr<juce::FileChooser> chooser;

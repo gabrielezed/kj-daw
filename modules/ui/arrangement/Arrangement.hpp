@@ -484,7 +484,7 @@ public:
         }
         if (conductor) {
             text(g, "TEMPO", {12, ruler_height, header_width - 20, timing_height}, p.muted, 11, true);
-            text(g, "METER", {12, ruler_height + timing_height, header_width - 20, timing_height}, p.muted, 11, true);
+            text(g, "TIME SIGNATURE", {12, ruler_height + timing_height, header_width - 20, timing_height}, p.muted, 11, true);
         }
         if (marker_lane())
             text(g, "SECTIONS", {12, conductor_bottom(), header_width - 20, timing_height}, p.muted, 11, true);
@@ -1814,7 +1814,7 @@ private:
             }
         }
         if (commands.empty()) {
-            if (report) report("This region does not overlap another region on its track.");
+            if (report) report("This audio item does not overlap another item on its track. Move the items so they overlap before crossfading.");
             return;
         }
         fade_in = std::min(fade_in, played_frames(region));
@@ -2150,7 +2150,7 @@ private:
         m.addSeparator();
         m.addItem(1, "Split at Playhead    S", static_cast<bool>(split));
         m.addItem(9, "Heal Splits on Track");
-        m.addItem(2, "Duplicate Region");
+        m.addItem(2, "Duplicate Item");
         m.addItem(19, "Repeat...");
         juce::PopupMenu accent;
         accent.addItem(20, "Set at Playhead", played_offset(*item, playhead).has_value());
@@ -2183,13 +2183,13 @@ private:
         m.addItem(11, "Remove Items from Group    Ctrl+Shift+G", item->group != 0);
         juce::PopupMenu colours;
         for (std::size_t i = 0; i < ItemProperties::colours.size(); ++i)
-            colours.addItem(100 + static_cast<int>(i), i == 0 ? juce::String("Track Colour") : "Colour " + juce::String(static_cast<int>(i)),
+            colours.addItem(100 + static_cast<int>(i), i == 0 ? juce::String("Track Color") : "Color " + juce::String(static_cast<int>(i)),
                             true, item->colour == ItemProperties::colours[i]);
-        m.addSubMenu("Item Colour", colours);
+        m.addSubMenu("Item Color", colours);
         m.addSeparator();
-        m.addItem(4, "Crossfade with Overlapping Regions");
+        m.addItem(4, "Crossfade with Overlapping Items");
         m.addItem(5, "Remove Fades");
-        m.addItem(3, "Delete Region");
+        m.addItem(3, "Delete Item");
         const auto guard = juce::Component::SafePointer<Arrangement>(this);
         const auto revision = state.view.revision;
         const auto generation = state.generation;

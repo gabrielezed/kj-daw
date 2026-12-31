@@ -374,7 +374,7 @@ private:
                     clock(static_cast<double>(task->media.frames) / task->media.rate) +
                     (task->audio.tail_truncated ? ". It still sounded at the longest tail, so the end is cut" : "");
                 display.attention = task->audio.tail_truncated;
-            } else display.message = display.error ? juce::String::fromUTF8(task->error.c_str()) : juce::String("Cancelled. The project is unchanged");
+            } else display.message = display.error ? juce::String::fromUTF8(task->error.c_str()) : juce::String("Canceled. The project is unchanged.");
         }
         start.setButtonText(active() ? "Cancel" : "Render");
         start.setEnabled(active() || (ready && !display_blocked && name.getText().trim().isNotEmpty()));
