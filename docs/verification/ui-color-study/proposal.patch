@@ -1,0 +1,10 @@
+--- before/Theme.hpp
++++ after/Theme.hpp
+@@ -17 +17 @@
+-        rgb(0x41494e), rgb(0x2a3035), rgb(0xeff4f5), rgb(0xa6b2b8), rgb(0x50e1c4),
++        rgb(0x6a7074), rgb(0x2a3035), rgb(0xeff4f5), rgb(0xa6b2b8), rgb(0x50e1c4),
+@@ -20,2 +20,2 @@
+-        rgb(0xb1bfc5), rgb(0xd5dfe2), rgb(0x18272d), rgb(0x435962), rgb(0x006f64),
+-        rgb(0x905000), rgb(0xa52a37), rgb(0x008556)};
++        rgb(0x6f787c), rgb(0xd5dfe2), rgb(0x18272d), rgb(0x435962), rgb(0x00685d),
++        rgb(0x894c00), rgb(0xa52a37), rgb(0x00593a)};

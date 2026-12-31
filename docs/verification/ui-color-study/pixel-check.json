@@ -1,0 +1,52 @@
+[
+  {
+    "image": "light-before.png",
+    "size": [
+      1280,
+      800
+    ],
+    "sha256": "9c7a33bc2c44de240860e14302e039837784579da35978e0f5795aeed3d87c83",
+    "expected_exact_rgb_pixels": {
+      "line": 17439,
+      "accent": 7750,
+      "focus": 615,
+      "meter": 106
+    }
+  },
+  {
+    "image": "light-after.png",
+    "size": [
+      1280,
+      800
+    ],
+    "sha256": "efd433cdb0323e9aaa5b7f04d5215108c4ad52048c86d587a8c94d8563c7b0d6",
+    "expected_exact_rgb_pixels": {
+      "line": 17387,
+      "accent": 7750,
+      "focus": 615,
+      "meter": 106
+    }
+  },
+  {
+    "image": "dark-before.png",
+    "size": [
+      1920,
+      1080
+    ],
+    "sha256": "eef429747cfb61b0c72e1505ac97563a622c5d334efa14965c405ecccce4aada",
+    "expected_exact_rgb_pixels": {
+      "line": 30140
+    }
+  },
+  {
+    "image": "dark-after.png",
+    "size": [
+      1920,
+      1080
+    ],
+    "sha256": "b6576d8e47204787f863bab8fd2d6118f48e1b74b1d7bea0266f8ff1973ea914",
+    "expected_exact_rgb_pixels": {
+      "line": 30068
+    }
+  }
+]

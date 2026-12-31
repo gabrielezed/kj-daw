@@ -1,0 +1,43 @@
+{
+  "current": {
+    "dark": {
+      "backdrop": "101215",
+      "panel": "202428",
+      "well": "14171a",
+      "alternate": "181c20",
+      "line": "41494e",
+      "grid": "2a3035",
+      "ink": "eff4f5",
+      "muted": "a6b2b8",
+      "accent": "50e1c4",
+      "focus": "ffc362",
+      "danger": "ff746d",
+      "meter": "50d790"
+    },
+    "light": {
+      "backdrop": "d1d7da",
+      "panel": "e6ebed",
+      "well": "fafcfc",
+      "alternate": "f1f4f5",
+      "line": "b1bfc5",
+      "grid": "d5dfe2",
+      "ink": "18272d",
+      "muted": "435962",
+      "accent": "006f64",
+      "focus": "905000",
+      "danger": "a52a37",
+      "meter": "008556"
+    }
+  },
+  "proposal_changes_only": {
+    "dark": {
+      "line": "6a7074"
+    },
+    "light": {
+      "line": "6f787c",
+      "accent": "00685d",
+      "focus": "894c00",
+      "meter": "00593a"
+    }
+  }
+}
