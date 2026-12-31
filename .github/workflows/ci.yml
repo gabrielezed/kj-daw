@@ -84,7 +84,7 @@ jobs:
     env:
       TESTS: ${{ needs.scope.outputs.verified != 'true' }}
       PRESET: ${{ matrix.preset }}
-      # One sanitizer compiler process can take over 4 GB. Four at once exhaust the 16 GB of the runner and it stops answering.
+      # One sanitizer compiler process can take over 4 GB, and a runner that uses up its 16 GB stops answering.
       JOBS: ${{ matrix.preset == 'asan-ubsan' && 3 || 4 }}
       CCACHE_DIR: ${{ github.workspace }}/.local/ccache
       CCACHE_NOHASHDIR: 'true'

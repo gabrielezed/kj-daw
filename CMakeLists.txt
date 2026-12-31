@@ -13,6 +13,18 @@ if(KJ_SANITIZERS AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
    NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|GNU)$"))
     message(FATAL_ERROR "KJ_SANITIZERS requires Linux with Clang or GCC")
 endif()
+if(KJ_SANITIZERS)
+    # GNU ld needs over 13 GB to link the sanitized tests, and lld about 2 GB. Ubuntu may install it with a version only,
+    # while the compiler looks for ld.lld, so it gets a folder with that name.
+    find_program(KJ_LLD_EXE NAMES ld.lld ld.lld-20 ld.lld-19 ld.lld-18 ld.lld-17 ld.lld-16)
+    if(KJ_LLD_EXE)
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/linker")
+        file(CREATE_LINK "${KJ_LLD_EXE}" "${CMAKE_BINARY_DIR}/linker/ld.lld" SYMBOLIC)
+        add_link_options(-fuse-ld=lld "-B${CMAKE_BINARY_DIR}/linker")
+    else()
+        message(WARNING "lld is not installed, so linking the sanitized tests needs over 13 GB of memory")
+    endif()
+endif()
 if(KJ_CLANG_TIDY)
     find_program(KJ_CLANG_TIDY_EXE clang-tidy REQUIRED)
 endif()
