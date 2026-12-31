@@ -116,7 +116,6 @@ async def run(args):
             await tool("query", kind="automation", base=base, channel="999999", error="missing")
             edited = (await query("resources"))[0]
             assert edited["instrument"]["parameters"]["tune"] == 7 and edited["mixer"]["gain"] == -640
-            await history("select", name="Main", error="checkpoint_required")
             await step(folder, "pending", app)
             await history("checkpoint", name="Pending", error="busy")
             await step(folder, "settled", app)
@@ -155,7 +154,12 @@ async def run(args):
             unused = await history("combine", checkpoint=second, theirs=first, take=["track:999999"])
             assert unused["unusedTake"] == ["track:999999"] and unused["operations"] == plan["operations"], unused
             assert (await history("checkpoints", offset=0, limit=1))["nextOffset"] == 1
-            assert (await history("checkpoints", offset=1, limit=1))["nextOffset"] is None
+            assert (await history("checkpoints", offset=2, limit=1))["nextOffset"] is None
+            # VARIANT-003: KJ kept the music of the save by itself. The named one holds the same music.
+            rows = (await history("checkpoints", offset=0, limit=8))["items"]
+            assert [(row["name"], row["kept"], row["thinned"]) for row in rows] == [
+                ("Saved", "save", False), ("Original", None, False), ("Pulse mix", None, False)], rows
+            assert rows[0]["snapshot"] == rows[1]["snapshot"] and rows[1]["author"] == "historian", rows
             asset = folder / "saved.kj.kj-assets" / (await query("assets"))[0]["digest"]
             hidden = asset.with_suffix(".missing")
             asset.rename(hidden)
@@ -193,6 +197,14 @@ async def run(args):
             base = (await history("open", checkpoint=second))["revision"]
             await step(folder, "opened", app)
             assert (await context())["openedFrom"] == second and await measure() == candidate
+            # A switch keeps the working music first, so nothing is lost without a name.
+            base = (await tool("commit_transaction", base=base, operations=[
+                op("tracks.set-gain", track=track["id"], gain=-120)]))["revision"]
+            edited = (await context())["workingSnapshot"]
+            base = (await history("select", name="Main"))["revision"]
+            last = (await history("checkpoints", offset=3, limit=8))["items"][-1]
+            assert (last["name"], last["kept"], last["parents"]) == ("Before switching to Main", "switch", [second]), last
+            assert last["snapshot"] == edited and (await context())["head"] == first
             await step(folder, "finish", app)
             assert app.wait(timeout=5) == 0
             (folder / "measurements.json").write_text(json.dumps({

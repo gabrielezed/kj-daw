@@ -8,6 +8,8 @@
 #include <kj/session.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <exception>
 #include <functional>
 #include <initializer_list>
 #include <map>
@@ -237,6 +239,9 @@ public:
         saved = initial.project;
         path = std::move(destination);
         storage = std::move(owner);
+        kept = {};
+        opened = storage ? initial.project : nullptr;
+        moment_due.reset();
         selection = {};
         publish();
     }
@@ -330,9 +335,56 @@ public:
             ++history_epoch;
             version_base.clear();
             session->forget_origins(); // The new file has variants of its own.
+            kept = opened = {};
         }
         storage = std::move(owner);
+        try_moment(Moment::save, "Saved");
     }
+
+    // VARIANT-003 (ADR-138): keeps the working music as a moment of the variant that is open. Music that is an opened
+    // older version, or continues from one, gets a line of its own, so the present of the variant stays where it was.
+    // Without a file there is nowhere to keep it.
+    void keep_moment(Moment why, const std::string& name) {
+        moment_due.reset();
+        const auto music = view.project;
+        if (!storage || music == kept) return;
+        keep_opened();
+        const auto before = version_base.empty() ? origin().checkpoint : version_base;
+        const auto now = storage->keep_moment(*music, why, moment_text(name), "KJ", version_base);
+        if (!version_base.empty()) version_base = now.id;
+        kept = music;
+        if (now.id == before) return;
+        ++history_epoch;
+        history_changed();
+    }
+    // The same when the work must go on without it. The musician hears of the first failure.
+    void try_moment(Moment why, const std::string& name) {
+        try {
+            keep_moment(why, name);
+            moments_failing = false;
+        } catch (const std::exception&) {
+            if (!std::exchange(moments_failing, true)) moment_error = std::current_exception();
+        }
+    }
+    // Keeps a state that somebody named, on the line of the open variant.
+    Checkpoint name_moment(const std::string& name, const std::string& author) {
+        if (!storage) throw Error(ErrorCode::missing, "Save the project before adding a checkpoint");
+        keep_opened();
+        auto result = storage->checkpoint(*view.project, name, author);
+        kept = view.project;
+        version_base.clear();
+        return result;
+    }
+    // Called often. Ten minutes after the first change that no moment holds, KJ keeps one. `calm` is false while the
+    // musician records or holds the mouse.
+    void tick_moment(std::chrono::steady_clock::time_point now, bool calm) {
+        if (!storage || view.project == kept || view.project == opened) return moment_due.reset();
+        if (!moment_due) moment_due = now + moment_interval;
+        if (calm && now >= *moment_due) try_moment(Moment::interval, "While working");
+    }
+    static constexpr std::chrono::minutes moment_interval{10};
+    // The first failure since the last moment that KJ could keep, once, or null.
+    std::exception_ptr take_moment_error() { return std::exchange(moment_error, nullptr); }
     std::shared_ptr<ProjectStorage> writer() const { return storage; }
     std::vector<std::uint64_t> commit(std::span<const Command> commands, Revision base,
                                      std::size_t creation_limit = std::numeric_limits<std::size_t>::max()) {
@@ -494,6 +546,21 @@ public:
     }
 
 private:
+    // The music that the file had when it was opened, when the history does not hold it already.
+    void keep_opened() {
+        const auto music = std::exchange(opened, nullptr);
+        if (!music || music == view.project) return;
+        (void)storage->keep_moment(*music, Moment::opened, "As opened", "KJ");
+    }
+    // Names of variants and clients can be as long as a name of a checkpoint.
+    static std::string moment_text(std::string name) {
+        if (name.size() <= max_version_name_bytes) return name;
+        auto end = max_version_name_bytes;
+        while (end && (static_cast<unsigned char>(name[end]) & 0xc0) == 0x80) --end;
+        name.resize(end);
+        return name;
+    }
+
     template<class Change> void changing_music(Change&& change) {
         music_changing(true);
         try { change(); }
@@ -526,6 +593,11 @@ private:
 
     std::unique_ptr<Session> session;
     std::shared_ptr<const Project> saved;
+    std::shared_ptr<const Project> kept;   // The music of the last moment.
+    std::shared_ptr<const Project> opened; // Until the history holds it.
+    std::optional<std::chrono::steady_clock::time_point> moment_due;
+    std::exception_ptr moment_error;
+    bool moments_failing{};
     std::shared_ptr<ProjectStorage> storage;
     std::shared_ptr<const Project> indexed;
     std::map<SourceId, std::size_t> use_counts;

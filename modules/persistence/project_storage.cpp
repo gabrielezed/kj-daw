@@ -359,6 +359,17 @@ struct ProjectStorage::Impl {
         }
     }
 
+    // The recordings of a moment. The name of a file is the digest of its content and opening verifies it, so one of the
+    // right length is not read again: KJ keeps moments while the musician works.
+    void ensure_present(const Project& project) const {
+        for (const auto& asset : project.assets) {
+            if (!asset.content) continue;
+            const auto object = asset_directory(target) / asset.metadata.digest;
+            if (!regular_file_exists(object) || fs::file_size(object) != asset.metadata.bytes)
+                publish_object(asset.metadata, *asset.content, false);
+        }
+    }
+
     void publish(const std::string& expected) {
         storage_checkpoint("before-publication");
         const auto current = inspect();
@@ -505,7 +516,7 @@ void check_version_name(const std::string& name, const char* what) {
 // The history begins with one variant named Main.
 VersionHistory started(HistoryStore& files) {
     auto history = files.versions();
-    if (history.variants.empty()) history = {{}, {{"Main", {}}}, "Main"};
+    if (history.variants.empty()) history = {{}, {{"Main", {}}}, "Main", {}};
     return history;
 }
 
@@ -554,42 +565,58 @@ bool ProjectStorage::holds(const std::string& id, const Project& project) const 
     auto& files = impl_->history;
     const auto history = files.versions();
     const auto found = std::ranges::find(history.checkpoints, id, &Checkpoint::id);
-    if (found == history.checkpoints.end()) return false;
+    if (found == history.checkpoints.end() || !files.holds_music(found->snapshot)) return false;
     const auto snapshot = snapshot_id(project);
     return found->snapshot == snapshot || snapshot_id(with_counters(stored_project(files, *found), project)) == snapshot;
 }
 
 Checkpoint ProjectStorage::checkpoint(const Project& project, const std::string& name, const std::string& author) {
+    return keep_moment(project, Moment::none, name, author);
+}
+
+Checkpoint ProjectStorage::keep_moment(const Project& project, Moment why, const std::string& name, const std::string& author,
+                                       const std::string& from) {
     check_version_name(name, "Checkpoint");
     if (author.size() > max_version_name_bytes) throw Error(ErrorCode::invalid, "Checkpoint author is too long");
     validate(project);
     auto& files = impl_->history;
     auto history = started(files);
-    const auto current = impl_->unchanged();
+    std::optional<Document> saved;
+    // A moment keeps the working music, whatever the file holds. KJ need not read that again while the musician works.
+    if (why == Moment::none) saved = impl_->unchanged().saved;
     std::ostringstream document;
     write_project(document, without_solo(project));
     const auto bytes = document.str();
     const auto snapshot = text_digest(bytes);
     auto& line = variant_named(history, history.current);
-    if (!line.head.empty()) {
-        const auto head = std::ranges::find(history.checkpoints, line.head, &Checkpoint::id);
-        if (head->snapshot == snapshot) return *head;
-        // A switch of variant raises the ID counters without changing the music. That needs no new checkpoint.
-        try {
-            if (snapshot_id(with_counters(stored_project(files, *head), project)) == snapshot) return *head;
-        } catch (const Error& error) {
-            if (error.code != ErrorCode::format) throw; // The present music matters more than a damaged version.
+    const auto parent = from.empty() ? line.head : from;
+    std::int64_t earliest{}; // A line stays in order, also when the clock of the computer went back.
+    if (!parent.empty()) {
+        const auto before = std::ranges::find(history.checkpoints, parent, &Checkpoint::id);
+        if (before == history.checkpoints.end()) throw Error(ErrorCode::missing, "Checkpoint does not exist");
+        earliest = before->created + 1;
+        // A name goes on a state that KJ kept by itself as a checkpoint of its own.
+        if ((why != Moment::none || before->moment == Moment::none) && files.holds_music(before->snapshot)) {
+            if (before->snapshot == snapshot) return *before;
+            // A switch of variant raises the ID counters without changing the music. That needs no new checkpoint.
+            try {
+                if (snapshot_id(with_counters(stored_project(files, *before), project)) == snapshot) return *before;
+            } catch (const Error& error) {
+                if (error.code != ErrorCode::format) throw; // The present music matters more than a damaged version.
+            }
         }
     }
-    if (history.checkpoints.size() >= max_checkpoints) throw Error(ErrorCode::limit, "The version history is full");
+    if (history.checkpoints.size() - history.thinned.size() >= max_checkpoints || history.checkpoints.size() >= max_history_records)
+        throw Error(ErrorCode::limit, "The version history is full");
     // Media first, then the document with its checkpoint and finally the moved head.
-    impl_->ensure_assets(project, current.saved, true);
+    if (why == Moment::none) impl_->ensure_assets(project, saved, true);
+    else impl_->ensure_present(project);
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    Checkpoint result{{}, line.head.empty() ? std::vector<std::string>{} : std::vector{line.head}, snapshot, name, author,
-                      static_cast<std::int64_t>(now)};
+    Checkpoint result{{}, parent.empty() ? std::vector<std::string>{} : std::vector{parent}, snapshot, name, author,
+                      std::max(static_cast<std::int64_t>(now), earliest), why};
     result.id = text_digest(checkpoint_record(result));
-    line.head = result.id;
+    if (from.empty()) line.head = result.id;
     if (std::ranges::find(history.checkpoints, result.id, &Checkpoint::id) == history.checkpoints.end())
         history.checkpoints.push_back(result);
     files.add_checkpoint(result.id, bytes, history);
@@ -602,6 +629,8 @@ Project ProjectStorage::open_version(const std::string& id) const {
     const auto history = files.versions();
     const auto found = std::ranges::find(history.checkpoints, id, &Checkpoint::id);
     if (found == history.checkpoints.end()) throw Error(ErrorCode::missing, "Checkpoint does not exist");
+    if (found->moment != Moment::none && !files.holds_music(found->snapshot))
+        throw Error(ErrorCode::missing, "KJ kept this moment for a while. A later one stands for it now.");
     auto project = stored_project(files, *found);
     resolve_assets(project, impl_->target);
     return project;

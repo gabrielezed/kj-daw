@@ -1103,6 +1103,12 @@ void Workspace::timerCallback() {
     show_fx_readings();
     state.preset_work.poll();
     tick_autosave();
+    state.tick_moment(std::chrono::steady_clock::now(), !transport.recording() && !pending_midi && !state.opening &&
+                      !juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown());
+    if (const auto problem = state.take_moment_error()) {
+        try { std::rethrow_exception(problem); }
+        catch (const std::exception& e) { report("Could not keep a moment in the history  /  " + error_text(e)); }
+    }
 #ifdef _WIN32
     live.tick();
     update_notifications();
@@ -1746,8 +1752,7 @@ void Workspace::dispatch(int action) {
         }
         else if (action == save_checkpoint) {
             const auto name = "Checkpoint " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H:%M").toStdString();
-            if (version_action([&](ProjectStorage& owner) { owner.checkpoint(*state.view.project, name, "desktop"); })) {
-                state.version_base.clear();
+            if (version_action([&](ProjectStorage&) { (void)state.name_moment(name, "desktop"); })) {
                 report("Checkpoint saved  /  " + juce::String(name), false);
             }
         }
@@ -2270,7 +2275,10 @@ void Workspace::request_close(std::function<void()> continuation) {
         [guard, continuation = std::move(continuation)](int button) {
             if (!guard) return;
             if (button == 1) guard->save_action(false, continuation);
-            else if (button == 2) continuation();
+            else if (button == 2) {
+                guard->state.try_moment(Moment::close, "Closed without saving");
+                continuation();
+            }
         });
 }
 
@@ -3550,15 +3558,12 @@ bool Workspace::version_action(const std::function<void(ProjectStorage&)>& actio
     return true;
 }
 
-// The working state becomes a checkpoint first, so changing the music never loses work. The change is one undo step
+// The working state becomes a moment first, so changing the music never loses work. The change is one undo step
 // and playback goes on.
 void Workspace::change_music(ProjectStorage& owner, const std::string& id, MusicOrigin to, const std::string& reason,
                              const std::string& step) {
     if (transport.recording() || pending_midi) throw Error(ErrorCode::conflict, "Stop recording before changing the music");
-    if (state.version_base.empty() || !owner.holds(state.version_base, *state.view.project)) {
-        owner.checkpoint(*state.view.project, reason, "desktop");
-        state.version_base.clear(); // The head holds the working state now.
-    }
+    state.keep_moment(Moment::change_music, reason);
     auto project = owner.open_version(id);
     state.switch_music(std::move(project), to, step);
 }
@@ -3579,9 +3584,10 @@ void Workspace::select_variant(const std::string& name) {
         if (state.version_base.empty() && history.current == name) return; // It is open already.
         const auto chosen = std::ranges::find(history.variants, name, &Variant::name);
         if (chosen != history.variants.end() && !chosen->head.empty())
-            change_music(owner, chosen->head, {name, chosen->head, {}}, "Before switching variant", variant_step(name));
+            change_music(owner, chosen->head, {name, chosen->head, {}}, "Before switching to " + name, variant_step(name));
         else {
-            owner.checkpoint(*state.view.project, "Before switching variant", "desktop");
+            state.keep_moment(Moment::change_music, "Before switching to " + name);
+            state.version_base.clear();
             owner.select_variant(name);
         }
         report("Variant  /  " + juce::String::fromUTF8(name.c_str()), false);
@@ -3590,7 +3596,6 @@ void Workspace::select_variant(const std::string& name) {
 
 bool Workspace::try_variant(std::string name) {
     return version_action([&](ProjectStorage& owner) {
-        const auto& project = *state.view.project;
         const auto history = owner.versions();
         const auto taken = [&](const std::string& each) {
             return std::ranges::find(history.variants, each, &Variant::name) != history.variants.end();
@@ -3601,13 +3606,8 @@ bool Workspace::try_variant(std::string name) {
             name = "Variant " + std::to_string(number);
         }
         // Changes to an older version belong to the new variant alone, because the current one went on from there.
-        if (state.version_base.empty()) {
-            const auto current = std::ranges::find(history.variants, history.current, &Variant::name);
-            if (current == history.variants.end() || current->head.empty() || !owner.holds(current->head, project))
-                owner.checkpoint(project, "Before trying a variant", "desktop");
-        }
+        state.keep_moment(Moment::change_music, "Before trying " + name);
         owner.create_variant(name, state.version_base);
-        if (!state.version_base.empty() && !owner.holds(state.version_base, project)) owner.checkpoint(project, name, "desktop");
         state.version_base.clear();
         report("New variant  /  " + juce::String::fromUTF8(name.c_str()) + "  /  The version before stays as it was", false);
     });
@@ -3632,15 +3632,14 @@ void Workspace::show_versions() {
     };
     auto* panel = new VersionsPanel(theme);
     panel->save_checkpoint = [this](const std::string& name) {
-        if (version_action([&](ProjectStorage& owner) { owner.checkpoint(*state.view.project, name, "desktop"); })) {
-            state.version_base.clear();
+        if (version_action([&](ProjectStorage&) { (void)state.name_moment(name, "desktop"); })) {
             if (versions_panel) versions_panel->clear_name();
             report("Checkpoint saved  /  " + juce::String(name), false);
         }
     };
     panel->open_version = [this](const std::string& id) {
         if (version_action([&](ProjectStorage& owner) {
-            change_music(owner, id, {owner.versions().current, {}, id}, "Before opening a version", "Open Version");
+            change_music(owner, id, {owner.versions().current, {}, id}, "Before going back", "Open Version");
         }))
             report("Version opened  /  Save to keep it as the project file", false);
     };

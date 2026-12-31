@@ -6,6 +6,8 @@
 #include <kj/records.hpp>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <iomanip>
 #include <set>
 #include <sstream>
@@ -23,6 +25,9 @@ constexpr std::size_t max_undo_entries = 64;
 constexpr std::size_t conversion_step = 32u << 20; // Compressed bytes held before they are written.
 constexpr std::uint64_t least_forgotten = 1u << 20; // A smaller pack is not worth writing again.
 constexpr std::string_view separate_variants = "KJ-VARIANTS 1", packed_variants = "KJ-VARIANTS 2";
+// The second form names why KJ kept it. Only such records have it, so an earlier KJ still reads a history without them.
+constexpr std::string_view named_checkpoint = "KJ-CHECKPOINT 1", kept_checkpoint = "KJ-CHECKPOINT 2";
+constexpr std::array<std::string_view, 7> moment_names{"", "opened", "save", "switch", "agent", "interval", "close"};
 constexpr std::string_view separate_undo = "KJ-UNDO 1", packed_undo = "KJ-UNDO 2";
 
 Checkpoint parse_checkpoint(const std::string& id, const std::string& bytes) {
@@ -31,7 +36,7 @@ Checkpoint parse_checkpoint(const std::string& id, const std::string& bytes) {
     std::string line;
     Checkpoint result{id, {}, {}, {}, {}, 0};
     try {
-        if (!read_record(input, line) || line != "KJ-CHECKPOINT 1") damaged_history();
+        if (!read_record(input, line) || (line != named_checkpoint && line != kept_checkpoint)) damaged_history();
         while (read_record(input, line)) {
             Record record(line);
             const auto key = record.word();
@@ -40,6 +45,11 @@ Checkpoint parse_checkpoint(const std::string& id, const std::string& bytes) {
             else if (key == "created") result.created = record.integer<std::int64_t>();
             else if (key == "author") result.author = record.name();
             else if (key == "name") result.name = record.name();
+            else if (key == "kept") {
+                const auto why = std::ranges::find(moment_names, record.word());
+                if (why == moment_names.end()) damaged_history();
+                result.moment = static_cast<Moment>(why - moment_names.begin());
+            }
             else damaged_history();
             record.end();
         }
@@ -93,11 +103,12 @@ std::string text_digest(std::string_view bytes) {
 std::string checkpoint_record(const Checkpoint& checkpoint) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "KJ-CHECKPOINT 1\nsnapshot " << checkpoint.snapshot << '\n';
+    out << (checkpoint.moment == Moment::none ? named_checkpoint : kept_checkpoint) << "\nsnapshot " << checkpoint.snapshot << '\n';
     for (const auto& parent : checkpoint.parents) out << "parent " << parent << '\n';
     out << "created " << checkpoint.created << '\n'
         << "author " << std::quoted(checkpoint.author) << '\n'
         << "name " << std::quoted(checkpoint.name) << '\n';
+    if (checkpoint.moment != Moment::none) out << "kept " << moment_name(checkpoint.moment) << '\n';
     return out.str();
 }
 
@@ -107,6 +118,63 @@ std::string variants_record(const VersionHistory& history) {
     for (const auto& variant : history.variants)
         out << "variant " << std::quoted(variant.name) << ' ' << (variant.head.empty() ? "-" : variant.head) << '\n';
     return checked(out.str());
+}
+
+std::string_view moment_name(Moment moment) { return moment_names.at(static_cast<std::size_t>(moment)); }
+
+std::set<std::string> thinned_moments(std::span<const Checkpoint> checkpoints, std::span<const Variant> variants, std::int64_t now) {
+    constexpr std::int64_t hour = 3'600'000, day = 24 * hour;
+    std::set<std::string> thinned;
+    std::map<std::string_view, const Checkpoint*> found;
+    for (const auto& checkpoint : checkpoints) found.emplace(checkpoint.id, &checkpoint);
+    for (const auto& next : checkpoints) {
+        if (next.parents.empty()) continue;
+        const auto parent = found.find(next.parents.front());
+        if (parent == found.end() || parent->second->moment == Moment::none) continue;
+        const auto& before = *parent->second;
+        const auto age = now - before.created;
+        if (age < day) continue;
+        // The one that follows in the same hour or day stands for this one.
+        const auto span = age < 7 * day ? hour : day;
+        if (before.created / span == next.created / span) thinned.insert(before.id);
+    }
+    for (const auto& variant : variants) thinned.erase(variant.head);
+    return thinned;
+}
+
+std::vector<Checkpoint> moments_of(const VersionHistory& history, const std::string& name) {
+    std::map<std::string_view, const Checkpoint*> found;
+    std::set<std::string_view> held, line, followed;
+    for (const auto& checkpoint : history.checkpoints) {
+        found.emplace(checkpoint.id, &checkpoint);
+        for (const auto& parent : checkpoint.parents) followed.insert(parent);
+    }
+    const auto before = [&](const Checkpoint& checkpoint) -> const Checkpoint* {
+        const auto parent = checkpoint.parents.empty() ? found.end() : found.find(checkpoint.parents.front());
+        return parent == found.end() ? nullptr : parent->second;
+    };
+    for (const auto& variant : history.variants) {
+        const auto head = found.find(variant.head);
+        for (const auto* at = head == found.end() ? nullptr : head->second; at; at = before(*at)) {
+            held.insert(at->id);
+            if (variant.name == name) line.insert(at->id);
+        }
+    }
+    auto shown = line;
+    for (const auto& checkpoint : history.checkpoints) {
+        if (held.contains(checkpoint.id) || followed.contains(checkpoint.id)) continue;
+        const auto* at = &checkpoint;
+        while (at && !held.contains(at->id)) at = before(*at);
+        if (at && line.contains(at->id)) shown.insert(checkpoint.id);
+    }
+    // The same music under a name, or kept again, needs no second place.
+    for (const auto& checkpoint : history.checkpoints)
+        if (const auto* parent = before(checkpoint); parent && shown.contains(checkpoint.id) &&
+            parent->moment != Moment::none && parent->snapshot == checkpoint.snapshot) shown.erase(parent->id);
+    std::vector<Checkpoint> result;
+    for (auto at = history.checkpoints.rbegin(); at != history.checkpoints.rend(); ++at)
+        if (shown.contains(at->id) && !history.thinned.contains(at->id)) result.push_back(*at);
+    return result;
 }
 
 HistoryStore::HistoryStore(fs::path target) : folder_(std::move(target)) {
@@ -171,7 +239,7 @@ HistoryPack& HistoryStore::pack() {
     lost_records_ = read.damaged() > 0;
     for (const auto& entry : read.entries()) {
         if (entry.kind != HistoryPack::Kind::checkpoint || records_.contains(entry.id)) continue;
-        if (records_.size() == max_checkpoints) throw Error(ErrorCode::limit, "The version history has too many checkpoints");
+        if (records_.size() == max_history_records) throw Error(ErrorCode::limit, "The version history has too many checkpoints");
         if (entry.size > checkpoint_bytes) damaged_history();
         std::string bytes;
         try { bytes = read.read(entry.id); }
@@ -250,7 +318,17 @@ VersionHistory HistoryStore::versions() {
     if (history.variants.empty() || history.variants.size() > max_variants ||
         std::ranges::find(history.variants, history.current, &Variant::name) == history.variants.end())
         damaged_history();
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
+    history.thinned = thinned_moments(history.checkpoints, history.variants, now.count());
+    // A clock that went back brings no music back.
+    if (!separate)
+        for (const auto& checkpoint : history.checkpoints)
+            if (checkpoint.moment != Moment::none && !pack_->contains(checkpoint.snapshot)) history.thinned.insert(checkpoint.id);
     return history;
+}
+
+bool HistoryStore::holds_music(const std::string& snapshot) {
+    return separate_files() ? regular_file_exists(old_objects_ / snapshot) : pack().contains(snapshot);
 }
 
 std::string HistoryStore::document(const std::string& snapshot) {
@@ -422,10 +500,12 @@ void HistoryStore::write_undo(const std::string& base, std::span<const UndoStep>
     forget();
 }
 
-// The documents of the checkpoints and of the undo steps that the last save lists, in the order of the pack.
+// The documents of the checkpoints that are not thinned out and of the undo steps that the last save lists, in the order of the pack.
 std::vector<std::string> HistoryStore::needed() {
     std::set<std::string> wanted;
-    for (const auto& [id, checkpoint] : records_) wanted.insert(checkpoint.snapshot);
+    const auto history = versions();
+    for (const auto& checkpoint : history.checkpoints)
+        if (!history.thinned.contains(checkpoint.id)) wanted.insert(checkpoint.snapshot);
     if (has_format(undo_, undo_record_bytes, packed_undo)) {
         std::istringstream input(without_check(get(undo_, undo_record_bytes)));
         for (std::string line; std::getline(input, line);)

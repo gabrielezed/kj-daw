@@ -1057,7 +1057,10 @@ int run(const std::vector<std::string>& args) {
             std::cout << "variant " << std::quoted(variant.name) << ' ' << (variant.head.empty() ? "-" : variant.head)
                       << (variant.name == history.current ? " current" : "") << '\n';
         for (const auto& checkpoint : history.checkpoints) {
-            std::cout << "checkpoint " << checkpoint.id << ' ' << checkpoint.created << ' ' << std::quoted(checkpoint.name)
+            if (history.thinned.contains(checkpoint.id)) continue;
+            if (checkpoint.moment == Moment::none) std::cout << "checkpoint ";
+            else std::cout << "moment " << moment_name(checkpoint.moment) << ' ';
+            std::cout << checkpoint.id << ' ' << checkpoint.created << ' ' << std::quoted(checkpoint.name)
                       << ' ' << std::quoted(checkpoint.author);
             for (const auto& parent : checkpoint.parents) std::cout << ' ' << parent;
             std::cout << '\n';
@@ -1075,7 +1078,7 @@ int run(const std::vector<std::string>& args) {
         if (!current.saved) throw Error(ErrorCode::missing, "Save the project before restoring a version");
         if (current.candidate) throw Error(ErrorCode::conflict, "Resolve the interrupted project save first");
         auto version = storage.open_version(args[2]);
-        storage.checkpoint(*current.saved, "Before restoring a version", "kj-headless");
+        storage.keep_moment(*current.saved, Moment::change_music, "Before restoring a version", "kj-headless");
         storage.save(version);
     } else if (size == 4 && op == "open-version") {
         auto version = ProjectStorage(path(args[1])).open_version(args[2]);

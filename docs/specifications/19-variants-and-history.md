@@ -88,12 +88,13 @@ On a song variant, Compare Parts lights only the parts that differ from the curr
 
 ### History
 
-A strip lists moments, newest last, with the time and a label in words. Selecting one shows and plays it, read only, with a visible banner. **Back to now** returns. **Continue from here** creates a song variant. The present stays on the variant that was left.
+A strip lists moments, newest last, with the time and a label in words. The strip is not built yet. Selecting one shows and plays it, read only, with a visible banner. **Back to now** returns. **Continue from here** creates a song variant. The present stays on the variant that was left.
 
-KJ keeps a moment by itself:
+KJ keeps a moment by itself. This works ([ADR-138](../decisions/0138-moments-that-kj-keeps.md)):
 
 - at each save, before a switch of song variant, and before the first change of an agent after access is granted;
-- every ten minutes with changes, and on close;
+- every ten minutes with changes, and on closing without a save;
+- the music of an opened file, when the history does not hold it;
 - never when the music equals the last moment.
 
 Automatic moments thin out with age: all for a day, one an hour for a week, then one a day. Named moments and the newest moment of every variant always stay. Save Checkpoint becomes Name This Moment and keeps Ctrl+Alt+S.
