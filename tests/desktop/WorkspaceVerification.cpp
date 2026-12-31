@@ -3603,7 +3603,7 @@ bool Workspace::verify(const juce::File& folder) {
             };
             using Shown = std::array<bool, 3>;
             require(shows("Calm") == Shown{} && shows("Chosen") == Shown{true, true, true}, "Only the selected strip should show every control");
-            require(image(*this, run.getChildFile("mixer-calm.png"), 2.0f), "Cannot capture the calm mixer");
+            require(image(*this, run.getChildFile("mixer-calm.png"), 1.0f), "Cannot capture the calm mixer");
             auto* polarity = control<juce::Button>(*strip("Calm"), "Invert polarity");
             const auto place = polarity->getBounds();
             choose(calm);
@@ -3630,7 +3630,7 @@ bool Workspace::verify(const juce::File& folder) {
             const auto look = [&](std::uint64_t channel, const juce::String& file) {
                 show_channel(channel);
                 require(channel_view && channel_panel.isVisible() && getLocalBounds().contains(channel_panel.getBounds()), "The window of a channel does not fit");
-                require(image(channel_panel, run.getChildFile(file), 2.0f), "Cannot capture the window of a channel");
+                require(image(channel_panel, run.getChildFile(file), 1.0f), "Cannot capture the window of a channel");
             };
             look(calm.value, "channel-track.png");
             require(control<juce::ComboBox>(*channel_view, "Output destination")->isVisible() && !control<juce::ComboBox>(*channel_view, "Signal path")->isVisible(),
