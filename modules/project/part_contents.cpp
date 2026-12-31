@@ -92,7 +92,7 @@ void collect_music(const Project& project, TrackId track, const PartContent& con
     const auto play = [&](TrackId on, const MidiSource& source, Tick from) {
         for (const auto& note : source.notes)
             if (const Tick at{from.value + note.data.start.value}; inside(at))
-                music.notes.push_back({note.id.value, on, at, note.data.duration, note.data.pitch, note.data.velocity});
+                music.notes.push_back({note.id.value, on, at, note.data.duration, static_cast<int>(note.data.pitch), static_cast<int>(note.data.velocity)});
         for (const auto& lane : source.controls)
             for (const auto& point : lane.points)
                 if (const Tick at{from.value + point.at.value}; inside(at))
