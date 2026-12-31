@@ -28,7 +28,7 @@ struct ProjectRecovery {
 };
 
 // VARIANT-003 (ADR-138): why KJ kept a state by itself. `none` is one that somebody named.
-enum class Moment { none, opened, save, change_music, agent, interval, close };
+enum class Moment { none, opened, save, change_music, agent, interval };
 std::string_view moment_name(Moment);
 
 // HISTORY-001: an immutable named state of the project. IDs are SHA-256 digests of the checkpoint record,
@@ -96,9 +96,9 @@ public:
     // project returns the head instead of a duplicate checkpoint, unless KJ kept that head by itself.
     Checkpoint checkpoint(const Project& project, const std::string& name, const std::string& author);
     // The same for a state that KJ keeps by itself. With `from` it follows that checkpoint and moves no head. Recordings
-    // that are stored already are not read again.
+    // that are stored already are not read again. `created` is for a state that waited to be stored.
     Checkpoint keep_moment(const Project& project, Moment why, const std::string& name, const std::string& author,
-                           const std::string& from = {});
+                           const std::string& from = {}, std::int64_t created = 0);
     Project open_version(const std::string& checkpoint) const;
     // True when the checkpoint holds this music. Solo and the ID counters, which a switch of variant raises, do not count.
     bool holds(const std::string& checkpoint, const Project& project) const;

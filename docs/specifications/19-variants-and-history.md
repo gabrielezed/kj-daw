@@ -93,7 +93,7 @@ A strip lists moments, newest last, with the time and a label in words. The stri
 KJ keeps a moment by itself. This works ([ADR-138](../decisions/0138-moments-that-kj-keeps.md)):
 
 - at each save, before a switch of song variant, and before the first change of an agent after access is granted;
-- every ten minutes with changes, and on closing without a save;
+- every ten minutes with changes, held in memory until a save or a switch, so that closing without a save leaves no trace;
 - the music of an opened file, when the history does not hold it;
 - never when the music equals the last moment.
 

@@ -240,6 +240,7 @@ public:
         path = std::move(destination);
         storage = std::move(owner);
         kept = {};
+        waiting.clear(); // Whoever closes without saving leaves no trace in the history.
         opened = storage ? initial.project : nullptr;
         moment_due.reset();
         selection = {};
@@ -343,13 +344,13 @@ public:
 
     // VARIANT-003 (ADR-138): keeps the working music as a moment of the variant that is open. Music that is an opened
     // older version, or continues from one, gets a line of its own, so the present of the variant stays where it was.
-    // Without a file there is nowhere to keep it.
+    // Without a file there is nowhere to keep it. The moments that wait are stored first.
     void keep_moment(Moment why, const std::string& name) {
         moment_due.reset();
         const auto music = view.project;
-        if (!storage || music == kept) return;
-        keep_opened();
+        if (!storage || (music == kept && waiting.empty())) return;
         const auto before = version_base.empty() ? origin().checkpoint : version_base;
+        (void)store_waiting();
         const auto now = storage->keep_moment(*music, why, moment_text(name), "KJ", version_base);
         if (!version_base.empty()) version_base = now.id;
         kept = music;
@@ -366,21 +367,52 @@ public:
             if (!std::exchange(moments_failing, true)) moment_error = std::current_exception();
         }
     }
+    // Moments of work that is not saved stay in memory until a save, a name or a switch stores them. Closing without
+    // saving therefore gives up all of them, and the disk is left alone while the musician works.
+    struct WaitingMoment {
+        std::shared_ptr<const Project> music;
+        Moment why{};
+        std::string name;
+        std::int64_t created{}; // As in Checkpoint.
+    };
+    static constexpr std::size_t max_waiting_moments = 24;
+    const std::vector<WaitingMoment>& waiting_moments() const { return waiting; }
+    void hold_moment(Moment why, const std::string& name) {
+        moment_due.reset();
+        if (!storage || view.project == kept) return;
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
+        if (waiting.size() == max_waiting_moments) waiting.erase(waiting.begin());
+        waiting.push_back({view.project, why, moment_text(name), now.count()});
+        kept = view.project;
+        history_changed();
+    }
+    // Returns their checkpoints, in the same order.
+    std::vector<std::string> store_waiting() {
+        keep_opened();
+        std::vector<std::string> ids;
+        while (!waiting.empty()) {
+            const auto& next = waiting.front();
+            ids.push_back(storage->keep_moment(*next.music, next.why, next.name, "KJ", version_base, next.created).id);
+            if (!version_base.empty()) version_base = ids.back();
+            waiting.erase(waiting.begin());
+        }
+        return ids;
+    }
     // Keeps a state that somebody named, on the line of the open variant.
     Checkpoint name_moment(const std::string& name, const std::string& author) {
         if (!storage) throw Error(ErrorCode::missing, "Save the project before adding a checkpoint");
-        keep_opened();
+        (void)store_waiting();
         auto result = storage->checkpoint(*view.project, name, author);
         kept = view.project;
         version_base.clear();
         return result;
     }
-    // Called often. Ten minutes after the first change that no moment holds, KJ keeps one. `calm` is false while the
+    // Called often. Ten minutes after the first change that no moment holds, KJ holds one. `calm` is false while the
     // musician records or holds the mouse.
     void tick_moment(std::chrono::steady_clock::time_point now, bool calm) {
         if (!storage || view.project == kept || view.project == opened) return moment_due.reset();
         if (!moment_due) moment_due = now + moment_interval;
-        if (calm && now >= *moment_due) try_moment(Moment::interval, "While working");
+        if (calm && now >= *moment_due) hold_moment(Moment::interval, "While working");
     }
     static constexpr std::chrono::minutes moment_interval{10};
     // The first failure since the last moment that KJ could keep, once, or null.
@@ -425,6 +457,7 @@ public:
         require_synchronized();
         const auto to = session->step_origin(redo);
         if (to && !storage) throw Error(ErrorCode::conflict, "This step belongs to another variant of a file that is no longer open");
+        if (to && !waiting.empty()) try_moment(Moment::change_music, "Before going back"); // They belong to this line.
         const auto here = to ? origin() : MusicOrigin{};
         const auto step = [&] { view = redo ? session->redo(base, here) : session->undo(base, here); };
         if (!to) {
@@ -549,7 +582,7 @@ private:
     // The music that the file had when it was opened, when the history does not hold it already.
     void keep_opened() {
         const auto music = std::exchange(opened, nullptr);
-        if (!music || music == view.project) return;
+        if (!music || (music == view.project && waiting.empty())) return;
         (void)storage->keep_moment(*music, Moment::opened, "As opened", "KJ");
     }
     // Names of variants and clients can be as long as a name of a checkpoint.
@@ -595,6 +628,7 @@ private:
     std::shared_ptr<const Project> saved;
     std::shared_ptr<const Project> kept;   // The music of the last moment.
     std::shared_ptr<const Project> opened; // Until the history holds it.
+    std::vector<WaitingMoment> waiting;    // Oldest first.
     std::optional<std::chrono::steady_clock::time_point> moment_due;
     std::exception_ptr moment_error;
     bool moments_failing{};

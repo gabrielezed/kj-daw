@@ -575,7 +575,7 @@ Checkpoint ProjectStorage::checkpoint(const Project& project, const std::string&
 }
 
 Checkpoint ProjectStorage::keep_moment(const Project& project, Moment why, const std::string& name, const std::string& author,
-                                       const std::string& from) {
+                                       const std::string& from, std::int64_t created) {
     check_version_name(name, "Checkpoint");
     if (author.size() > max_version_name_bytes) throw Error(ErrorCode::invalid, "Checkpoint author is too long");
     validate(project);
@@ -611,7 +611,7 @@ Checkpoint ProjectStorage::keep_moment(const Project& project, Moment why, const
     // Media first, then the document with its checkpoint and finally the moved head.
     if (why == Moment::none) impl_->ensure_assets(project, saved, true);
     else impl_->ensure_present(project);
-    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+    const auto now = created ? created : std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     Checkpoint result{{}, parent.empty() ? std::vector<std::string>{} : std::vector{parent}, snapshot, name, author,
                       std::max(static_cast<std::int64_t>(now), earliest), why};

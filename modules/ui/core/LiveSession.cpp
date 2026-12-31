@@ -1931,11 +1931,17 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes, const s
     };
     const auto current = history.variants.empty() ? std::string{} : head(history.current);
     const auto& working = *state.view.project;
-    if (action == "context")
+    if (action == "context") {
+        juce::Array<var> waiting;
+        for (const auto& moment : state.waiting_moments())
+            waiting.add(object({{"name", juce::String::fromUTF8(moment.name.c_str())}, {"kept", var(moment_name(moment.why).data())},
+                                {"createdUtcMs", juce::String(std::to_string(moment.created))}}));
         return object({{"revision", number(r.base)}, {"token", juce::String(token)},
             {"activeVariant", juce::String(history.current)}, {"head", juce::String(current)},
             {"openedFrom", juce::String(state.version_base)}, {"workingSnapshot", juce::String(ProjectStorage::snapshot_id(working))},
-            {"dirty", state.dirty()}, {"generation", number(state.generation)}, {"busy", state.history_busy()}});
+            {"dirty", state.dirty()}, {"generation", number(state.generation)}, {"busy", state.history_busy()},
+            {"waitingMoments", waiting}});
+    }
     if (action == "checkpoints")
         return page(r.base, history.checkpoints, r.offset, r.count, [&](const Checkpoint& entry) {
             auto info = checkpoint_info(entry);
@@ -2727,7 +2733,7 @@ juce::var LiveSession::dispatch_script(const Request& r, Grant& grant) {
 void LiveSession::keep_before(Grant& grant) {
     if (grant.moment_kept || !state.writer()) return;
     grant.moment_kept = true;
-    state.try_moment(Moment::agent, "Before changes by " + grant.client.label);
+    state.hold_moment(Moment::agent, "Before changes by " + grant.client.label);
 }
 
 Revision LiveSession::commit_script(const script::Run& run, std::span<const Command> commands) {

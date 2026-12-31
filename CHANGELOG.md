@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- #284: **KJ keeps moments of the song by itself**. At each save, before you change variant, before an agent makes its first change, every ten minutes of work and when you close without saving, KJ stores the music as it is. Find them in **Versions**, with the time and the reason, and open one to go back. After a day the last one of each hour stays, and after a week the last one of each day. What you name with **Ctrl+Alt+S** always stays ([ADR-138](docs/decisions/0138-moments-that-kj-keeps.md)).
+- #284: **KJ keeps moments of the song by itself**. At each save, before you change variant, before an agent makes its first change and every ten minutes of work, KJ keeps the music as it is. Find them in **Versions**, with the time and the reason, and open one to go back. After a day the last one of each hour stays, and after a week the last one of each day. What you name with **Ctrl+Alt+S** always stays. If you close without saving, the moments since the last save go too ([ADR-138](docs/decisions/0138-moments-that-kj-keeps.md)).
 - #284: work on an older version no longer becomes the latest state of the variant you opened it from. It stays beside it in **Versions**, and **New Variant** goes on from there.
 - #283: **combine two songs that have versions**. `kj-headless combine` and `kj_history` now bring over the work inside each version of a part, a section or a sound, new versions included, and ask only where both sides changed the same thing. Before, versions were left out ([ADR-137](docs/decisions/0137-combination-inside-versions.md)).
 - #283: a version that wakes no longer stays linked to a clip that another version had placed elsewhere. An edit of one could change the other.

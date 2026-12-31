@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <map>
 #include <random>
 
 using namespace kj;
@@ -98,8 +99,8 @@ TEST_CASE("The music of an opened file is kept before a change replaces it", "[u
     CHECK(desk.state.writer()->open_version(desk.history().checkpoints[0].id).tracks.size() == 1);
     desk.reopen();
     desk.add("Keys");
-    desk.state.keep_moment(Moment::close, "Closed without saving");
-    CHECK(desk.kept() == List{"opened:As opened", "save:Saved", "close:Closed without saving"});
+    desk.state.keep_moment(Moment::change_music, "Before");
+    CHECK(desk.kept() == List{"opened:As opened", "save:Saved", "switch:Before"});
 }
 
 TEST_CASE("Work without a save is kept after ten minutes", "[unit][history]") {
@@ -117,10 +118,74 @@ TEST_CASE("Work without a save is kept after ten minutes", "[unit][history]") {
     desk.state.tick_moment(start + 1h + 11min, false); // A take is running.
     CHECK(desk.kept().size() == 1);
     desk.state.tick_moment(start + 1h + 12min, true);
-    CHECK(desk.kept() == List{"save:Saved", "interval:While working"});
+    REQUIRE(desk.state.waiting_moments().size() == 1);
+    CHECK(desk.kept().size() == 1); // It waits for a save.
     desk.state.tick_moment(start + 3h, true);
-    CHECK(desk.kept().size() == 2);
-    CHECK(desk.state.dirty()); // The file is still the one that was saved.
+    CHECK(desk.state.waiting_moments().size() == 1);
+    desk.add("Keys");
+    desk.state.save(desk.file);
+    CHECK(desk.state.waiting_moments().empty());
+    CHECK(desk.kept() == List{"save:Saved", "interval:While working", "save:Saved"});
+    const auto all = desk.history().checkpoints;
+    CHECK(desk.state.writer()->open_version(all[1].id).tracks.size() == 2);
+    CHECK(all[2].parents == List{all[1].id});
+}
+
+TEST_CASE("Closing without saving leaves no trace", "[unit][history]") {
+    Desk desk;
+    desk.add("Drums");
+    desk.state.save(desk.file);
+    const auto files = [&] {
+        std::map<std::string, std::uintmax_t> list;
+        for (const auto& each : fs::recursive_directory_iterator(desk.folder.path))
+            if (each.is_regular_file() && each.path().filename() != "writer") list[each.path().string()] = fs::file_size(each.path());
+        return list;
+    };
+    const auto before = files();
+    desk.reopen();
+    desk.state.hold_moment(Moment::agent, "Before changes by an agent");
+    desk.add("Bass");
+    desk.state.hold_moment(Moment::interval, "While working");
+    desk.add("Keys");
+    CHECK(desk.state.waiting_moments().size() == 2);
+    desk.reopen();
+    CHECK(desk.state.waiting_moments().empty());
+    CHECK(files() == before);
+    CHECK(desk.kept() == List{"save:Saved"});
+}
+
+TEST_CASE("Moments that wait stay on their line", "[unit][history]") {
+    Desk desk;
+    desk.add("Drums");
+    desk.state.save(desk.file);
+    const auto old = desk.head();
+    desk.add("Bass");
+    desk.state.hold_moment(Moment::interval, "While working");
+    desk.add("Keys");
+    desk.state.keep_moment(Moment::change_music, "Before going back"); // Changing the music stores them.
+    CHECK(desk.kept() == List{"save:Saved", "interval:While working", "switch:Before going back"});
+    const auto present = desk.head();
+    desk.state.switch_music(desk.state.writer()->open_version(old), {"Main", {}, old}, "Open Version");
+    desk.add("Pad");
+    desk.state.hold_moment(Moment::interval, "While working");
+    desk.state.history(false);
+    desk.state.history(false); // Leaves the older version.
+    CHECK(desk.state.waiting_moments().empty());
+    CHECK(desk.state.version_base.empty());
+    CHECK(desk.head() == present);
+    CHECK(desk.history().checkpoints[3].parents == List{old});
+    // Save As takes them along.
+    desk.add("Organ");
+    desk.state.hold_moment(Moment::interval, "While working");
+    desk.state.save(desk.folder.path / "Other.kj");
+    CHECK(desk.kept() == List{"interval:While working"});
+    // No more than a few are held, and the latest ones stay.
+    for (std::size_t i = 0; i < WorkspaceState::max_waiting_moments + 5; ++i) {
+        desk.add("More");
+        desk.state.hold_moment(Moment::interval, std::to_string(i));
+    }
+    CHECK(desk.state.waiting_moments().size() == WorkspaceState::max_waiting_moments);
+    CHECK(desk.state.waiting_moments().front().name == "5");
 }
 
 TEST_CASE("Work on an older version leaves the present of the variant alone", "[unit][history]") {

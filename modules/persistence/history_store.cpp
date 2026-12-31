@@ -27,7 +27,7 @@ constexpr std::uint64_t least_forgotten = 1u << 20; // A smaller pack is not wor
 constexpr std::string_view separate_variants = "KJ-VARIANTS 1", packed_variants = "KJ-VARIANTS 2";
 // The second form names why KJ kept it. Only such records have it, so an earlier KJ still reads a history without them.
 constexpr std::string_view named_checkpoint = "KJ-CHECKPOINT 1", kept_checkpoint = "KJ-CHECKPOINT 2";
-constexpr std::array<std::string_view, 7> moment_names{"", "opened", "save", "switch", "agent", "interval", "close"};
+constexpr std::array<std::string_view, 6> moment_names{"", "opened", "save", "switch", "agent", "interval"};
 constexpr std::string_view separate_undo = "KJ-UNDO 1", packed_undo = "KJ-UNDO 2";
 
 Checkpoint parse_checkpoint(const std::string& id, const std::string& bytes) {

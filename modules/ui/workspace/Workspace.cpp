@@ -2275,10 +2275,7 @@ void Workspace::request_close(std::function<void()> continuation) {
         [guard, continuation = std::move(continuation)](int button) {
             if (!guard) return;
             if (button == 1) guard->save_action(false, continuation);
-            else if (button == 2) {
-                guard->state.try_moment(Moment::close, "Closed without saving");
-                continuation();
-            }
+            else if (button == 2) continuation();
         });
 }
 
@@ -3575,7 +3572,7 @@ void Workspace::refresh_versions() {
     } catch (const std::exception& e) { report(error_text(e)); }
     song_switch.show(history, !state.version_base.empty());
     place_title();
-    if (versions_panel) versions_panel->show(std::move(history));
+    if (versions_panel) versions_panel->show(std::move(history), state.waiting_moments());
 }
 
 void Workspace::select_variant(const std::string& name) {
@@ -3639,7 +3636,9 @@ void Workspace::show_versions() {
     };
     panel->open_version = [this](const std::string& id) {
         if (version_action([&](ProjectStorage& owner) {
-            change_music(owner, id, {owner.versions().current, {}, id}, "Before going back", "Open Version");
+            auto chosen = id;
+            if (const auto place = VersionsPanel::waiting_place(id)) chosen = state.store_waiting().at(*place);
+            change_music(owner, chosen, {owner.versions().current, {}, chosen}, "Before going back", "Open Version");
         }))
             report("Version opened  /  Save to keep it as the project file", false);
     };

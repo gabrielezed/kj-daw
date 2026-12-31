@@ -3321,10 +3321,22 @@ bool Workspace::verify(const juce::File& folder) {
             versions_panel->type("Arranged");
             versions_panel->save_checkpoint("Arranged");
             require(before_names >= 1 && versions_panel->selected()->name == "Arranged", "Saving a checkpoint did not list it");
-            const auto named = versions_panel->visible_checkpoints();
+            auto named = versions_panel->visible_checkpoints();
             state.commit({AddTrack{"Version extra"}});
             require(keyPressed(juce::KeyPress('s', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&
                     versions_panel->visible_checkpoints() == named + 1, "Ctrl+Alt+S did not add a checkpoint");
+            // A moment of work that is not saved is listed, and opening it stores it.
+            state.commit({AddTrack{"Held"}});
+            state.hold_moment(Moment::interval, "While working");
+            state.commit({AddTrack{"After"}});
+            require(versions_panel->visible_checkpoints() == named + 2, "A moment that waits is not listed");
+            versions_panel->select(0);
+            versions_panel->open_version(versions_panel->selected()->id);
+            require(state.view.project->tracks.back().name == "Held" && state.waiting_moments().empty(), "A moment that waits did not open");
+            for (int edit = 0; edit < 3; ++edit) dispatch(undo);
+            require(state.view.project->tracks.back().name == "Version extra", "Undo did not return from a moment");
+            versions_panel->save_checkpoint("Back");
+            named += 3;
             // #280: a panel of the workspace, so that closing it can never minimise KJ.
             require(versions_window->getParentComponent() == this && !versions_window->isOnDesktop(), "Versions is a window of the system");
             auto* list = control<juce::ListBox>(*versions_window, "Checkpoints of this variant, newest first");
