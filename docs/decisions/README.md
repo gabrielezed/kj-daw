@@ -126,6 +126,7 @@
 | [ADR-130](0130-playback-from-the-disk.md) | Recordings that do not fit in memory play from the disk | Proposed, implemented, AUDIO-010 |
 | [ADR-131](0131-versions-in-one-render.md) | Several versions of a song in one render | In development, VARIANT-004 |
 | [ADR-132](0132-scripts-that-listen-and-stay.md) | Listening inside a script, saved scripts and modules | In development, SCRIPT-001 |
+| [ADR-140](0140-key-and-scale-from-written-notes.md) | Key and scale from written notes | Proposed, #264, #226 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

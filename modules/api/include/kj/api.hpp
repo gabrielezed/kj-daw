@@ -1,5 +1,6 @@
 #pragma once
 
+#include <kj/notes_key.hpp>
 #include <kj/session.hpp>
 #include <kj/value.hpp>
 

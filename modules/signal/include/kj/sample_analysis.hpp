@@ -170,6 +170,31 @@ std::vector<std::string> sample_scale_names(int root, bool harmonic_minor);
 // Best first. Empty without clear pitch classes. Scales that hold much less of the sound than the best are left out.
 std::vector<SampleScaleFit> fit_sample_scales(const std::array<double, 12>& pitch_classes);
 
+// --- Key and scale from written timed notes (ADR-140) ---
+
+struct TimedNote {
+    double start{}; // Seconds, >= 0, relative to the start of the analyzed range.
+    double end{};   // Seconds, > start.
+    int pitch{};    // Heard MIDI pitch (A4 = 69).
+};
+
+struct NotesKeySection {
+    double start{}, end{}; // Seconds relative to the start of the analyzed range.
+    SampleKey key;
+    bool ambiguous{};
+};
+
+struct NotesKeyAnalysis {
+    std::array<double, 24> scores{};
+    std::vector<SampleKey> candidates;      // Best first (up to 6). Empty without clear notes.
+    bool ambiguous{};                       // True when top keys are close, few notes, or key changes split the range.
+    std::vector<NotesKeySection> sections;  // Contiguous stretches in one key.
+    std::vector<SampleScaleFit> scales;     // Scales that hold the notes, best first.
+    std::array<double, 12> pitch_classes{}; // Weighted sounding time per pitch class (0 = C).
+};
+
+NotesKeyAnalysis analyze_notes_key(std::span<const TimedNote> notes, double range_end_seconds);
+
 // --- Phrases in music terms, for a reader that does not want every note ---
 
 struct SampleBarNotes {

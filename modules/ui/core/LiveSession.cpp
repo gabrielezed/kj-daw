@@ -802,6 +802,11 @@ struct LiveSession::Request {
             offset = header.integer<std::size_t>();
             count = header.integer<std::size_t>();
         }
+        if (method == notes_key) {
+            base = header.integer<Revision>();
+            read_tick_range(header);
+            if (header.more()) render_config.tracks = read_tracks(header, listening_table_max_rows);
+        }
         if (method == presets_list) {
             base = header.integer<Revision>();
             offset = header.integer<std::size_t>();
@@ -2430,6 +2435,21 @@ juce::var LiveSession::dispatch(Request& r) {
                                         throw missing_scope("audio.analyze", grant.scopes,
                                                             "This query reads bound audio and requires audio.analyze");
                                 });
+        auto result = juce::JSON::parse(juce::String::fromUTF8(data.str().c_str()));
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
+    }
+    if (r.method == notes_key) {
+        std::ostringstream data;
+        const std::optional<NotesTickRange> key_range = r.render_config.range
+            ? std::optional<NotesTickRange>{{r.render_config.range->start, r.render_config.range->end}}
+            : std::nullopt;
+        write_notes_key(data, project, state.devices, key_range, r.section, r.render_config.tracks,
+                        [&](bool reads_audio) {
+                            if (reads_audio && !(grant.scopes & scope_for("audio.analyze")))
+                                throw missing_scope("audio.analyze", grant.scopes,
+                                                    "This query reads bound audio and requires audio.analyze");
+                        });
         auto result = juce::JSON::parse(juce::String::fromUTF8(data.str().c_str()));
         result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
         return reply(result);
