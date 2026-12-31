@@ -3538,6 +3538,32 @@ bool Workspace::verify(const juce::File& folder) {
             require(arrangement.time_selection && key('v') && choice().offered.size() == 3 && state.view.project->part_variants.back().name == "Drop 3",
                     "V did not try a variant of the section that was clicked");
             require(arrangement.variant_menu(place_of(marker())).getNumItems() >= 5, "The list of a section misses a variant or an action");
+            // The tray (ADR-136): the name opens a card for each version, and every button is an operation.
+            const auto middle = *arrangement.section_switch(marker());
+            press(middle.getCentre());
+            require(tray->isVisible() && tray->place() == place_of(marker()) && tray->versions().size() == 3, "The name of a variant did not open the versions");
+            const auto card = [&](std::size_t i) -> VariantTray::Card& { return *tray->versions()[i]; };
+            require(card(0).name == "Original" && card(1).name == "Drop 2" && card(2).heard && !card(0).heard, "The cards do not show what plays");
+            require(card(1).words.contains("-1 ") || card(1).words == "Same as Original", "A card does not tell the difference from Original");
+            card(1).mouseMove(mouse(card(1), {60, 30}));
+            require(card(1).rename.isVisible() && card(1).away.isVisible() && card(1).compare.isVisible() && !card(2).rename.isVisible(),
+                    "The buttons do not come up on the card that is pointed at");
+            require(image(*this, run.getChildFile("versions-tray.png"), 1.0f), "Cannot capture the versions");
+            card(1).mouseUp(mouse(card(1), {60, 30}));
+            require(choice().active == variant && card(1).heard, "A click on a card did not choose the version");
+            require(card(1).colours().getNumItems() == static_cast<int>(ItemProperties::colours.size()), "A version has no choice of colour");
+            state.commit({SetVariantColour{variant, 0xd9534f}});
+            require(card(1).colour == juce::Colour(0xffd9534f), "The card does not show the colour of its version");
+            card(2).away.onClick();
+            require(tray->versions().size() == 2 && choice().active == variant && choice().away.size() == 1, "Put Away changed what plays or kept the card");
+            state.selection.choose(drums, {}, false);
+            const auto on_track = tray->place_in(VariantTray::Scope::track);
+            require(on_track && *on_track == whole_track(drums) && tray->place_in(VariantTray::Scope::part), "The section offers no track and no part");
+            hear_original('o');
+            require(heard_original && card(0).heard && !card(1).heard, "The lamp does not follow Original while it is heard");
+            stop_original();
+            press(middle.getCentre());
+            require(!tray->isVisible(), "A second click on the name did not close the versions");
             state.selection.pattern = {};
             arrangement.time_selection.reset();
             while (state.view.project->tracks != before->tracks || !state.view.project->parts.empty() || state.view.project->markers != before->markers) dispatch(undo);

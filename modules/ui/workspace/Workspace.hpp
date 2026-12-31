@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../arrangement/Arrangement.hpp"
+#include "../arrangement/VariantTray.hpp"
 #include "../inspector/Inspector.hpp"
 #include "../inspector/EffectEditor.hpp"
 #include "../inspector/InstrumentEditor.hpp"
@@ -458,6 +458,9 @@ private:
     std::shared_ptr<CompareTask> active_compare; // Shares export_job and the progress row too.
     std::optional<Comparison> comparison;
     CompareBar compare_bar{theme};
+    std::unique_ptr<VariantTray> tray; // The versions of one place, below the arrangement.
+    bool tray_open{}; // The full mixer hides it.
+    void show_versions_of(const VariantPlace&);
     // Beside what plays now, the song after `choice`.
     void compare(const Command& choice, const juce::String& now, const juce::String& other);
     // ADR-134: the render that a version of the song keeps, to hear it also without its plug-ins.

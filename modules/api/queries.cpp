@@ -1,3 +1,4 @@
+#include <kj/part_contents.hpp>
 #include <kj/queries.hpp>
 #include <kj/sound_settings.hpp>
 
@@ -560,21 +561,7 @@ struct NamedContent {
 };
 // Every version of a part, ordered by variant, with the one that plays read from its track.
 std::vector<NamedContent> versions_of(const Project& project, const Part& part) {
-    NamedContent playing{part.active, {}};
-    const auto inside = [&](Tick at) { return at >= part.start && at < part.end(); };
-    if (part.track == pattern_row) {
-        for (const auto& placement : project.pattern_placements) if (inside(placement.start)) playing.content.placements.push_back(placement);
-    } else {
-    const auto track = std::ranges::find(project.tracks, part.track, &Track::id);
-    for (const auto& clip : track->clips) if (inside(clip.start)) playing.content.clips.push_back(clip);
-    for (const auto& region : track->regions) if (inside(region.start)) playing.content.regions.push_back(region);
-    for (const auto* list : {&track->automation, &track->asleep})
-        for (auto lane : *list) {
-            if (instrument_parameter(lane).empty()) continue;
-            std::erase_if(lane.points, [&](const AutomationPoint& point) { return !inside(point.at); });
-            if (!lane.points.empty()) playing.content.automation.push_back(std::move(lane));
-        }
-    }
+    NamedContent playing{part.active, playing_content(project, part)};
     std::vector<NamedContent> versions;
     for (const auto& [variant, content] : part.versions) {
         auto& version = versions.emplace_back(variant, content);
@@ -597,13 +584,20 @@ Value variant_name(const Project& project, VariantId variant) {
 QueryRows variant_parts(const Project& project) {
     return rows_of(project.parts, [&project](const Part& part) {
         ValueList versions;
+        const auto music = [&](const PartContent& content) {
+            PlayedMusic played;
+            collect_music(project, part.track, content, part.start, part.end(), played);
+            return played;
+        };
+        const auto original = music(content_of(project, part, {}));
         for (const auto& [variant, content, own] : versions_of(project, part)) {
             std::size_t notes = 0, points = 0;
             for (const auto& source : content.sources) notes += source.notes.size();
             for (const auto& lane : content.automation) points += lane.points.size();
             versions.push_back({table(field("variant", id(variant.value)), field("name", variant_name(project, variant)), field("playing", variant == part.active),
                                       field("clipCount", content.clips.size()), field("noteCount", notes), field("audioItemCount", content.regions.size()),
-                                      field("automationPointCount", points), field("patternCount", content.placements.size()))});
+                                      field("automationPointCount", points), field("patternCount", content.placements.size()),
+                                      field("fromOriginal", in_words(music_difference(original, music(content)))))});
         }
         return table(field("id", id(part.id.value)), field("trackId", id(part.track.value)), field("start", at(part.start)), field("length", at(part.length)),
                      field("playing", id(part.active.value)), field("versions", std::move(versions)));

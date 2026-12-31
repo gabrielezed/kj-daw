@@ -248,6 +248,7 @@ void Arrangement::try_variant(const VariantPlace& place) {
     const auto created = state.commit({TryVariant{place.tracks, place.start, place.length, section_variant_name(place)}});
     follow_pattern(*before);
     chosen_place = place; // The items keep their IDs in every version, so the selection stays.
+    if (place_changed) place_changed();
     if (notice) notice("New variant  /  " + name_of(*state.view.project, {created.front()}) + "  /  T switches, hold O to hear Original");
     repaint();
 }
@@ -259,6 +260,7 @@ void Arrangement::choose_variant(const VariantPlace& place, VariantId variant) {
     state.commit_result(std::span(&command, 1), state.view.revision, {}, &step);
     follow_pattern(*before);
     chosen_place = place;
+    if (place_changed) place_changed();
     if (notice) notice("Variant  /  " + name_of(*state.view.project, variant));
     repaint();
 }
@@ -332,23 +334,33 @@ juce::PopupMenu Arrangement::variant_menu(const VariantPlace& place) {
     if (choice.several()) {
         juce::PopupMenu beside;
         for (const auto id : choice.offered)
-            if (choice.active != id) beside.addItem(name_of(*project, id), act([place, id, now = choice.active](Arrangement& view) {
-                const auto& music = *view.state.view.project;
-                if (view.compare) view.compare(SelectVariant{place.tracks, place.start, place.length, id}, now ? name_of(music, *now) : juce::String("Mix"), name_of(music, id));
-            }));
+            if (choice.active != id) beside.addItem(name_of(*project, id), act([place, id](Arrangement& view) { view.compare_with(place, id); }));
         m.addSubMenu("Compare With", beside);
     }
     m.addItem("New Variant    V", act([place](Arrangement& view) { view.try_variant(place); }));
     if (choice.active && choice.active->value) {
         const auto id = *choice.active;
         m.addItem("Rename Variant...", act([id](Arrangement& view) { view.rename_variant(id); }));
-        m.addItem("Put Away " + name_of(*project, id), act([place, id](Arrangement& view) {
-            view.state.commit({SelectVariant{place.tracks, place.start, place.length, {}}, PutAwayVariant{id, true}});
-            if (view.notice) view.notice("Put away  /  " + name_of(*view.state.view.project, id) + "  /  Right-click the track to bring it back");
-        }));
+        m.addItem("Put Away " + name_of(*project, id), act([place, id](Arrangement& view) { view.put_away(place, id); }));
     }
     if (!choice.away.empty()) m.addSubMenu("Variants Put Away", away_menu(place));
     return m;
+}
+
+void Arrangement::compare_with(const VariantPlace& place, VariantId id) {
+    const auto& music = *state.view.project;
+    const auto now = choice_at(music, place).active;
+    if (compare) compare(SelectVariant{place.tracks, place.start, place.length, id}, now ? name_of(music, *now) : juce::String("Mix"), name_of(music, id));
+}
+
+void Arrangement::put_away(const VariantPlace& place, VariantId id) {
+    const auto before = state.view.project;
+    // Original takes over where the variant plays. Other places keep what they play.
+    if (std::ranges::any_of(before->parts, [&](const Part& part) { return place.covers(part) && part.active == id; }))
+        state.commit({SelectVariant{place.tracks, place.start, place.length, {}}, PutAwayVariant{id, true}});
+    else state.commit({PutAwayVariant{id, true}});
+    follow_pattern(*before);
+    if (notice) notice("Put away  /  " + name_of(*state.view.project, id) + "  /  Put Away above the versions brings it back");
 }
 
 juce::PopupMenu Arrangement::away_menu(const VariantPlace& place) {
@@ -390,7 +402,7 @@ bool Arrangement::variant_mouse(const juce::MouseEvent& e) {
     }
     if (hit->part == VariantSwitch::Part::name) {
         chosen_place = hit->place;
-        variant_menu(hit->place).showMenuAsync(juce::PopupMenu::Options().withDeletionCheck(*this));
+        if (open_versions) open_versions(hit->place);
     } else perform([&] { step_variant(hit->place, hit->part == VariantSwitch::Part::previous, header); });
     return true;
 }

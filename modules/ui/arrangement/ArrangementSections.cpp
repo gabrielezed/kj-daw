@@ -101,7 +101,10 @@ void Arrangement::section_mouse(const juce::MouseEvent& event) {
     }
     // One click moves the play cursor and selects the time range, so the section can be heard or exported.
     if (marker.length.value) set_time_selection(marker.start.value, marker.start.value + marker.length.value);
-    if (marker.length.value) chosen_place = place_of(marker); // V, T and O are about this section now.
+    if (marker.length.value) {
+        choose_place(place_of(marker));
+        if (place_changed) place_changed();
+    }
     if (seek) seek(marker.start);
     const auto right = timeline.x(marker.start.value + marker.length.value);
     const bool resize = marker.length.value && std::abs(static_cast<float>(event.x - header_width) - right) <= 6.0f;

@@ -207,6 +207,19 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     export_progress.setTitle("Export progress");
     export_cancel.onClick = [this] { cancel_wave_export(); };
     addChildComponent(compare_bar);
+    tray = std::make_unique<VariantTray>(arrangement, state, theme);
+    addChildComponent(*tray);
+    tray->close = [this] {
+        tray_open = false;
+        resized();
+    };
+    arrangement.open_versions = [this](const VariantPlace& place) {
+        if (tray->isVisible() && tray->place() == place) tray->close();
+        else show_versions_of(place);
+    };
+    arrangement.place_changed = [this] {
+        if (const auto place = arrangement.versions_here(); place && tray->isVisible()) tray->show(*place);
+    };
     compare_bar.hear = [this](std::size_t side) { hear_mix(side); };
     compare_bar.set_match = [this](bool match) { match_mixes(match); };
     compare_bar.render_again = [this] {
@@ -737,6 +750,7 @@ void Workspace::resized() {
             &arrange_zoom_in, &arrange_zoom_out})
         part->setVisible(!show_mixer);
     library_button.setVisible(!show_mixer && sounds);
+    if (tray->isVisible() != (tray_open && !show_mixer)) tray->setVisible(!tray->isVisible());
     if (sounds) sounds->setVisible(show_library && !show_mixer);
     // Tempo and meter changes are edited from the ruler. The lanes stay available from the View menu.
     conductor_button.setVisible(false);
@@ -796,6 +810,7 @@ void Workspace::resized() {
         instruments.list.setBounds(side);
         divider.setBounds(bounds.removeFromLeft(5));
     }
+    if (tray->isVisible()) tray->setBounds(bounds.removeFromBottom(std::min(VariantTray::height, bounds.getHeight() / 2)));
     if (show_rack && bounds.getWidth() > 0) {
         const auto room = panel_room();
         auto box = rack_window.getBounds();
@@ -898,6 +913,11 @@ void Workspace::refresh() {
     }
     if (current_generation != state.generation) stop_comparing(); // It belongs to the project before.
     refresh_compare();
+    if (tray->isVisible()) {
+        if (current_generation != state.generation) tray->close();
+        else if (const auto place = arrangement.versions_here(); place && place != tray->place()) tray->show(*place);
+        else tray->refresh();
+    }
     if (current_generation != state.generation) {
         transport.midi.outputs.reopen();
         arrangement.reset_track_heights();
@@ -1500,8 +1520,15 @@ void Workspace::hear_original(int key) {
     } catch (const std::exception& e) { report(error_text(e)); }
 }
 
+void Workspace::show_versions_of(const VariantPlace& place) {
+    tray->show(place);
+    tray_open = true;
+    resized();
+}
+
 void Workspace::show_heard() {
     arrangement.repaint();
+    if (tray->isVisible()) tray->refresh();
     if (mixer.isVisible()) mixer.refresh();
 }
 

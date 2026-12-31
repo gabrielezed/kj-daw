@@ -1,5 +1,6 @@
 // VARIANT-001 (ADR-118): variants of a track or of a range of a track.
 #include "variant_song.hpp"
+#include <kj/part_contents.hpp>
 
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -451,4 +452,41 @@ TEST_CASE("Reads and comparison cover the pattern row", "[unit][variants][sectio
     song.run("variants.select all 0 1920 0");
     const auto moved = diff_projects(*before, song.project());
     CHECK(std::ranges::any_of(moved.changes, [&](const EntityChange& change) { return change.key == "variantPart:" + std::to_string(row); }));
+}
+
+TEST_CASE("The difference from Original is told in words", "[unit][variants][tray]") {
+    Song song;
+    const std::array<Command, 1> admit{AdmitAudioAsset{"Take", sweep(48'000, 48'000)}};
+    const auto asset = std::to_string(song.session.commit(song.session.snapshot().revision, admit).created_assets.front().value);
+    const auto track = song.add("tracks.add \"Lead\""), drums = song.add("tracks.add \"Drums\"");
+    const auto clip = song.add("clips.add " + track + " \"Line\" 0 3840");
+    song.run("midi.add-notes " + clip + " 0,480,60,100;480,480,62,100;960,480,64,100;1920,480,65,100");
+    const auto twin = song.add("clips.duplicate-linked " + clip + " " + track + " 7680");
+    const auto beat = song.add("patterns.add \"Beat\" 1920");
+    song.run("pattern-lanes.add " + beat + " " + drums + " \"Kick\" 0\npattern-placements.add " + beat + " 0");
+    const auto words = [&](TrackId row) {
+        const auto& project = song.project();
+        const auto& part = *std::ranges::find(project.parts, row, &Part::track);
+        PlayedMusic original, now;
+        collect_music(project, row, content_of(project, part, {}), part.start, part.end(), original);
+        collect_music(project, row, content_of(project, part, part.active), part.start, part.end(), now);
+        return in_words(music_difference(original, now));
+    };
+    const TrackId lead{std::stoull(track)};
+    song.run("variants.try all 0 3840 \"Two\"");
+    // The linked clip and the pattern are copies with notes of their own, and they still play the same.
+    CHECK(words(lead).empty());
+    CHECK(words(pattern_row).empty());
+    const auto source = std::ranges::find(song.project().tracks.front().clips, ClipId{std::stoull(clip)}, &MidiClip::id)->source;
+    const auto notes = find_source(song.project(), source)->notes;
+    song.run("midi.edit-note " + std::to_string(notes[0].id.value) + " 0 480 72 100\nmidi.edit-note " + std::to_string(notes[1].id.value) +
+             " 480 480 62 50\nmidi.remove-note " + std::to_string(notes[2].id.value));
+    song.run("midi.add-notes " + clip + " 2400,240,67,90;2640,240,69,90;2880,240,71,90");
+    CHECK(words(lead) == "+3 notes, -1 note, 2 notes changed");
+    song.add("audio-regions.add " + track + " " + asset + " 0 0 48000");
+    song.run("sources.add-notes " + std::to_string(song.project().patterns.back().lanes.front().source.value) + " 0,240,36,100");
+    CHECK(words(lead).find(", +1 recording") != std::string::npos);
+    CHECK(words(pattern_row) == "+1 note");
+    CHECK(song.read("variant_parts").find("\"fromOriginal\":\"+1 note\"") != std::string::npos);
+    CHECK_FALSE(twin.empty());
 }
