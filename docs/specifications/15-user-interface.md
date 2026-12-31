@@ -20,14 +20,14 @@ Options > Settings (Ctrl+,) opens one window for the preferences of this compute
 
 | Section | Settings |
 | --- | --- |
-| Audio | System, device, channels, rate and buffer, also from Options > Audio Settings. Choices wait for Apply, because opening a device stops playback. If the device does not open, KJ returns to the previous one and shows the reason. The defaults follow the system's default device. |
+| Audio | System, device, channels, rate and buffer, also from Options > Audio Settings. Choices wait for Apply, because opening a device stops playback. If the device does not open, KJ returns to the previous one and shows the reason. The defaults follow the system's default device. **Play the mix on several cores** is off by default and remembered for this computer. |
 | Plug-ins | Folders searched for VST3 plug-ins, with their state, rescan and scan report, also from Options > Plug-ins. It has no defaults to restore. |
 | Appearance | Theme and workspace layout. Its defaults are the dark theme and the panels of the first start. |
 | Editing | Snap, instrument mode (off at each start) and previews that follow automation. |
 | Projects | Whether KJ starts with a new project (default) or the one used last. Autosave interval, or off. The folder where KJ creates one folder for each project that an agent saves first. |
 | Agents (Windows) | Local access now and at each start (off by default), connected clients with their permissions and Revoke All, system notifications and what Windows did with the last one. Restore Defaults leaves the access of now as it is. |
 
-Other settings apply at once. The menus and the toolbar stay, and the window reads the same values from their owner, so the two cannot differ. A damaged value in the settings file gives its default and leaves the others alone. A project opened from its file comes before the one used last. If that one is gone, KJ says so and starts with a new project. If KJ ended while opening it, the next start asks first. A section appears only when its settings work. Agents have no access to these settings. A new section derives from `SettingsSection` in `modules/ui/workspace/SettingsPanel.hpp`.
+Other settings apply at once. The menus and the toolbar stay, and the window reads the same values from their owner, so the two cannot differ. A damaged value in the settings file gives its default and leaves the others alone. A project opened from its file comes before the one used last. If that one is gone, KJ says so and starts with a new project. If KJ ended while opening it, the next start asks first. A section appears only when its settings work. Agents cannot change these settings; transport, device and meter status expose the read-only multicore scheduler state. A new section derives from `SettingsSection` in `modules/ui/workspace/SettingsPanel.hpp`.
 
 ## Live request notifications
 
