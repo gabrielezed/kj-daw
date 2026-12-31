@@ -3881,8 +3881,8 @@ bool Workspace::verify(const juce::File& folder) {
                     ("Render to Audio did not start: " + audio_render_panel->summary()).toRawUTF8());
             export_cancel.onClick();
             wait();
-            require(state.view.project == before && !export_busy && audio_render_panel->summary().startsWith("Cancelled"),
-                    "A cancelled render changed the project");
+            require(state.view.project == before && !export_busy && audio_render_panel->summary().startsWith("Canceled"),
+                    "A canceled render changed the project");
 
             click("Render");
             const auto task = active_render;
