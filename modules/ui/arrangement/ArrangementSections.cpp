@@ -53,9 +53,6 @@ void Arrangement::paint_sections(juce::Graphics& g, const Palette& palette) cons
                                  variant_label(section_choice(*state.view.project, place), choices->getWidth() - 2 * VariantSwitch::arrow, original),
                                  original ? VariantSwitch::Part::name : hover ? hover->part : VariantSwitch::Part::none, 1.0f);
             until = static_cast<float>(choices->getX() - header_width);
-        } else if (const auto plus = section_plus(marker)) {
-            VariantSwitch::paint_plus(g, palette, plus->translated(-header_width, 0), hover && hover->plus);
-            until = static_cast<float>(plus->getX() - header_width);
         }
         text(g, label, juce::Rectangle<float>(from, area.getY(), std::max(0.0f, until - from), area.getHeight())
                            .toNearestInt().reduced(6, 0), palette.ink, 11, true);

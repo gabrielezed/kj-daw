@@ -63,7 +63,8 @@ public:
         hearing_original = original;
         current = choice.active && choice.index() < names.size() ? std::optional(choice.index()) : std::nullopt;
         const auto name = current ? text_of(names[*current]) + ", " + count() : juce::String("different variants");
-        setTooltip(!several() ? "Try another sound for " + what + ", with its fader, effects and automation. What you hear now stays as it is, and you go on with a copy."
+        setVisible(several());
+        setTooltip(!several() ? juce::String()
                               : "Sound of " + what + ": " + name + "\nThe arrows change it. Click the name for the list.");
         setDescription(several() ? name : juce::String("One sound"));
         repaint();

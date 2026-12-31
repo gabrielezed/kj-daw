@@ -51,7 +51,7 @@ enum Action {
     mixer_view, export_reference_wave, assets_view, import_audio, library_view, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, plugin_folders, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
-    versions_view, save_checkpoint, item_properties, relations_view,
+    versions_view, save_checkpoint, channel_view_open, try_song_variant, item_properties, relations_view,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, previous_take, implode_takes, try_part_variant,
     typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications,
     clear_recent, settings_view, recover_unsaved, record_audio, metronome_click, sample_folders,
@@ -283,7 +283,13 @@ private:
     std::function<bool(const InstrumentProvider*)> editor_available;
     FxChain fx_chain{state, theme};
     // #239: the chain and the native effect that is open, as panels over the workspace.
-    PanelFrame chain_panel{theme}, effect_panel{theme}, instrument_panel{theme};
+    PanelFrame chain_panel{theme}, effect_panel{theme}, instrument_panel{theme}, channel_panel{theme};
+    std::unique_ptr<Mixer::Channel> channel_view; // UX-011: every setting of one channel, while its panel is open.
+    bool channel_placed{};
+    juce::String channel_title() const;
+    void show_channel(std::uint64_t);
+    void close_channel();
+    void connect_chain(FxChain&);
     bool chain_placed{}, effect_placed{}, instrument_placed{}; // Later openings keep the place that the musician chose.
     juce::TooltipWindow tips{this};
     juce::Rectangle<int> panel_room() const;

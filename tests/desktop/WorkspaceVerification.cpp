@@ -3365,30 +3365,16 @@ bool Workspace::verify(const juce::File& folder) {
                 song_switch.mouseUp({juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 1.0f,
                                      0.0f, 0.0f, 0.0f, 0.0f, &song_switch, &song_switch, now, at, now, 1, false});
             };
-            // The second half of a double click on the plus lands on an arrow.
             {
                 SongSwitch alone(theme);
-                int made = 0, chosen = 0;
-                alone.setSize(100, 19);
-                alone.create = [&] {
-                    ++made;
-                    VersionHistory two;
-                    two.variants = {{"Main", {}}, {"Variant 2", {}}};
-                    two.current = "Variant 2";
-                    alone.show(two, false);
-                };
-                alone.choose = [&](const std::string&) { ++chosen; };
-                const auto click = [&](int clicks) {
-                    const juce::Point<float> at(4.0f, 9.0f);
-                    const auto now = juce::Time::getCurrentTime();
-                    alone.mouseUp({juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 1.0f,
-                                   0.0f, 0.0f, 0.0f, 0.0f, &alone, &alone, now, at, now, clicks, false});
-                };
-                click(1);
-                click(2);
-                require(made == 1 && chosen == 0, "A double click on the plus left the new variant");
-                click(1);
-                require(chosen == 1, "The arrow stopped working after the plus");
+                VersionHistory one;
+                one.variants = {{"Main", {}}};
+                one.current = "Main";
+                alone.show(one, false);
+                require(!alone.isVisible(), "A song with one variant shows a switch"); // UX-011
+                one.variants.push_back({"Variant 2", {}});
+                alone.show(one, false);
+                require(alone.isVisible(), "A song with two variants shows no switch");
             }
             pressed(song_switch.getWidth() - 4);
             require(current() == "Sparse" && state.step_name(false) == "Variant: Sparse", "The next arrow did not change the variant");
@@ -3446,7 +3432,7 @@ bool Workspace::verify(const juce::File& folder) {
             arrangement.reveal(band);
             arrangement.set_track_height(band, 48);
             arrangement.reveal(band);
-            require(arrangement.track_plus(index()) && !arrangement.track_switch(index()), "A track with one version does not show only a plus");
+            require(!arrangement.track_switch(index()), "A track with one version shows a switch");
             const auto press = [&](juce::Point<int> at) {
                 arrangement.mouseDown(mouse(arrangement, at));
                 arrangement.mouseUp(mouse(arrangement, at));
@@ -3481,11 +3467,9 @@ bool Workspace::verify(const juce::File& folder) {
             // The whole track, which the header shows.
             state.selection.choose(band, {}, false);
             state.publish();
-            const auto plus = arrangement.track_plus(index());
-            require(plus.has_value(), "A track with a variant of a part has no plus");
-            press(plus->getCentre());
+            arrangement.try_variant(whole_track(band));
             const auto header = arrangement.track_switch(index());
-            require(header && state.view.project->part_variants.size() == 2, "The plus did not try a variant of the track");
+            require(header && state.view.project->part_variants.size() == 2, "The track shows no switch for its new variant");
             press({header->getX() + 4, header->getCentreY()});
             require(std::ranges::all_of(state.view.project->parts, [](const Part& each) { return !each.active.value; }) && track().clips.size() == 2,
                     "The header did not choose Original on the whole track");
@@ -3493,7 +3477,7 @@ bool Workspace::verify(const juce::File& folder) {
             require(image(*this, run.getChildFile("track-variant.png"), 1.0f), "Cannot capture a track with a variant");
             const Command away = PutAwayVariant{state.view.project->part_variants.back().id, true};
             state.commit(std::span(&away, 1), state.view.revision);
-            require(!arrangement.track_switch(index()) && arrangement.track_plus(index()), "A variant that was put away is still offered");
+            require(!arrangement.track_switch(index()), "A variant that was put away is still offered");
             while (state.view.project->tracks != before->tracks || !state.view.project->parts.empty()) dispatch(undo);
             arrangement.timeline = view;
             arrangement.automation = automation;
@@ -3518,12 +3502,11 @@ bool Workspace::verify(const juce::File& folder) {
             arrangement.time_selection.reset();
             state.selection.pattern = beat;
             state.publish();
-            const auto plus = arrangement.section_plus(marker());
-            require(plus && !arrangement.section_switch(marker()), "A section with one version does not show only a plus");
-            press(plus->getCentre());
+            require(!arrangement.section_switch(marker()), "A section with one version shows a switch");
+            arrangement.try_variant(place_of(marker()));
             const auto place = arrangement.section_switch(marker());
             require(place && state.view.project->part_variants.back().name == "Drop 2" && choice().active == state.view.project->part_variants.back().id,
-                    "The plus did not try a variant of the section");
+                    "The section shows no switch for its new variant");
             require(marker().start == Tick{7680} && state.view.project->parts.size() == state.view.project->tracks.size() + 1,
                     "The variant of the section does not cover every track and the pattern row");
             const auto variant = *choice().active;
@@ -3561,6 +3544,92 @@ bool Workspace::verify(const juce::File& folder) {
             arrangement.timeline = view;
         }
         {
+            // UX-011: a strip shows what is in use. The rest comes back when it is selected or pinned, in the same place.
+            const auto before = state.view.project;
+            const bool full = show_mixer;
+            if (!show_mixer) dispatch(mixer_view);
+            const TrackId calm{state.commit({AddTrack{"Calm"}}).front()}, chosen{state.commit({AddTrack{"Chosen"}}).front()};
+            const auto choose = [&](TrackId id) {
+                state.selection.choose(id, {}, false);
+                state.publish();
+            };
+            choose(chosen);
+            const auto strip = [&](const juce::String& name) {
+                juce::Component* found{};
+                const auto search = [&](const auto& self, juce::Component& parent) -> void {
+                    for (auto* child : parent.getChildren()) {
+                        if (auto* button = dynamic_cast<juce::TextButton*>(child); button && button->getTitle().endsWith(name)) found = &parent;
+                        self(self, *child);
+                    }
+                };
+                search(search, mixer);
+                require(found, "A track has no strip");
+                return found;
+            };
+            const auto shows = [&](const juce::String& name) {
+                std::array<bool, 3> shown{};
+                for (auto* child : strip(name)->getChildren()) {
+                    if (dynamic_cast<ChainButton*>(child)) shown[0] = child->isVisible();
+                    if (child->getTitle().startsWith("Output: ")) shown[1] = child->isVisible();
+                    if (child->getTitle() == "Invert polarity") shown[2] = child->isVisible();
+                }
+                return shown;
+            };
+            using Shown = std::array<bool, 3>;
+            require(shows("Calm") == Shown{} && shows("Chosen") == Shown{true, true, true}, "Only the selected strip should show every control");
+            require(image(*this, run.getChildFile("mixer-calm.png"), 2.0f), "Cannot capture the calm mixer");
+            auto* polarity = control<juce::Button>(*strip("Calm"), "Invert polarity");
+            const auto place = polarity->getBounds();
+            choose(calm);
+            require(shows("Calm") == Shown{true, true, true} && polarity->getBounds() == place, "A selected strip does not show its controls in place");
+            choose(chosen);
+            state.commit({AddInsert{calm.value, "kj.filter", 0}});
+            require(shows("Calm") == Shown{true, false, false}, "A strip hides the effects that it has");
+            {
+                state.commit({SetTrackPolarity{calm, true}});
+                const auto bus = GroupId{state.commit({AddGroup{"Bus"}}).front()};
+                state.commit({SetOutput{calm, bus}});
+                require(shows("Calm") == Shown{true, true, true}, "A strip hides an output or a polarity that differs from the usual");
+                dispatch(undo);
+                dispatch(undo);
+                dispatch(undo);
+                dispatch(undo);
+            }
+            require(shows("Calm") == Shown{}, "A strip shows controls that are not in use");
+            mixer.set_always({true, true, true, true});
+            require(shows("Calm") == Shown{true, true, true}, "Pinned controls are not shown");
+            require(Mixer::AlwaysShown::from(mixer.always_shown().bits()).bits() == 15, "The pinned controls are not kept");
+            mixer.set_always({});
+            // One window has every setting of a channel: a track, a group and the master.
+            const auto look = [&](std::uint64_t channel, const juce::String& file) {
+                show_channel(channel);
+                require(channel_view && channel_panel.isVisible() && getLocalBounds().contains(channel_panel.getBounds()), "The window of a channel does not fit");
+                require(image(channel_panel, run.getChildFile(file), 2.0f), "Cannot capture the window of a channel");
+            };
+            look(calm.value, "channel-track.png");
+            require(control<juce::ComboBox>(*channel_view, "Output destination")->isVisible() && !control<juce::ComboBox>(*channel_view, "Signal path")->isVisible(),
+                    "The window of a track misses its routing or can turn to another track");
+            auto* pan = control<juce::Slider>(*channel_view, "Track pan");
+            pan->setValue(-25, juce::sendNotificationSync);
+            const auto panned = [&] { return std::ranges::find(state.view.project->tracks, calm, &Track::id)->mix.pan; };
+            require(panned() == -250 && channel_view->channel == calm.value, "The window of a channel does not change its track");
+            state.commit({AddInsert{calm.value, "kj.filter", 0}});
+            require(channel_view->chain.title().endsWith("Calm"), "The window of a channel shows another chain");
+            look(calm.value, "channel-track-effect.png");
+            dispatch(undo);
+            dispatch(undo);
+            require(panned() == 0 && std::abs(control<juce::Slider>(*channel_view, "Track pan")->getValue()) < 0.001, "Undo does not reach the window of a channel");
+            const auto bus = state.commit({AddGroup{"Bus"}}).front();
+            look(bus, "channel-group.png");
+            dispatch(undo);
+            require(!channel_view && !channel_panel.isVisible(), "The window stays open for a channel that is gone");
+            look(0, "channel-master.png");
+            channel_panel.dismissed();
+            require(!channel_view, "The window of a channel does not close");
+            while (state.view.project->tracks != before->tracks) dispatch(undo);
+            if (show_mixer != full) dispatch(mixer_view);
+        }
+        {
             // VARIANT-002 (ADR-128): each strip, the master and the whole mix have the switch for their sound.
             const auto before = state.view.project;
             if (!show_mixer) dispatch(mixer_view);
@@ -3571,7 +3640,7 @@ bool Workspace::verify(const juce::File& folder) {
             state.publish();
             const auto track = [&]() -> const Track& { return *std::ranges::find(state.view.project->tracks, voice, &Track::id); };
             const auto key = [&](char value, int modifiers = 0) { return keyPressed(juce::KeyPress(value, modifiers, 0)); };
-            const auto switch_of = [&](std::optional<std::uint64_t> channel) {
+            const auto shown_switch = [&](std::optional<std::uint64_t> channel) {
                 SoundSwitch* found{};
                 const auto search = [&](const auto& self, juce::Component& parent) -> void {
                     for (auto* child : parent.getChildren()) {
@@ -3580,14 +3649,17 @@ bool Workspace::verify(const juce::File& folder) {
                     }
                 };
                 search(search, mixer);
+                return found;
+            };
+            const auto switch_of = [&](std::optional<std::uint64_t> channel) {
+                auto* found = shown_switch(channel);
                 require(found, "A channel has no switch for its sound");
                 return found;
             };
             const auto press = [&](SoundSwitch& control, int x) {
                 control.mouseUp(mouse(control, {x, control.getHeight() / 2}));
             };
-            require(!switch_of(voice.value)->several() && !switch_of(0)->several() && !switch_of(std::nullopt)->several(),
-                    "A channel with one sound does not show only a plus");
+            require(!shown_switch(voice.value) && !shown_switch(0) && !shown_switch(std::nullopt), "A channel with one sound shows a switch");
             require(key('v') && switch_of(voice.value)->several() && track().mix.gain == -300, "V did not try a sound of the channel");
             const auto sound = state.view.project->sounds.front().active;
             state.commit({SetTrackGain{voice, 200}});
@@ -3628,7 +3700,7 @@ bool Workspace::verify(const juce::File& folder) {
                 require(track().mix.gain == 200, "The sound did not return");
             }
             // The mix plays Original everywhere but here. That mix gets a name before the new one.
-            press(*switch_of(std::nullopt), 8);
+            mixer.try_sound(std::nullopt);
             auto* whole = switch_of(std::nullopt);
             const auto mixes = sound_choice(*state.view.project, std::nullopt);
             require(whole->several() && mixes.offered.size() == 3 && mixes.index() == 2 && track().mix.gain == 200, "The mix that played was not kept");

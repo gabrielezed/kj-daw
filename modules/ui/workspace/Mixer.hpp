@@ -8,6 +8,7 @@
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
 #include "../transport/Transport.hpp"
+#include "FxChain.hpp"
 #include "KeptTime.hpp"
 #include "SignalPath.hpp"
 #include "SoundSwitch.hpp"
@@ -17,12 +18,23 @@
 namespace kj::ui {
 
 class Mixer final : public juce::Component {
+public:
+    // Controls that every strip shows also at rest. Otherwise a strip shows what is in use or differs from the usual state,
+    // and the rest while the mouse is over it or it is selected (UX-011).
+    struct AlwaysShown {
+        bool effects{}, output{}, polarity{}, pan{};
+        int bits() const { return effects | output << 1 | polarity << 2 | pan << 3; }
+        static AlwaysShown from(int bits) { return {(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0}; }
+    };
+
+private:
     // Names where a channel plays, and leads to that strip.
     struct RouteLink final : juce::Button {
         explicit RouteLink(Theme& appearance) : Button("Output"), theme(appearance) { setWantsKeyboardFocus(true); }
         void paintButton(juce::Graphics& g, bool hover, bool) override {
             const bool lit = isEnabled() && (hover || hasKeyboardFocus(false));
-            ui::text(g, "OUT  " + target, getLocalBounds(), lit ? theme.colors.accent : theme.colors.ink, 12, true, juce::Justification::centred);
+            ui::text(g, juce::String::charToString(0x2192) + " " + target, getLocalBounds(), lit ? theme.colors.accent : isEnabled() ? theme.colors.ink : theme.colors.muted, 12,
+                     isEnabled(), juce::Justification::centred);
         }
         void show(const juce::String& name, bool leads) {
             target = name;
@@ -38,9 +50,12 @@ class Mixer final : public juce::Component {
 
     class Strip final : public juce::Component {
     public:
-        Strip(Mixer& workspace, TrackId track, GroupId bus = {}) : id(track), group(bus), mixer(workspace), is_group(bus.value != 0), route(workspace.theme),
+        // A `whole` strip, as in the window of a channel, always shows everything.
+        Strip(Mixer& workspace, TrackId track, GroupId bus = {}, bool whole = false) : id(track), group(bus), mixer(workspace), is_group(bus.value != 0),
+            complete(whole), route(workspace.theme),
             sound(workspace.theme, bus.value ? bus.value : track.value),
             polarity(workspace.theme, juce::String::charToString(0x00d8), "Invert the polarity of the track before its effects, for example of a microphone that thins out the others") {
+            addMouseListener(&watch, true);
             addAndMakeVisible(name);
             // Channel 0 is the master bus.
             fx.onClick = [this] {
@@ -68,9 +83,8 @@ class Mixer final : public juce::Component {
             name.setVisible(!is_master);
             route.onClick = [this] { mixer.go_to(target); };
             addChildComponent(route);
-            route.setVisible(!is_master);
             mixer.connect(sound);
-            addAndMakeVisible(sound);
+            addChildComponent(sound);
             if (is_master) {
                 mixer.connect(mix_sound);
                 addChildComponent(mix_sound);
@@ -129,6 +143,8 @@ class Mixer final : public juce::Component {
             polarity.onClick = [this] { mixer.commit(SetTrackPolarity{id, polarity.getToggleState()}, mixer.state.view.revision); };
             for (juce::Component* control : std::array<juce::Component*, 5>{&instrument, &pan, &mute, &solo, &polarity})
                 addAndMakeVisible(control);
+            mute.setTitle("Mute");
+            solo.setTitle("Solo");
         }
 
         ~Strip() override {
@@ -146,7 +162,7 @@ class Mixer final : public juce::Component {
         void title(const juce::String& full) {
             name.setButtonText(full.length() > 12 ? full.substring(0, 10) + ".." : full);
             name.setTitle(full);
-            name.setTooltip(full);
+            name.setTooltip(full + "\nDouble-click for every setting of the channel. Right-click for more.");
         }
 
         void refresh_group(const Group& item) {
@@ -154,13 +170,14 @@ class Mixer final : public juce::Component {
             describe(item.inserts, item.effects_bypass, {});
             find_lanes(item.automation);
             show_sound();
-            name.setToggleState(mixer.path.group() == group, juce::dontSendNotification);
+            name.setToggleState(!complete && mixer.path.group() == group, juce::dontSendNotification);
             if (!gain_gesture) gain.setValue(item.gain / 100.0, juce::dontSendNotification);
+            show_controls();
         }
 
         void refresh(const Track* track, int master_gain) {
             title(track ? juce::String(track->name) : "Master");
-            name.setToggleState(track && !mixer.path.group().value && mixer.state.selection.track == id, juce::dontSendNotification);
+            name.setToggleState(!complete && track && !mixer.path.group().value && mixer.state.selection.track == id, juce::dontSendNotification);
             if (!gain_gesture)
                 gain.setValue((track ? track->mix.gain : master_gain) / 100.0, juce::dontSendNotification);
             if (!track) describe(mixer.state.view.project->master_inserts, mixer.state.view.project->master_effects_bypass, {});
@@ -175,6 +192,7 @@ class Mixer final : public juce::Component {
                 solo.setToggleState(track->mix.solo, juce::dontSendNotification);
                 show_sends(*track);
             }
+            show_controls();
             repaint();
         }
 
@@ -186,7 +204,6 @@ class Mixer final : public juce::Component {
             sound.show(project, main ? juce::String("the master") : name.getTitle(), heard(sound));
             if (!main) return;
             mix_sound.show(project, "the whole mix", heard(mix_sound));
-            mix_sound.setVisible(!project.tracks.empty() || !project.groups.empty());
         }
 
         void show_sends(const Track& track) {
@@ -232,6 +249,7 @@ class Mixer final : public juce::Component {
             inserts = "FX   " + juce::String(static_cast<int>(enabled)) + " / " + juce::String(static_cast<int>(chain.size()));
             fx.setButtonText(chain.empty() ? juce::String("FX") : inserts);
             fx.show(chain, bypass);
+            has_effects = !chain.empty() || bypass;
             power.show(id.value || is_group ? name.getTitle() : juce::String("Master"), chain, bypass);
             place_fx();
         }
@@ -255,8 +273,7 @@ class Mixer final : public juce::Component {
             fx_row = area.removeFromTop(24);
             place_fx();
             if (mix_sound.isVisible())
-                mix_sound.setBounds(mix_sound.several() ? instrument.getBounds().removeFromBottom(VariantSwitch::height)
-                                                        : instrument.getBounds().removeFromBottom(VariantSwitch::height).withSizeKeepingCentre(16, VariantSwitch::height));
+                mix_sound.setBounds(instrument.getBounds().removeFromBottom(VariantSwitch::height));
             auto output = area.removeFromTop(22).withHeight(20);
             if (sound_line) {
                 const auto line = area.removeFromTop(sound_height).withHeight(VariantSwitch::height);
@@ -265,9 +282,8 @@ class Mixer final : public juce::Component {
             // A strip without room for the line shows the switch in place of the output, which the signal path has too.
             covers_output = sound.several() && !sound_line;
             if (covers_output) sound.setBounds(output.withSizeKeepingCentre(output.getWidth(), VariantSwitch::height));
-            else if (!sound.several()) sound.setBounds(output.removeFromRight(16).withSizeKeepingCentre(16, VariantSwitch::height));
-            route.setVisible(!covers_output && (id.value || is_group));
             route.setBounds(output);
+            show_controls();
             auto switches = area.removeFromTop(26);
             mute.setBounds(switches.removeFromLeft(switches.getWidth() / 2).reduced(1, 0));
             solo.setBounds(switches.reduced(1, 0));
@@ -331,16 +347,15 @@ class Mixer final : public juce::Component {
             const auto line = [&](const juce::String& value, int y, juce::Colour ink) {
                 text(g, value, {4, y, getWidth() - 8, 20}, ink, 12, true, juce::Justification::centred);
             };
-            if (master_strip || is_group) line(master_strip ? "MAIN" : "BUS", 4, p.muted);
-            else text(g, "CH " + juce::String(static_cast<juce::int64>(id.value)), {32, 4, getWidth() - 32 - (automated.isVisible() ? 25 : 4), 20},
+            if (is_group) line("BUS", 4, p.muted);
+            else if (!master_strip) text(g, juce::String(static_cast<juce::int64>(id.value)), {32, 4, getWidth() - 64, 20},
                       p.muted, 12, true, juce::Justification::centred);
             if (master_strip) line("Master", 27, p.ink);
             if (mix_sound.isVisible()) text(g, "WHOLE MIX", instrument.getBounds().withHeight(10), p.muted, 10, true, juce::Justification::centred);
-            if (master_strip) { if (!covers_output) line("STEREO", 106, p.muted); }
-            else if (!is_group && pan.isVisible())
+            if (!is_group && pan.isVisible() && (pan_lane || revealed))
                 text(g, pan_lane ? "A " + pan.getTextFromValue(automation_value(*pan_lane, playhead) / 10.0) : juce::String("PAN"), compact ? pan_label.withTrimmedRight(pan_label.getWidth() / 2) : pan_label,
                      pan_lane ? p.accent : p.muted, 10, true, juce::Justification::centred);
-            if (compact) text(g, "VOL", gain_label, p.muted, 10, true, juce::Justification::centred);
+            if (compact && revealed) text(g, "VOL", gain_label, p.muted, 10, true, juce::Justification::centred);
             if (hidden_sends) text(g, "+" + juce::String(hidden_sends) + (hidden_sends == 1 ? " SEND" : " SENDS"),
                                    send_area.withTop(send_area.getBottom() - SendRow::strip_height), p.muted, 10, true, juce::Justification::centred);
             const auto high_water = std::max(held.left, held.right);
@@ -351,7 +366,7 @@ class Mixer final : public juce::Component {
                 text(g, level < min_gain / 100.0 ? juce::String("-inf dB") : juce::String(level, 1) + " dB",
                      pan_label.translated(0, 14).withHeight(18), p.accent, 13, true, juce::Justification::centred);
             }
-            line(overload ? "CLIP" : high_water > 0.001f ? juce::String(20 * std::log10(high_water), 1) + " dB" : "-inf dB",
+            line(overload ? "CLIP" : high_water > 0.001f ? juce::String(20 * std::log10(high_water), 1) + " dB" : juce::String(),
                  peak_label.getY(), overload ? p.danger : p.muted);
             const auto display = [&](float level, float high, juce::Rectangle<int> r) {
                 const auto db = level > 0 ? 20 * std::log10(level) : -60.0f;
@@ -389,7 +404,8 @@ class Mixer final : public juce::Component {
 
         // How much CPU a button's devices use, as a line along its lower edge.
         void paint_load(juce::Graphics& g, const juce::Button& button, const std::optional<float>& share) const {
-            if (!share || !button.isVisible()) return;
+            // At rest only a device that takes much of the time shows it.
+            if (!share || !button.isVisible() || (!revealed && *share < 0.5f)) return;
             const auto& colors = mixer.theme.colors;
             // Below the descenders of the text.
             const auto line = button.getBounds().toFloat().reduced(6.0f, 1.0f).removeFromBottom(2.0f);
@@ -427,12 +443,77 @@ class Mixer final : public juce::Component {
             repaint();
         }
 
+        // What a strip hides at rest keeps its place, so that nothing moves under the mouse.
+        void show_controls() {
+            const auto& always = mixer.always;
+            const bool usual = id.value == 0 && !is_group;
+            const bool reveal = complete || isMouseOverOrDragging(true) || hasKeyboardFocus(true) || name.getToggleState();
+            const bool changed = std::exchange(revealed, reveal) != reveal;
+            fx.setVisible(reveal || always.effects || has_effects);
+            route.setVisible(!usual && !covers_output && (reveal || always.output || target.value));
+            if (!usual && !is_group) polarity.setVisible(reveal || always.polarity || polarity.getToggleState());
+            style();
+            if (changed) repaint();
+        }
+        void lookAndFeelChanged() override { style(); }
+        void focusOfChildComponentChanged(FocusChangeType) override { show_controls(); }
+
         const TrackId id;
         const GroupId group;
 
     private:
+        // Sees the mouse over the strip and its controls. It is apart from the strip, which would hear its own events twice.
+        struct Watch final : juce::MouseListener {
+            explicit Watch(Strip& owner) : strip(owner) {}
+            void mouseEnter(const juce::MouseEvent&) override { strip.show_controls(); }
+            void mouseExit(const juce::MouseEvent&) override { strip.show_controls(); }
+            void mouseUp(const juce::MouseEvent& e) override {
+                strip.show_controls();
+                if (e.mods.isPopupMenu() && heads(e) && e.mouseWasClicked() && !strip.complete) strip.mixer.channel_menu(strip.channel(), strip);
+            }
+            void mouseDoubleClick(const juce::MouseEvent& e) override {
+                if (!e.mods.isPopupMenu() && heads(e) && !strip.complete && strip.mixer.open_channel) strip.mixer.open_channel(strip.channel());
+            }
+            // The name and the free places of the strip, but no other control.
+            bool heads(const juce::MouseEvent& e) const { return e.eventComponent == &strip || e.eventComponent == &strip.name; }
+            Strip& strip;
+        } watch{*this};
+        std::uint64_t channel() const { return is_group ? group.value : id.value; }
+
+        // At rest the captions are plain text. The colors of a theme are not copied before they change.
+        void style() {
+            const auto& p = mixer.theme.colors;
+            const auto paint = [](auto& control, int role, juce::Colour colour) {
+                if (!control.isColourSpecified(role) || control.findColour(role) != colour) control.setColour(role, colour);
+            };
+            const auto clear = juce::Colours::transparentBlack;
+            for (auto* button : {&name, &automated}) {
+                paint(*button, juce::TextButton::buttonColourId, clear);
+                paint(*button, juce::TextButton::buttonOnColourId, clear);
+            }
+            paint(name, juce::TextButton::textColourOnId, p.ink);
+            paint(automated, juce::TextButton::textColourOnId, p.accent);
+            paint(instrument, juce::TextButton::buttonColourId, revealed ? p.grid : clear);
+            paint(instrument, juce::TextButton::textColourOffId, revealed ? p.ink : p.muted);
+            // The lamp beside it says that the chain plays.
+            paint(fx, juce::TextButton::buttonOnColourId, p.grid);
+            paint(fx, juce::TextButton::textColourOnId, p.ink);
+            for (auto* knob : {&gain, &pan}) {
+                if (knob == &gain && !compact) {
+                    for (const int role : {juce::Slider::textBoxTextColourId, juce::Slider::textBoxBackgroundColourId, juce::Slider::textBoxOutlineColourId})
+                        if (knob->isColourSpecified(role)) knob->removeColour(role);
+                    continue;
+                }
+                const bool usual = knob == &pan && !pan_lane && pan.getValue() == 0 && !mixer.always.pan;
+                paint(*knob, juce::Slider::textBoxTextColourId, revealed || !usual ? p.ink : clear);
+                paint(*knob, juce::Slider::textBoxBackgroundColourId, revealed ? p.well : clear);
+                paint(*knob, juce::Slider::textBoxOutlineColourId, revealed ? p.line : clear);
+            }
+        }
+
         Mixer& mixer;
-        const bool is_group;
+        const bool is_group, complete;
+        bool revealed{}, has_effects{};
         GroupId target{}; // The group or parent track that this channel plays into, or none for the master.
         RouteLink route;
         SoundSwitch sound;
@@ -442,7 +523,7 @@ class Mixer final : public juce::Component {
         ChainButton fx{mixer.theme};
         ChainPower power{mixer.theme};
         juce::Rectangle<int> fx_row;
-        juce::TextButton name, instrument, mute{"Mute"}, solo{"Solo"}, automated{"A"};
+        juce::TextButton name, instrument, mute{"M"}, solo{"S"}, automated{"A"};
         LampButton polarity;
         juce::Slider gain{juce::Slider::LinearVertical, juce::Slider::TextBoxBelow},
             pan{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxRight};
@@ -532,6 +613,77 @@ class Mixer final : public juce::Component {
     };
 
 public:
+    // UX-011: every setting of one channel, for a window. The strip, the output and sends, and the whole FX chain.
+    class Channel final : public juce::Component {
+    public:
+        Channel(Mixer& owner, std::uint64_t id) : channel(id), chain(owner.state, owner.theme), mixer(owner),
+            strip(owner, owner.is_group(id) ? TrackId{} : TrackId{id}, owner.is_group(id) ? GroupId{id} : GroupId{}, true), routing(owner.state, owner.theme, TrackId{id}) {
+            addAndMakeVisible(strip);
+            const bool track = id && !owner.is_group(id);
+            routing.apply = [this](Command command, Revision base) { mixer.commit(std::move(command), base); };
+            routing.preview = [this](const Command* command) { if (mixer.preview) mixer.preview(command); };
+            addChildComponent(routing);
+            routing.setVisible(track);
+            addAndMakeVisible(chain);
+            chain.show(id);
+            for (auto* button : {&rename, &input, &roles}) { addChildComponent(button); button->setVisible(track); }
+            for (auto* button : {&automation, &sound}) addAndMakeVisible(button);
+            rename.onClick = [this] { mixer.rename_track(TrackId{channel}); };
+            input.onClick = [this] { if (mixer.choose_input) mixer.choose_input(TrackId{channel}, input); };
+            input.setTooltip("The audio input that this track records, and its monitoring");
+            roles.onClick = [this] { if (mixer.show_roles) mixer.show_roles(TrackId{channel}); };
+            automation.onClick = [this] { if (mixer.show_automation) mixer.show_automation(channel); };
+            sound.onClick = [this] { mixer.try_sound(channel); };
+            sound.setTooltip("Try another sound for this channel, with its fader, effects and automation. What you hear now stays as it is, and you go on with a copy.");
+            setSize(strip_width + chain.getWidth(), button_height + (track ? routing_height : 0) + chain.getHeight());
+        }
+        // Returns false once the channel no longer exists.
+        bool refresh() {
+            const auto& project = *mixer.state.view.project;
+            if (mixer.is_group(channel)) strip.refresh_group(*std::ranges::find(project.groups, GroupId{channel}, &Group::id));
+            else if (!channel) strip.refresh(nullptr, project.master_gain);
+            else if (const auto track = std::ranges::find(project.tracks, TrackId{channel}, &Track::id); track != project.tracks.end()) {
+                strip.refresh(&*track, 0);
+                routing.refresh();
+            } else return false;
+            strip.set_lines(0, strip.has_sounds());
+            return chain.refresh();
+        }
+        void tick(const Transport& transport) {
+            strip.tick(transport);
+            chain.refresh_timing();
+        }
+        void resized() override {
+            auto area = getLocalBounds();
+            strip.setBounds(area.removeFromLeft(strip_width));
+            auto buttons = area.removeFromTop(button_height).reduced(10, 4);
+            const auto count = rename.isVisible() ? 5 : 2;
+            const auto width = buttons.getWidth() / count;
+            for (auto* button : {&rename, &input, &automation, &roles, &sound})
+                if (button->isVisible()) button->setBounds(buttons.removeFromLeft(width).reduced(2, 0));
+            if (routing.isVisible()) routing.setBounds(area.removeFromTop(routing_height));
+            chain.setBounds(area);
+        }
+        void paint(juce::Graphics& g) override { g.fillAll(mixer.theme.colors.panel); }
+
+        const std::uint64_t channel;
+        FxChain chain;
+
+    private:
+        static constexpr int strip_width = 112, button_height = 36, routing_height = 136;
+        Mixer& mixer;
+        Strip strip;
+        SignalPath routing;
+        juce::TextButton rename{"Rename..."}, input{"Input..."}, automation{"Automation"}, roles{"Roles..."}, sound{"New Sound"};
+    };
+
+    void set_always(AlwaysShown value) {
+        always = value;
+        for (const auto* bank : {&strips, &groups}) for (const auto& strip : *bank) strip->show_controls();
+        master.show_controls();
+    }
+    AlwaysShown always_shown() const { return always; }
+
     Mixer(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
         setTitle("Mixer");
         scroll.setTitle("Mixer tracks");
@@ -776,13 +928,16 @@ public:
     std::function<void(VariantId)> keep_audio, hear_kept; // The render of a version.
     std::function<void(const SoundPlace&)> send_changes; // What changed in the sound that plays, to other versions.
     std::function<void(TrackId)> edit_instrument;
-    std::function<void(std::uint64_t)> open_fx;
+    std::function<void(std::uint64_t)> open_fx, open_channel; // A track, a group or 0 for the master.
+    std::function<void(TrackId, juce::Component&)> choose_input;
+    std::function<void(TrackId)> show_roles;
     std::function<void(std::uint64_t)> show_automation; // A track, a group or 0 for the master.
     std::function<void(const juce::String&)> report;
     std::function<void(const juce::String&)> notice; // What was done, without asking for attention.
     std::function<void(const Command*)> preview; // The level being dragged, or null when the gesture ends.
 
 private:
+    AlwaysShown always;
     int width{96};
     bool docked{};
     WorkspaceState& state;
@@ -794,9 +949,30 @@ private:
     Strip master{*this, {}};
     std::vector<std::unique_ptr<Strip>> strips, groups;
 
+    bool is_group(std::uint64_t channel) const {
+        return channel && std::ranges::find(state.view.project->groups, GroupId{channel}, &Group::id) != state.view.project->groups.end();
+    }
+    void channel_menu(std::uint64_t channel, juce::Component& at) {
+        const auto& project = *state.view.project;
+        juce::PopupMenu m;
+        m.addItem("Channel...    Ctrl+Alt+C", static_cast<bool>(open_channel), false, [this, channel] { open_channel(channel); });
+        m.addItem("FX Chain...", static_cast<bool>(open_fx), false, [this, channel] { open_fx(channel); });
+        m.addSeparator();
+        m.addSubMenu("Sound", sound_menu(channel, sound_choice(project, channel)));
+        if (!channel) m.addSubMenu("Whole Mix", sound_menu(std::nullopt, sound_choice(project, std::nullopt)));
+        m.showMenuAsync(juce::PopupMenu::Options().withMousePosition().withDeletionCheck(at));
+    }
+    void rename_track(TrackId id) {
+        const auto found = std::ranges::find(state.view.project->tracks, id, &Track::id);
+        if (found == state.view.project->tracks.end()) return;
+        ask_text(*this, theme, "Rename Track", {}, "Name", juce::String::fromUTF8(found->name.c_str()),
+                 [guard = juce::Component::SafePointer<Mixer>(this), id, now = found->name, generation = state.generation](const std::string& to) {
+                     if (guard && guard->state.generation == generation && !to.empty() && to != now) guard->commit(RenameTrack{id, to}, guard->state.view.revision);
+                 });
+    }
+
     void connect(SoundSwitch& control) {
         const auto place = control.channel;
-        control.create = [this, place] { try_sound(place); };
         control.choose = [this, place](VariantId variant) { choose_sound(place, variant); };
         control.build_menu = [this, place](const VariantChoice& choice) { return sound_menu(place, choice); };
     }

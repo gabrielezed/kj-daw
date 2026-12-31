@@ -105,7 +105,7 @@ public:
     std::function<void()> split;
     std::function<void()> show_relations; // Of the selected track.
     std::function<void(TrackId, bool items)> render_audio; // The whole track, or its selected clips and items.
-    std::function<void(std::uint64_t)> open_fx;
+    std::function<void(std::uint64_t)> open_fx, open_channel;
     // AUDIO-005: arms a track, or opens the list of inputs when it has none or `list` asks for it.
     std::function<void(TrackId, bool list, juce::Component& at)> arm_track;
     std::function<float(unsigned)> input_level; // Of an input, counted from one.
@@ -376,7 +376,7 @@ public:
                      lane_height < 28 ? 12 : 14, true);
             const auto variants = track_switch(i);
             const bool covered = variants && variants->getY() < y + 42; // The switch takes the line of the label on a low track.
-            const auto label_width = header_width - 177 - indent - (track_plus(i) ? 18 : 0);
+            const auto label_width = header_width - 177 - indent;
             if (lane_height >= 40 && track.input.first) {
                 if (!covered) text(g, input_label(track.input) + (track.input.monitor ? "  MON" : ""), {35 + indent, y + 25, std::min(76, label_width), 17}, p.muted, 12);
                 paint_input(g, track.input, {35 + indent, y + 42, 63, 5});
@@ -2027,11 +2027,9 @@ public:
     std::optional<VariantPlace> selected_place() const;
     std::optional<VariantPlace> version_place() const;
     std::optional<juce::Rectangle<int>> track_switch(int index) const;
-    std::optional<juce::Rectangle<int>> track_plus(int index) const;
     std::optional<juce::Rectangle<int>> part_switch(const Part&, int index) const;
     std::optional<juce::Rectangle<int>> row_switch(const Part&) const; // The pattern row.
     std::optional<juce::Rectangle<int>> section_switch(const Marker&) const;
-    std::optional<juce::Rectangle<int>> section_plus(const Marker&) const;
     void try_variant();
     void try_variant(const VariantPlace&);
     void choose_variant(const VariantPlace&, VariantId);
@@ -2107,12 +2105,10 @@ private:
     struct SwitchHit {
         VariantPlace place;
         VariantSwitch::Part part;
-        bool plus;
         bool operator==(const SwitchHit&) const = default;
     };
     std::optional<SwitchHit> variant_hover;
     std::optional<VariantPlace> chosen_place; // The last place that was switched, until the user points elsewhere.
-    bool tried{};
     juce::String variant_label(const VariantChoice&, int room, bool original) const;
     std::optional<SwitchHit> variant_switch_at(juce::Point<int>) const;
     void paint_track_switch(juce::Graphics&, const Palette&, int index) const;
@@ -2258,6 +2254,7 @@ private:
             if (item != tracks.end() && item->parent.value) m.addItem(10, "Move to Top Level");
             if (item != tracks.end() && !item->regions.empty()) m.addItem(9, "Remove Audio from Track");
             m.addItem(12, "Render to Audio...", static_cast<bool>(render_audio));
+            m.addItem(15, "Channel...    Ctrl+Alt+C", static_cast<bool>(open_channel));
             m.addItem(5, "Track Properties...");
             m.addItem(14, "New Variant    V");
             if (const auto place = whole_track(track); !choice_at(*state.view.project, place).away.empty()) m.addSubMenu("Variants Put Away", away_menu(place));
@@ -2296,6 +2293,7 @@ private:
                 else if (result == 11 && guard->split) guard->split();
                 else if (result == 12 && guard->render_audio) guard->render_audio(track, clip.value != 0);
                 else if (result == 14) guard->try_variant();
+                else if (result == 15 && guard->open_channel) guard->open_channel(track.value);
                 else if (result == 13 && guard->show_relations) {
                     w.selection.choose(track, {}, false);
                     w.publish();

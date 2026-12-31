@@ -36,6 +36,7 @@ class SignalPath final : public juce::Component {
     SlotId slot{};
     Revision base{};
     std::uint64_t generation{}, owner{};
+    const std::optional<TrackId> only; // Shows the output and sends of this track alone, whatever is selected.
     static constexpr auto quiet = juce::dontSendNotification;
 
     void submit(Command cmd) {
@@ -61,7 +62,7 @@ public:
     std::function<void(Command, Revision)> apply;
     std::function<void()> changed;
     std::function<void(const Command*)> preview;
-    SignalPath(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
+    SignalPath(WorkspaceState& workspace, Theme& appearance, std::optional<TrackId> routing_of = {}) : state(workspace), theme(appearance), only(routing_of) {
         for (auto* child : std::array<juce::Component*, 15>{&channel, &output, &add_send, &heading, &chain_title, &effects,
              &add, &remove, &bypass, &drop, &parameter, &out_label, &send_title, &send_scroll, &control})
             addAndMakeVisible(child);
@@ -130,6 +131,9 @@ public:
         drop.onClick = [this] { submit(RemoveInsert{owner, slot}); };
         bypass.onClick = [this] { submit(BypassInsert{owner, slot, !bypass.getToggleState()}); };
         parameter.onValueChange = [this] { if (!drag) submit(SetInsert{owner, slot, static_cast<int>(parameter.getValue())}); };
+        if (!only) return;
+        for (auto* child : std::array<juce::Component*, 9>{&channel, &heading, &chain_title, &effects, &add, &remove, &bypass, &drop, &control}) child->setVisible(false);
+        for (auto& button : rows) button.setVisible(false);
     }
     void paintOverChildren(juce::Graphics& g) override { reorder.paint(g, theme.colors); }
     bool keyPressed(const juce::KeyPress& key) override {
@@ -166,7 +170,7 @@ public:
         bypass.setEnabled(current != nullptr);
         bypass.setToggleState(current && current->bypass, quiet);
         const auto* provider = current ? state.devices.effect(current->type) : nullptr;
-        parameter.setVisible(provider != nullptr);
+        parameter.setVisible(provider && !only);
         control.setText(provider ? juce::String(std::string(provider->control)) : current ? "Unavailable" : "", quiet);
         if (provider) {
             parameter.setTitle(juce::String(std::string(provider->control)));
@@ -176,10 +180,11 @@ public:
     }
     void refresh() {
         const auto& p = *state.view.project;
-        if (track != state.selection.track || generation != state.generation) selected = {};
+        const auto shown = only.value_or(state.selection.track);
+        if (track != shown || generation != state.generation) selected = {};
         generation = state.generation;
         base = state.view.revision;
-        track = state.selection.track;
+        track = shown;
         const auto t = std::ranges::find(p.tracks, track, &Track::id);
         const auto g = std::ranges::find(p.groups, selected, &Group::id);
         const bool bus = g != p.groups.end();
@@ -250,6 +255,17 @@ public:
     }
     void resized() override {
         auto area = getLocalBounds().reduced(10, 5);
+        if (only) {
+            const auto line = [&] { return area.removeFromTop(30).reduced(0, 2); };
+            auto r = line();
+            out_label.setBounds(r.removeFromLeft(90));
+            output.setBounds(r);
+            r = line();
+            send_title.setBounds(r.removeFromLeft(90));
+            add_send.setBounds(r);
+            place_sends(area);
+            return;
+        }
         // Three sends always have their place, so that most tracks keep the inserts where they are.
         const auto lines = static_cast<int>(rows.size()) + 9;
         const auto wanted = std::max(3, static_cast<int>(send_count)) * SendRow::full_height;
@@ -266,12 +282,7 @@ public:
         r = row();
         send_title.setBounds(r.removeFromLeft(90));
         add_send.setBounds(r);
-        send_scroll.setBounds(area.removeFromTop(std::clamp(area.getHeight() - step * (lines - 5), 0, wanted)));
-        const auto total = static_cast<int>(send_count) * SendRow::full_height;
-        const auto width = send_scroll.getWidth() - (total > send_scroll.getHeight() ? send_scroll.getScrollBarThickness() : 0);
-        send_list.setSize(width, total);
-        for (std::size_t i = 0; i < send_count; ++i)
-            send_rows[i]->setBounds(0, static_cast<int>(i) * SendRow::full_height, width, SendRow::full_height);
+        place_sends(area.removeFromTop(std::clamp(area.getHeight() - step * (lines - 5), 0, wanted)));
         r = row();
         chain_title.setBounds(r.removeFromLeft(90));
         effects.setBounds(r);
@@ -281,6 +292,16 @@ public:
             button->setBounds(r.removeFromLeft(area.getWidth()/2).reduced(1, 0));
         control.setBounds(row());
         parameter.setBounds(row());
+    }
+
+private:
+    void place_sends(juce::Rectangle<int> place) {
+        send_scroll.setBounds(place);
+        const auto total = static_cast<int>(send_count) * SendRow::full_height;
+        const auto width = send_scroll.getWidth() - (total > send_scroll.getHeight() ? send_scroll.getScrollBarThickness() : 0);
+        send_list.setSize(width, total);
+        for (std::size_t i = 0; i < send_count; ++i)
+            send_rows[i]->setBounds(0, static_cast<int>(i) * SendRow::full_height, width, SendRow::full_height);
     }
 };
 }

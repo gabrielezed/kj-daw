@@ -9,10 +9,10 @@
 
 namespace kj::ui {
 
-// HISTORY-006: the variant of the song, beside the project name. A song with one variant shows only a plus.
+// HISTORY-006: the variant of the song, beside the project name. A song with one variant shows nothing.
 class SongSwitch final : public VariantControl {
 public:
-    static constexpr int plus_width = 22, compact_width = VariantSwitch::width, full_width = 220;
+    static constexpr int compact_width = VariantSwitch::width, full_width = 220;
     static constexpr const char* older_mark = " (older)";
     explicit SongSwitch(Theme& appearance) : VariantControl(appearance) {
         setTitle("Song variant");
@@ -20,7 +20,7 @@ public:
     }
 
     std::function<void(const std::string&)> choose, rename; // An older version may be open, so the current name counts too.
-    std::function<void()> show_all;
+    std::function<void()> create, show_all;
 
     // `older` says that an older version of the current variant is open.
     void show(const VersionHistory& history, bool older) {
@@ -32,7 +32,8 @@ public:
         }
         older_open = older;
         const auto name = names.empty() ? juce::String() : text_of(names[*current]);
-        setTooltip(!several() ? juce::String("Try a variant of the song. This version stays as it is, and you go on with a copy.")
+        setVisible(several());
+        setTooltip(!several() ? juce::String()
                               : "Song variant: " + name + (older ? ", an older version of it" : "") +
                                     "\nThe arrows change variant while the song plays. Click the name for the list.");
         setDescription(several() ? name + (older ? ", older version" : "") + ", " + count() : juce::String("One variant"));
@@ -41,7 +42,7 @@ public:
 
     // The width it asks for in the room there is. It fits every name, so that the arrows stay under the pointer.
     int fitting(int room) const {
-        if (!several()) return plus_width;
+        if (!several()) return 0;
         if (room < compact_width + 50) return compact_width;
         int widest = 0;
         for (const auto& name : names) widest = std::max(widest, width_of(text_of(name)));

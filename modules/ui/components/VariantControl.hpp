@@ -8,7 +8,7 @@
 
 namespace kj::ui {
 
-// The variant switch as a component: a plus while there is one version, then arrows around the name (VARIANT-002).
+// The variant switch as a component: arrows around the name (VARIANT-002). With one version its owner hides it.
 class VariantControl : public juce::Component, public juce::SettableTooltipClient {
 public:
     explicit VariantControl(Theme& appearance) : theme(appearance) {
@@ -26,25 +26,17 @@ public:
         choose_index(current ? (*current + (forward ? 1 : count - 1)) % count : forward ? 0 : count - 1);
     }
 
-    std::function<void()> create;
-
     void paint(juce::Graphics& g) override {
         const auto& p = theme.colors;
         const auto area = getLocalBounds();
         if (several()) VariantSwitch::paint(g, p, area, shown(area.getWidth() - 2 * VariantSwitch::arrow), hover, 1.0f);
-        else VariantSwitch::paint_plus(g, p, area, hover != VariantSwitch::Part::none);
     }
     void mouseMove(const juce::MouseEvent& e) override { point_at(VariantSwitch::part_at(getLocalBounds(), e.getPosition())); }
     void mouseExit(const juce::MouseEvent&) override { point_at(VariantSwitch::Part::none); }
     void mouseUp(const juce::MouseEvent& e) override {
         const auto part = VariantSwitch::part_at(getLocalBounds(), e.getPosition());
-        if (part == VariantSwitch::Part::none || !isEnabled()) return;
-        if (e.getNumberOfClicks() < 2) created = false;
-        if (!several()) {
-            created = true;
-            if (create) create();
-        } else if (created) return; // The second half of a double click on the plus, where an arrow is now.
-        else if (part != VariantSwitch::Part::name && !e.mods.isPopupMenu()) step(part == VariantSwitch::Part::next);
+        if (part == VariantSwitch::Part::none || !isEnabled() || !several()) return;
+        if (part != VariantSwitch::Part::name && !e.mods.isPopupMenu()) step(part == VariantSwitch::Part::next);
         else menu().showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withDeletionCheck(*this));
     }
 
@@ -73,7 +65,6 @@ protected:
     std::optional<std::size_t> current; // None when what it covers plays different ones.
 
 private:
-    bool created{};
     VariantSwitch::Part hover = VariantSwitch::Part::none;
     void point_at(VariantSwitch::Part part) {
         if (part == hover) return;
