@@ -1824,7 +1824,6 @@ bool Workspace::verify_production(const juce::File& folder) {
                 }
                 {
                     // #224: Piano Roll key check marks notes sounding outside the chosen key in both themes.
-                    const auto before_key_check = state.view.revision;
                     const bool was_dark = dark;
                     state.commit({AddNote{focus, {{0}, {ticks_per_quarter}, 69, 100}},
                                   AddNote{focus, {{ticks_per_quarter}, {ticks_per_quarter}, 66, 100}},
@@ -1846,7 +1845,8 @@ bool Workspace::verify_production(const juce::File& folder) {
                     change_theme();
                     key_tonic.setSelectedId(1, juce::sendNotificationSync); // Off
                     require(!roll.key_check.active(), "Piano Roll key check did not turn off");
-                    while (state.view.revision > before_key_check) dispatch(undo);
+                    dispatch(undo);
+                    require(state.selection.editing(*state.view.project).source->notes.empty(), "Piano Roll key check undo did not remove test notes");
                 }
                 dispatch(piano_view);
                 require(!roll.isVisible() && mixer.isVisible(), "Closing the Piano Roll did not restore the mixer");
