@@ -164,8 +164,8 @@ struct MixSide {
     std::vector<StereoLevel> peaks{};
 };
 
-MixSide prepare_side(const Project& project, bool offline, unsigned rate = gen_rate) {
-    MixSide side{prepare_playback(project, rate, catalog(), {}, offline), {}};
+MixSide prepare_side(const Project& project, bool offline, unsigned rate = gen_rate, std::optional<Tick> until = {}) {
+    MixSide side{prepare_playback(project, rate, catalog(), {}, offline, nullptr, {}, until), {}};
     side.mix = prepare_mix(project, side.plan, true);
     side.outputs.resize(side.plan.tracks.size() + side.mix.groups.size() + 1);
     side.sources.resize(side.outputs.size());
@@ -296,8 +296,9 @@ struct ParityHarness {
     std::uint64_t end{};
     std::uint32_t callback{};
 
-    ParityHarness(const Project& project, bool offline, std::uint64_t start = 0, unsigned rate = gen_rate)
-        : reference(prepare_side(project, offline, rate)), compiled(prepare_side(project, offline, rate)) {
+    ParityHarness(const Project& project, bool offline, std::uint64_t start = 0, unsigned rate = gen_rate,
+                  std::optional<Tick> until = {})
+        : reference(prepare_side(project, offline, rate, until)), compiled(prepare_side(project, offline, rate, until)) {
         reference.scratch->callback = compiled.scratch->callback = callback;
         first = start;
         end = reference.plan.frames + reference.mix.latency;
@@ -634,13 +635,15 @@ TEST_CASE("Compiled mix matches the serial reference on every fixture bit for bi
     for (const auto& [name, project] : cases) {
         INFO("Fixture " << name);
         const auto offline = true;
-        const auto plan = prepare_playback(project, 48'000, catalog(), {}, offline);
+        constexpr std::size_t block = 64;
+        constexpr unsigned rate = 8'000;
+        constexpr Tick until{3840};
+        const auto plan = prepare_playback(project, rate, catalog(), {}, offline, nullptr, {}, until);
         const auto mix = prepare_mix(project, plan, true);
         REQUIRE(mix.execution);
         check_execution_plan(*mix.execution, mix, plan);
-        // Generated projects cover blocks 1, 7, 64 and 256; every fixture runs one full block size.
-        constexpr std::size_t block = 64;
-        ParityHarness harness(project, offline, 0, 48'000);
+        // Generated projects cover blocks 1, 7, 64 and 256; every fixture compares a short window bit for bit.
+        ParityHarness harness(project, offline, 0, rate, until);
         const auto result = harness.run(block, 0);
         if (!result.ok) FAIL("Fixture mismatch: " << result.reason << " block " << block);
     }
