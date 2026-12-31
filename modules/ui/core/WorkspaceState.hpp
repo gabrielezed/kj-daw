@@ -229,6 +229,8 @@ public:
     void replace(Project project, std::filesystem::path destination = {},
                  std::shared_ptr<ProjectStorage> owner = {}) {
         require_synchronized();
+        elsewhere.reset();
+        visited.clear();
         auto updated = std::make_unique<Session>(std::move(project), devices, application_media_services());
         auto initial = updated->snapshot();
         session = std::move(updated);
@@ -264,10 +266,63 @@ public:
         });
     }
 
+    // VARIANT-003 (ADR-139): an earlier moment takes the place of the song in every view and in playback, to look at and to
+    // hear. A listening state: the song that the musician works on, its revision, its history and its file stay as they are,
+    // and an edit is refused. `key` tells the caller which moment it is.
+    void visit_moment(const std::shared_ptr<const Project>& music, std::string key) {
+        require_synchronized();
+        music_changing(true); // It may refuse.
+        auto heard = *music;
+        carry_solo(heard, *present().project); // Solo belongs to who is listening.
+        if (!elsewhere) elsewhere.emplace(Shown{view, selection, indexed, use_counts, elapsed_index, meter_index, local_meter});
+        // No revision of a session, so nothing takes this for the song.
+        view = {std::make_shared<const Project>(std::move(heard)), ~Revision{} - ++visits};
+        visited = std::move(key);
+        publish();
+        music_changed();
+    }
+    // Back to the song as it is now. The caller that puts other music in place at once does not show it.
+    void leave_moment(bool show = true) {
+        if (!elsewhere) return;
+        if (show) music_changing(true);
+        exchange_shown();
+        elsewhere.reset();
+        visited.clear();
+        if (!show) return;
+        publish();
+        music_changed();
+    }
+    bool visiting() const { return elsewhere.has_value(); }
+    const std::string& visited_moment() const { return visited; }
+    // The song that the musician works on, also while an earlier moment is shown.
+    const Snapshot& present() const { return elsewhere && !working ? elsewhere->view : view; }
+    // Agents go on with the song while the musician looks at an earlier moment: for the life of this object the state is the
+    // one of the song, and nothing on the screen changes.
+    class Present {
+    public:
+        explicit Present(WorkspaceState& owner) : state(owner), active(owner.elsewhere && !owner.working) {
+            if (!active) return;
+            state.exchange_shown();
+            state.working = true;
+        }
+        ~Present() {
+            if (!active) return;
+            state.working = false;
+            state.exchange_shown();
+        }
+        Present(const Present&) = delete;
+        Present& operator=(const Present&) = delete;
+
+    private:
+        WorkspaceState& state;
+        const bool active;
+    };
+
     // HISTORY-001: puts a stored version in place of the working project. The file on disk is unchanged,
     // so the workspace stays attached to it and reports unsaved changes against the saved state.
     void restore_version(Project project) {
         require_synchronized();
+        leave_moment(false);
         carry_solo(project, *view.project); // Solo belongs to who is listening, not to the version.
         auto prepared = std::make_unique<Session>(std::move(project), devices, application_media_services());
         auto initial = prepared->snapshot();
@@ -280,7 +335,7 @@ public:
     }
 
     bool dirty() const {
-        if (saved == view.project) return false;
+        if (saved == present().project) return false;
         // Destructure every field so adding project state forces an explicit decision.
         // Undo preserves allocator high-water marks even when all musical changes are gone.
         const auto content = [](const Project& project) {
@@ -292,8 +347,8 @@ public:
         };
         const auto differs = [&](const Project& a, const Project& b) { return content(a) != content(b); };
         // Solo is saved with the project but is not an unsaved change (ADR-073).
-        if (!any_solo(*saved) && !any_solo(*view.project)) return differs(*saved, *view.project);
-        return differs(without_solo(*saved), without_solo(*view.project));
+        if (!any_solo(*saved) && !any_solo(*present().project)) return differs(*saved, *present().project);
+        return differs(without_solo(*saved), without_solo(*present().project));
     }
     bool refers_to(const std::filesystem::path& destination) const {
         if (path.empty()) return false;
@@ -303,13 +358,13 @@ public:
     // What the musician sees: the file name once there is a file, else the name in the project.
     std::string display_name() const {
         const auto name = path.stem().u8string();
-        return name.empty() ? view.project->name : std::string(name.begin(), name.end());
+        return name.empty() ? present().project->name : std::string(name.begin(), name.end());
     }
     bool read_only() const { return !path.empty() && !storage; }
     bool save_as_required() const { return path.empty() || read_only(); }
     // With create_only the save fails with conflict when a project already exists at a new destination.
     void save(const std::filesystem::path& destination, bool create_only = false) {
-        const auto snapshot = view.project;
+        const auto snapshot = present().project;
         auto owner = storage;
         if (refers_to(destination)) {
             if (!owner) throw Error(ErrorCode::conflict, "Choose a different file for this read-only project.");
@@ -347,7 +402,7 @@ public:
     // Without a file there is nowhere to keep it. The moments that wait are stored first.
     void keep_moment(Moment why, const std::string& name) {
         moment_due.reset();
-        const auto music = view.project;
+        const auto music = present().project;
         if (!storage || (music == kept && waiting.empty())) return;
         const auto before = version_base.empty() ? origin().checkpoint : version_base;
         (void)store_waiting();
@@ -379,12 +434,21 @@ public:
     const std::vector<WaitingMoment>& waiting_moments() const { return waiting; }
     void hold_moment(Moment why, const std::string& name) {
         moment_due.reset();
-        if (!storage || view.project == kept) return;
+        if (!storage || present().project == kept) return;
         const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
         if (waiting.size() == max_waiting_moments) waiting.erase(waiting.begin());
-        waiting.push_back({view.project, why, moment_text(name), now.count()});
-        kept = view.project;
+        waiting.push_back({present().project, why, moment_text(name), now.count()});
+        kept = present().project;
         history_changed();
+    }
+    // Names a moment that has no checkpoint yet.
+    static std::string waiting_key(const WaitingMoment& moment) { return "waiting " + std::to_string(moment.created); }
+    // The checkpoint behind a key. A moment that waits is stored first, with the ones before and after it.
+    std::string stored_moment(const std::string& key) {
+        const auto found = std::ranges::find(waiting, key, waiting_key);
+        if (found == waiting.end()) return key;
+        const auto place = static_cast<std::size_t>(found - waiting.begin());
+        return store_waiting()[place];
     }
     // Returns their checkpoints, in the same order.
     std::vector<std::string> store_waiting() {
@@ -394,6 +458,7 @@ public:
             const auto& next = waiting.front();
             ids.push_back(storage->keep_moment(*next.music, next.why, next.name, "KJ", version_base, next.created).id);
             if (!version_base.empty()) version_base = ids.back();
+            if (visited == waiting_key(next)) visited = ids.back();
             waiting.erase(waiting.begin());
         }
         return ids;
@@ -402,15 +467,28 @@ public:
     Checkpoint name_moment(const std::string& name, const std::string& author) {
         if (!storage) throw Error(ErrorCode::missing, "Save the project before adding a checkpoint");
         (void)store_waiting();
-        auto result = storage->checkpoint(*view.project, name, author);
-        kept = view.project;
+        auto result = storage->checkpoint(*present().project, name, author);
+        kept = present().project;
         version_base.clear();
         return result;
+    }
+    // Gives an earlier moment a name. It then stays, at its place in time.
+    Checkpoint name_earlier(const std::string& id, const std::string& name, const std::string& author) {
+        if (!storage) throw Error(ErrorCode::missing, "Save the project before adding a checkpoint");
+        auto result = storage->name_moment(id, name, author);
+        if (visited == id) visited = result.id; // The same music under its name.
+        return result;
+    }
+    // Goes on from an earlier moment in a variant of its own. The song as it is now stays on the variant that was open.
+    void continue_from(const std::string& id, const std::string& name) {
+        if (!storage) throw Error(ErrorCode::missing, "Save the project before adding a checkpoint");
+        keep_moment(Moment::change_music, "Before trying " + name);
+        switch_music(storage->open_version(id), {name, id, {}}, variant_step(name));
     }
     // Called often. Ten minutes after the first change that no moment holds, KJ holds one. `calm` is false while the
     // musician records or holds the mouse.
     void tick_moment(std::chrono::steady_clock::time_point now, bool calm) {
-        if (!storage || view.project == kept || view.project == opened) return moment_due.reset();
+        if (!storage || present().project == kept || present().project == opened) return moment_due.reset();
         if (!moment_due) moment_due = now + moment_interval;
         if (calm && now >= *moment_due) hold_moment(Moment::interval, "While working");
     }
@@ -425,6 +503,7 @@ public:
     EditResult commit_result(std::span<const Command> commands, Revision base,
                              BatchLimits limits = {}, const HistoryStep* step = nullptr) {
         if (commands.empty()) return {view, {}};
+        require_present();
         check_edit(commands);
         auto result = step ? session->commit(base, commands, limits, *step)
                            : session->commit(base, commands, limits);
@@ -439,6 +518,7 @@ public:
     std::vector<std::uint64_t> amend(std::span<const Command> commands) { return amend_result(commands).created; }
     EditResult amend_result(std::span<const Command> commands) {
         if (commands.empty()) return {view, {}};
+        require_present();
         check_edit(commands);
         auto result = session->amend(view.revision, commands);
         if (result.state.project != view.project) { // Solo keeps the revision.
@@ -451,9 +531,11 @@ public:
         return commit(commands, view.revision);
     }
     EditResult preview(std::span<const Command> commands, Revision base, std::size_t creation_limit) const {
+        require_present();
         return session->preview(base, commands, creation_limit);
     }
     void history(bool redo, Revision base) {
+        require_present();
         require_synchronized();
         const auto to = session->step_origin(redo);
         if (to && !storage) throw Error(ErrorCode::conflict, "This step belongs to another variant of a file that is no longer open");
@@ -504,7 +586,7 @@ public:
             indexed = view.project;
         }
         selection.reconcile(*view.project);
-        if (changed) changed();
+        if (changed && !working) changed();
     }
     std::size_t uses(SourceId id) const {
         const auto count = use_counts.find(id);
@@ -582,7 +664,7 @@ private:
     // The music that the file had when it was opened, when the history does not hold it already.
     void keep_opened() {
         const auto music = std::exchange(opened, nullptr);
-        if (!music || (music == view.project && waiting.empty())) return;
+        if (!music || (music == present().project && waiting.empty())) return;
         (void)storage->keep_moment(*music, Moment::opened, "As opened", "KJ");
     }
     // Names of variants and clients can be as long as a name of a checkpoint.
@@ -594,10 +676,40 @@ private:
         return name;
     }
 
+    // What the views read, so that an earlier moment and the song can change places at once.
+    struct Shown {
+        Snapshot view;
+        Selection selection;
+        std::shared_ptr<const Project> indexed;
+        std::map<SourceId, std::size_t> use_counts;
+        std::optional<TempoIndex> elapsed_index;
+        std::optional<MeterIndex> meter_index, local_meter;
+    };
+    void exchange_shown() {
+        std::swap(view, elsewhere->view);
+        std::swap(selection, elsewhere->selection);
+        std::swap(indexed, elsewhere->indexed);
+        std::swap(use_counts, elsewhere->use_counts);
+        std::swap(elapsed_index, elsewhere->elapsed_index);
+        std::swap(meter_index, elsewhere->meter_index);
+        std::swap(local_meter, elsewhere->local_meter);
+    }
+    void require_present() const {
+        if (elsewhere && !working)
+            throw Error(ErrorCode::conflict, "This is an earlier moment. Press Back to Now to edit the song, or Continue From Here to go on from this one");
+    }
+
     template<class Change> void changing_music(Change&& change) {
+        if (working) throw Error(ErrorCode::conflict, "The musician is listening to an earlier moment of the song. Try again later");
         music_changing(true);
+        const bool visited_before = visiting();
+        leave_moment(false);
         try { change(); }
-        catch (...) { music_changing(false); throw; }
+        catch (...) {
+            music_changing(false);
+            if (visited_before) { publish(); music_changed(); }
+            throw;
+        }
         publish();
         music_changed();
     }
@@ -638,6 +750,10 @@ private:
     std::optional<TempoIndex> elapsed_index;
     std::optional<MeterIndex> meter_index;
     std::optional<MeterIndex> local_meter;
+    std::optional<Shown> elsewhere; // The song while an earlier moment is shown, and the moment while an agent works.
+    std::string visited;
+    std::uint64_t visits{};
+    bool working{};
 };
 
 } // namespace kj::ui

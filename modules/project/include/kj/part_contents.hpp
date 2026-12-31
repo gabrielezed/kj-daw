@@ -48,5 +48,8 @@ struct MusicDifference {
 MusicDifference music_difference(PlayedMusic from, PlayedMusic to);
 // "+6 notes, 2 notes changed, -1 recording, instrument automation". Empty when both play the same.
 std::string in_words(const MusicDifference&);
+// How one state of a song became another, for a list of moments: "+Bass, +6 notes, sound of 2 channels, tempo".
+// Empty when nothing differs that a musician hears or sees.
+std::string song_changes(const Project& before, const Project& after);
 
 } // namespace kj

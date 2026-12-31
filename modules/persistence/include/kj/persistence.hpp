@@ -99,6 +99,8 @@ public:
     // that are stored already are not read again. `created` is for a state that waited to be stored.
     Checkpoint keep_moment(const Project& project, Moment why, const std::string& name, const std::string& author,
                            const std::string& from = {}, std::int64_t created = 0);
+    // Names a stored state where it is in the history. The state of the head goes on under the name, also in the head.
+    Checkpoint name_moment(const std::string& checkpoint, const std::string& name, const std::string& author);
     Project open_version(const std::string& checkpoint) const;
     // True when the checkpoint holds this music. Solo and the ID counters, which a switch of variant raises, do not count.
     bool holds(const std::string& checkpoint, const Project& project) const;

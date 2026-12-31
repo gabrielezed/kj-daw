@@ -11,6 +11,7 @@
 #include <kj/output_name.hpp>
 #include <kj/records.hpp>
 #include <kj/song_versions.hpp>
+#include <kj/part_contents.hpp>
 #include <kj/project_diff.hpp>
 #include <kj/combine.hpp>
 #include <kj/project_plan.hpp>
@@ -1434,6 +1435,7 @@ void LiveSession::allow_all(const std::string& request) {
 }
 
 void LiveSession::decide_import(const std::string& id, bool allow) {
+    const WorkspaceState::Present song(state);
     synchronize();
     if (!import_request || import_request->approved || import_request->info.id != id)
         throw Error(ErrorCode::missing, "The audio import request expired");
@@ -1521,6 +1523,7 @@ void describe_versions(juce::DynamicObject& out, const VersionExportResult& resu
 } // namespace
 
 void LiveSession::apply_editors(const std::string& id) {
+    const WorkspaceState::Present song(state);
     synchronize();
     if (!file_request || file_request->info.id != id) throw Error(ErrorCode::missing, "The save or export request expired");
     auto& request = *file_request;
@@ -1535,6 +1538,7 @@ void LiveSession::apply_editors(const std::string& id) {
 }
 
 void LiveSession::decide_file(const std::string& id, bool allow, const std::filesystem::path& chosen, bool replace) {
+    const WorkspaceState::Present song(state);
     synchronize();
     if (!file_request || file_request->info.id != id) throw Error(ErrorCode::missing, "The save or export request expired");
     const auto request = std::move(file_request);
@@ -1852,6 +1856,7 @@ std::string LiveSession::receive(std::string bytes, std::uint32_t pid, const pla
 
 void LiveSession::tick() {
     if (!pipe) return;
+    const WorkspaceState::Present song(state); // Agents work on the song, whatever moment the musician listens to.
     std::shared_ptr<Exchange> job;
     {
         std::scoped_lock lock(mailbox_lock);
@@ -1957,13 +1962,15 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes, const s
         (void) lookup(r.checkpoint);
         const auto before = writer->open_version(r.checkpoint);
         std::ostringstream out;
-        if (r.destination == "working") {
-            write_project_diff(out, diff_projects(before, working));
-        } else {
-            (void) lookup(r.destination);
-            write_project_diff(out, diff_projects(before, writer->open_version(r.destination)));
-        }
+        std::string words; // What the History strip says.
+        const auto compare = [&](const Project& after) {
+            write_project_diff(out, diff_projects(before, after));
+            words = song_changes(before, after);
+        };
+        if (r.destination == "working") compare(working);
+        else compare(writer->open_version(lookup(r.destination).id));
         auto result = juce::JSON::parse(juce::String::fromUTF8(out.str().c_str()));
+        result.getDynamicObject()->setProperty("words", utf8(words));
         result.getDynamicObject()->setProperty("from", juce::String(r.checkpoint));
         result.getDynamicObject()->setProperty("against", juce::String(r.destination));
         result.getDynamicObject()->setProperty("revision", number(r.base));
@@ -2011,6 +2018,10 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes, const s
         changed = !state.version_base.empty();
         id = state.name_moment(r.name_arg, client).id;
         changed = changed || id != current;
+    } else if (action == "name") {
+        const auto& named = lookup(r.checkpoint);
+        id = state.name_earlier(named.id, r.name_arg, client).id;
+        changed = id != named.id;
     } else if (action == "create") {
         protect("Before trying " + r.name_arg);
         writer->create_variant(r.name_arg, state.version_base);

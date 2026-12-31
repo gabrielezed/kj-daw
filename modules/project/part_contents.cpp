@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <tuple>
+#include <utility>
 
 namespace kj {
 namespace {
@@ -145,6 +146,73 @@ std::string in_words(const MusicDifference& difference) {
     say(difference.items, "recording", "recordings");
     if (difference.controls) add("MIDI controls");
     if (difference.automation) add("instrument automation");
+    return words;
+}
+
+std::string song_changes(const Project& before, const Project& after) {
+    if (before == after) return {};
+    std::string words;
+    const auto add = [&](const std::string& piece) { if (!piece.empty()) words += (words.empty() ? "" : ", ") + piece; };
+    const auto only_in = [](const auto& a, const auto& b) {
+        std::vector<std::string> names;
+        for (const auto& each : a)
+            if (std::ranges::none_of(b, [&](const auto& other) { return other.id == each.id; })) names.push_back(each.name);
+        return names;
+    };
+    const auto say = [&](const char* sign, const std::vector<std::string>& names, const char* many) {
+        if (names.size() == 1) add(sign + names.front());
+        else if (!names.empty()) add(sign + std::to_string(names.size()) + many);
+    };
+    say("+", only_in(after.tracks, before.tracks), " tracks");
+    say("-", only_in(before.tracks, after.tracks), " tracks");
+    say("+", only_in(after.groups, before.groups), " groups");
+    say("-", only_in(before.groups, after.groups), " groups");
+
+    const auto music = [](const Project& project) {
+        PlayedMusic played;
+        const auto collect = [&](TrackId track) {
+            Part whole;
+            whole.track = track;
+            whole.length = {max_tick};
+            collect_music(project, track, playing_content(project, whole), {}, {max_tick}, played);
+        };
+        for (const auto& track : project.tracks) collect(track.id);
+        collect(pattern_row);
+        return played;
+    };
+    add(in_words(music_difference(music(before), music(after))));
+
+    const auto sound = [](Track track) {
+        std::erase_if(track.automation, [](const Automation& lane) { return !instrument_parameter(lane).empty(); });
+        track.clips.clear();
+        track.regions.clear();
+        track.asleep.clear();
+        track.name.clear();
+        track.parent = {};
+        track.role = {};
+        track.input = {};
+        track.midi = {};
+        track.instrument_tags = {};
+        track.mix.solo = false;
+        return track;
+    };
+    std::vector<std::string> changed;
+    for (const auto& track : after.tracks)
+        if (const auto was = std::ranges::find(before.tracks, track.id, &Track::id); was != before.tracks.end() && sound(*was) != sound(track))
+            changed.push_back(track.name);
+    for (auto group : after.groups)
+        if (const auto was = std::ranges::find(before.groups, group.id, &Group::id); was != before.groups.end()) {
+            const auto name = std::exchange(group.name, was->name);
+            if (group != *was) changed.push_back(name);
+        }
+    const auto master = [](const Project& project) {
+        return std::tie(project.master_gain, project.master_inserts, project.master_automation, project.master_effects_bypass);
+    };
+    if (master(before) != master(after)) changed.push_back("the master");
+    say("sound of ", changed, " channels");
+    if (before.tempos != after.tempos || before.meters != after.meters) add("tempo");
+    if (before.markers != after.markers) add("sections");
+    if (before.part_variants != after.part_variants) add("variants");
     return words;
 }
 

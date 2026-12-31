@@ -103,8 +103,8 @@ private:
             changed.reset();
             if (store) retire();
         }
-        if (seen == state.view.project) return;
-        seen = state.view.project;
+        if (seen == state.present().project) return;
+        seen = state.present().project;
         dirty = state.dirty(); // Compares whole projects, so only after a change.
     }
 

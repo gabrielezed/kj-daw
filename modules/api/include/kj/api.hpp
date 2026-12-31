@@ -32,6 +32,7 @@ inline constexpr HistoryOperation history_operations[]{
     // HISTORY-002 (ADR-042): plan bringing theirs into the working revision from a common base checkpoint.
     {"combine", "history.read", "checkpoint:digest theirs:digest take:keys", false},
     {"checkpoint", "history.checkpoint", "name:string", true},
+    {"name", "history.checkpoint", "checkpoint:digest name:string", true},
     {"create", "history.manage", "name:string", true},
     {"rename", "history.manage", "name:string to:string", true},
     {"remove", "history.manage", "name:string", true},

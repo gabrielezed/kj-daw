@@ -623,6 +623,15 @@ Checkpoint ProjectStorage::keep_moment(const Project& project, Moment why, const
     return result;
 }
 
+Checkpoint ProjectStorage::name_moment(const std::string& id, const std::string& name, const std::string& author) {
+    const auto music = open_version(id);
+    const auto history = impl_->history.versions();
+    const auto found = std::ranges::find(history.checkpoints, id, &Checkpoint::id);
+    const auto head = std::ranges::find(history.variants, history.current, &Variant::name)->head;
+    if (head == id) return checkpoint(music, name, author);
+    return keep_moment(music, Moment::none, name, author, id, found->created);
+}
+
 Project ProjectStorage::open_version(const std::string& id) const {
     if (!valid_version_id(id)) throw Error(ErrorCode::invalid, "Invalid checkpoint ID");
     auto& files = impl_->history;
