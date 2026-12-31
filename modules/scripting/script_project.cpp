@@ -1,6 +1,8 @@
 #include <kj/script_project.hpp>
 #include <kj/script_runs.hpp>
 
+#include "script_listening.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -38,10 +40,15 @@ std::int64_t position_argument(const List& arguments, std::size_t index, const c
     throw Error(ErrorCode::format, std::string("Expected a whole number for ") + name);
 }
 
+void require_runtime(const SavedScript& script) {
+    if (script.runtime != script_runtime)
+        throw Error(ErrorCode::version, "The script \"" + script.name + "\" was written for " + script.runtime + ". This KJ runs " + std::string(script_runtime));
+}
+
 class Binding {
 public:
     Binding(const Snapshot& base, const DeviceCatalog& devices, const MediaServices& media, Mode mode, const Hooks& hooks, Report& report)
-        : candidate_(base, devices, media, {max_created, max_commands}), devices_(devices), mode_(mode), hooks_(hooks), report_(report) {
+        : candidate_(base, devices, media, {max_created, max_commands}), devices_(devices), mode_(mode), hooks_(hooks), report_(report), listener_(devices, hooks, report) {
         for (const auto& operation : operation_list())
             bind(lua_name(operation.name), [this, operation](const List& arguments) { return apply(operation, arguments); });
         for (const auto& query : project_queries())
@@ -78,12 +85,52 @@ public:
             if (hooks_.progress) hooks_.progress(fraction, label);
             return List{};
         });
+        bind("require", [this](const List& arguments) {
+            const auto* name = arguments.size() == 1 ? std::get_if<std::string>(&arguments[0].data) : nullptr;
+            if (!name) throw Error(ErrorCode::format, "require takes the name of a script in this project");
+            const auto& script = find_script(candidate_.project(), *name);
+            require_runtime(script);
+            return List{{script.source}};
+        });
+        // Last, because their time counts apart.
+        const auto listen = [this](const char* name, auto method) {
+            bind(name, [this, name, method](const List& arguments) {
+                return (listener_.*method)([this] { return heard(); }, one_table(arguments, name), stop_);
+            });
+            ++listening_;
+        };
+        listen("render", &Listener::render);
+        listen("analyze", &Listener::analyze);
+        listen("analyze_tracks", &Listener::analyze_tracks);
     }
 
     const std::vector<std::string>& names() const { return names_; }
     const Candidate& candidate() const { return candidate_; }
 
-    Answer call(std::size_t function, const List& arguments) {
+    // Keeps the program in the project, as a part of the same edit. A script with this name is replaced.
+    ScriptId save(const std::string& name, const Request& request, std::int64_t seed) {
+        const auto& base = *candidate_.base().project;
+        const auto& now = candidate_.project();
+        SavedScript::Results made{base.next_id, now.next_id, base.next_source_id, now.next_source_id};
+        if (made.first == made.end) made.first = made.end = 0;
+        if (made.first_source == made.end_source) made.first_source = made.end_source = 0;
+        const auto arguments = std::holds_alternative<std::monostate>(request.args.data) ? std::string{} : json_text(request.args);
+        const auto known = std::ranges::find(now.scripts, name, &SavedScript::name);
+        ScriptId script;
+        if (known == now.scripts.end()) {
+            script = {candidate_.apply(AddScript{name, request.source, arguments, static_cast<std::uint64_t>(seed)}).entities.front()};
+        } else {
+            script = known->id;
+            candidate_.apply(SetScriptSource{script, request.source});
+            candidate_.apply(SetScriptArguments{script, arguments, static_cast<std::uint64_t>(seed)});
+        }
+        candidate_.apply(SetScriptResults{script, made});
+        return script;
+    }
+    std::size_t listening() const { return listening_; } // So many functions at the end.
+
+    Answer call(std::size_t function, const List& arguments, std::stop_token stop) {
+        stop_ = std::move(stop);
         try {
             return functions_.at(function)(arguments);
         } catch (const Error&) {
@@ -97,6 +144,14 @@ private:
     void bind(std::string name, std::function<List(const List&)> function) {
         names_.push_back(std::move(name));
         functions_.push_back(std::move(function));
+    }
+
+    std::shared_ptr<const Project> heard() const {
+        try {
+            return heard_project(candidate_.result().state.project, candidate_.commands());
+        } catch (const Error& error) {
+            throw locate_error(error, candidate_.commands());
+        }
     }
 
     List apply(const OperationInfo& operation, const List& arguments) {
@@ -140,7 +195,9 @@ private:
     Report& report_;
     std::vector<std::string> names_;
     std::vector<std::function<List(const List&)>> functions_;
-    std::size_t errors_{};
+    std::size_t errors_{}, listening_{};
+    std::stop_token stop_; // Of the current call.
+    Listener listener_;
 };
 
 std::int64_t new_seed() {
@@ -151,17 +208,36 @@ std::int64_t new_seed() {
 } // namespace
 
 Report run_on_project(const std::filesystem::path& program, const Snapshot& base, const DeviceCatalog& devices, const MediaServices& media,
-                      const Request& request, const Hooks& hooks, std::stop_token stop) {
+                      const Request& asked, const Hooks& hooks, std::stop_token stop) {
+    Request request = asked;
+    if (!request.saved.empty()) {
+        if (!request.source.empty()) throw Error(ErrorCode::invalid, "Run a saved script or a new one, not both");
+        const auto& script = find_script(*base.project, request.saved);
+        require_runtime(script);
+        request.source = script.source;
+        if (std::holds_alternative<std::monostate>(request.args.data) && !script.arguments.empty()) request.args = read_json(script.arguments);
+        if (!request.seed) request.seed = static_cast<std::int64_t>(script.seed);
+    }
+    if (!request.save.empty()) {
+        if (request.mode != Mode::preview) throw Error(ErrorCode::invalid, "Only a preview or a commit can save its script");
+        if (!valid_name(request.save)) throw Error(ErrorCode::invalid, "Invalid script name");
+        if (request.seed && (*request.seed < 0 || std::cmp_greater(*request.seed, max_entity_id)))
+            throw Error(ErrorCode::invalid, "A saved script needs a seed from 0 to " + std::to_string(max_entity_id));
+    }
     Report report;
     report.seed = request.seed ? *request.seed : new_seed();
     report.edit = {base, {}};
     Binding binding(base, devices, media, request.mode, hooks, report);
     const Start start{.source = request.source, .args = request.args,
                       .constants = {{"ppq", {std::int64_t{ticks_per_quarter}}}, {"base", {base.revision}}},
-                      .seed = report.seed, .check_only = request.mode == Mode::check, .limits = request.limits, .functions = binding.names()};
-    report.outcome = run_script(program, start, [&](std::size_t function, const List& arguments) { return binding.call(function, arguments); }, std::move(stop));
+                      .seed = report.seed, .check_only = request.mode == Mode::check, .limits = request.limits, .functions = binding.names(),
+                      .listening = binding.listening()};
+    report.outcome = run_script(program, start, [&](std::size_t function, const List& arguments, std::stop_token work) {
+        return binding.call(function, arguments, std::move(work));
+    }, std::move(stop));
     if (!report.outcome.failure) {
         try {
+            if (!request.save.empty()) report.saved = binding.save(request.save, request, report.seed);
             report.edit = binding.candidate().result();
             report.commands = binding.candidate().commands();
         } catch (const Error& source) {
@@ -209,6 +285,11 @@ Record report_fields(const Report& report, Revision base) {
     fields.emplace_back("createdEntities", whole(outcome.failure ? 0 : report.created_total));
     fields.emplace_back("scriptMillis", whole(outcome.script_time.count()));
     fields.emplace_back("totalMillis", whole(outcome.total_time.count()));
+    if (report.saved.value && !outcome.failure) fields.emplace_back("savedScript", Value{report.saved.value});
+    if (report.renders) {
+        fields.emplace_back("renders", whole(report.renders));
+        fields.emplace_back("listenMillis", whole(outcome.listen_time.count()));
+    }
     if (const auto& failure = outcome.failure) {
         Record error{{"code", {failure->code}}, {"message", {failure->message}}};
         for (const auto& [name, text] : {std::pair{"operation", &failure->operation}, {"field", &failure->field}, {"expected", &failure->expected}, {"received", &failure->received}})

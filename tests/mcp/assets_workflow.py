@@ -435,7 +435,28 @@ async def routing_entities(tool, base, track):
     rows = await pages(tool, "inserts", changed["revision"])
     assert next(item for item in rows if item["slot"] == slot)["label"] == {
         "text": "MCP cabinet", "current": False, "changed": "readable"}, rows
-    return changed["revision"]
+    return await saved_scripts(tool, changed["revision"])
+
+
+async def saved_scripts(tool, base):
+    """SCRIPT-001 S7: a project keeps a script only when `save` names it, and runs it again by name."""
+    source = 'local step = require "MCP step"\nkj.markers.add{ name = kj.args.name, start = step(3), length = 0 }\nreturn "\\\\ \u00e8"'
+    module = "-- MCP\treuse \\ \u00e8\nreturn function(count) return count * kj.ppq end"
+    added = await tool("commit_transaction", base=base, operations=[op("scripts.add", name="MCP step", source=module)])
+    once = await tool("run_script", base=added["revision"], source=source, args={"name": "MCP once"}, mode="commit")
+    assert once["state"] == "committed" and "savedScript" not in once, once
+    assert [row["name"] for row in await pages(tool, "scripts", once["revision"])] == ["MCP step"]
+    kept = await tool("run_script", base=once["revision"], source=source, args={"name": "MCP kept"}, seed=7, mode="commit", save="MCP marker")
+    assert kept["state"] == "committed" and kept["result"] == "\\ \u00e8", kept
+    row = next(item for item in await pages(tool, "scripts", kept["revision"]) if item["id"] == kept["savedScript"])
+    assert (row["name"], row["seed"]) == ("MCP marker", "7"), row
+    page = await tool("query", kind="script_results", base=kept["revision"], parent=row["id"], offset=0, limit=16)
+    assert [(item["kind"], item["name"]) for item in page["items"]] == [("marker", "MCP kept")], page
+    again = await tool("run_script", base=kept["revision"], saved="MCP marker", args={"name": "MCP again"}, mode="preview")
+    assert again["state"] == "finished" and again["seed"] == "7", again
+    lost = await tool("run_script", base=kept["revision"], saved="Nobody")
+    assert lost["state"] == "failed" and lost["error"]["code"] == "missing", lost
+    return kept["revision"]
 
 
 async def described_project(tool, base):

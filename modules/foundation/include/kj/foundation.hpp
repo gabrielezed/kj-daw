@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace kj {
 
@@ -49,6 +50,7 @@ using PatternLaneId = Id<struct PatternLaneTag>;
 using PatternPlacementId = Id<struct PatternPlacementTag>;
 using MarkerId = Id<struct MarkerTag>;
 using RelationId = Id<struct RelationTag>;
+using ScriptId = Id<struct ScriptTag>;
 using AudioRegionId = Id<struct AudioRegionTag>;
 using VariantId = Id<struct VariantTag>;
 using PartId = Id<struct PartTag>;
@@ -71,6 +73,12 @@ inline constexpr unsigned max_tempo = 999'000;
 
 SampleFrame frame_at(Tick tick, unsigned milli_bpm, unsigned sample_rate);
 bool valid_utf8(std::string_view text) noexcept;
+// Text of several lines as one line: \\ for a backslash and \n, \r and \t for those characters. unescape_lines throws for
+// any other escape.
+std::string escape_lines(std::string_view text);
+std::string unescape_lines(std::string_view text);
+// Pieces of at most `bytes` bytes, cut between characters. Empty text has none.
+std::vector<std::string_view> text_pieces(std::string_view text, std::size_t bytes);
 bool valid_name(std::string_view text) noexcept;
 // A JSON string literal, escaping quotes, backslashes and every control character.
 std::string json_quote(std::string_view text);
