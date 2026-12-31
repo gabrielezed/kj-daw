@@ -7,14 +7,16 @@
 #include <unordered_set>
 #include <vector>
 
-// VARIANT-001 (ADR-118): moves what a track plays between the project, where it sounds, and the versions of a part.
+// VARIANT-001 (ADR-118): moves what a track or the pattern row plays between the project, where it sounds, and the versions
+// of a part.
 namespace kj {
 
 class PartEditor {
 public:
     // `entity` and `add_source` make objects of the project, which a receipt lists. `hidden` and `source` only take IDs.
     PartEditor(Project& project, std::function<std::uint64_t()> entity, std::function<std::uint64_t()> hidden,
-               std::function<SourceId()> source, std::function<SourceId(MidiSource)> add_source);
+               std::function<SourceId()> source, std::function<SourceId(MidiSource)> add_source,
+               std::function<PatternId(PatternId)> copy_pattern);
 
     // Keeps what plays now under the variant that is active and goes on with a copy, as the new one. It sounds the same.
     void try_variant(const std::vector<TrackId>& tracks, Tick start, Tick end, VariantId variant);
@@ -35,7 +37,8 @@ private:
     std::function<std::uint64_t()> entity_, hidden_;
     std::function<SourceId()> source_;
     std::function<SourceId(MidiSource)> add_source_;
-    std::unordered_set<std::uint64_t> taken_; // The notes, clips and items that sound.
+    std::function<PatternId(PatternId)> copy_pattern_;
+    std::unordered_set<std::uint64_t> taken_; // The notes, clips, items and pattern placements that sound.
 };
 
 // The error for an ID that nothing in the audible project has. It names the variant that holds it, if there is one.

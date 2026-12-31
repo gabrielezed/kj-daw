@@ -218,7 +218,7 @@ TEST_CASE("MIX-012 reads, files, descriptions and combination keep the switch", 
     std::istringstream again(stored(off));
     CHECK(read_project(again) == off);
     auto text = stored(off);
-    text.replace(text.find("KJ-PROJECT 39"), 13, "KJ-PROJECT 31");
+    text.replace(text.find("KJ-PROJECT 40"), 13, "KJ-PROJECT 31");
     std::istringstream refused(text);
     CHECK_THROWS_AS(read_project(refused), Error);
     text = stored(off);

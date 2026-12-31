@@ -560,7 +560,7 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override {
         cancel();
-        if (e.y >= lane_top() && !on_resize_band(e.x, e.y) && variant_mouse(e)) return;
+        if (!on_resize_band(e.x, e.y) && variant_mouse(e)) return;
         if (e.y >= lane_top()) chosen_place.reset();
         if (e.x < header_width && e.y >= lane_top() && e.mods.isLeftButtonDown()) {
             const auto index = lane_at(e.y);
@@ -2021,7 +2021,7 @@ public:
     // VARIANT-002 (ADR-118): the variants of tracks and parts.
     struct Listening {
         VariantPlace place;
-        bool covers(TrackId track) const { return std::ranges::find(place.tracks, track) != place.tracks.end(); }
+        bool covers(TrackId track) const { return place.covers(track); }
     };
     std::optional<Listening> hearing_original; // While O is held. Set by the owner, which plays it.
     std::optional<VariantPlace> selected_place() const;
@@ -2029,6 +2029,9 @@ public:
     std::optional<juce::Rectangle<int>> track_switch(int index) const;
     std::optional<juce::Rectangle<int>> track_plus(int index) const;
     std::optional<juce::Rectangle<int>> part_switch(const Part&, int index) const;
+    std::optional<juce::Rectangle<int>> row_switch(const Part&) const; // The pattern row.
+    std::optional<juce::Rectangle<int>> section_switch(const Marker&) const;
+    std::optional<juce::Rectangle<int>> section_plus(const Marker&) const;
     void try_variant();
     void try_variant(const VariantPlace&);
     void choose_variant(const VariantPlace&, VariantId);
@@ -2114,6 +2117,10 @@ private:
     std::optional<SwitchHit> variant_switch_at(juce::Point<int>) const;
     void paint_track_switch(juce::Graphics&, const Palette&, int index) const;
     void paint_parts(juce::Graphics&, const Palette&) const;
+    void paint_part(juce::Graphics&, const Palette&, const Part&, float bottom, std::optional<juce::Rectangle<int>> area) const;
+    int switch_width(const VariantPlace&) const;
+    std::string section_variant_name(const VariantPlace&) const;
+    void follow_pattern(const Project& before);
     void step_variant(const VariantPlace&, bool backwards, bool header);
     juce::PopupMenu away_menu(const VariantPlace&);
     void rename_variant(VariantId);

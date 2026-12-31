@@ -3499,6 +3499,68 @@ bool Workspace::verify(const juce::File& folder) {
             arrangement.automation = automation;
         }
         {
+            // VARIANT-002 (ADR-135): a section of the SECTIONS lane has the switch for every track and the pattern row.
+            const auto before = state.view.project;
+            const auto view = std::exchange(arrangement.timeline, Timeline{});
+            const TrackId bass{state.commit({AddTrack{"Bass line"}}).front()}, drums{state.commit({AddTrack{"Drum line"}}).front()},
+                empty{state.commit({AddTrack{"Empty"}}).front()};
+            state.commit({AddClip{bass, "Bass", {0}, {15360}}, AddClip{drums, "Fill", {7680}, {7680}}});
+            const PatternId beat{state.commit({AddPattern{"Beat", {3840}}}).front()};
+            state.commit({AddPatternLane{beat, drums, "Kick"}, PlacePattern{beat, {7680}}});
+            const MarkerId drop{state.commit({AddMarker{"Drop", {7680}, {7680}}}).front()};
+            const auto marker = [&]() -> const Marker& { return *std::ranges::find(state.view.project->markers, drop, &Marker::id); };
+            const auto choice = [&] { return section_choice(*state.view.project, place_of(marker())); };
+            const auto key = [&](char value, int modifiers = 0) { return keyPressed(juce::KeyPress(value, modifiers, 0)); };
+            const auto press = [&](juce::Point<int> at) {
+                arrangement.mouseDown(mouse(arrangement, at));
+                arrangement.mouseUp(mouse(arrangement, at));
+            };
+            arrangement.time_selection.reset();
+            state.selection.pattern = beat;
+            state.publish();
+            const auto plus = arrangement.section_plus(marker());
+            require(plus && !arrangement.section_switch(marker()), "A section with one version does not show only a plus");
+            press(plus->getCentre());
+            const auto place = arrangement.section_switch(marker());
+            require(place && state.view.project->part_variants.back().name == "Drop 2" && choice().active == state.view.project->part_variants.back().id,
+                    "The plus did not try a variant of the section");
+            require(marker().start == Tick{7680} && state.view.project->parts.size() == state.view.project->tracks.size() + 1,
+                    "The variant of the section does not cover every track and the pattern row");
+            const auto variant = *choice().active;
+            require(state.selection.pattern != beat && state.view.project->pattern_placements.back().pattern == state.selection.pattern,
+                    "The Channel Rack still shows the pattern of Original");
+            const auto shown = [&](TrackId id) {
+                return std::ranges::count_if(state.view.project->parts, [&](const Part& part) { return part.track == id && stands_alone(*state.view.project, part); });
+            };
+            require(!shown(bass) && !shown(drums) && !shown(pattern_row), "The tracks repeat the switch of the section");
+            const auto fill = std::ranges::find(state.view.project->tracks, drums, &Track::id)->clips.front().id;
+            state.commit({RemoveClip{fill}});
+            require(image(*this, run.getChildFile("section-variant.png"), 1.0f), "Cannot capture a section with a variant");
+            press({place->getX() + 4, place->getCentreY()});
+            require(choice().active == VariantId{} && state.selection.pattern == beat &&
+                        std::ranges::find(state.view.project->tracks, drums, &Track::id)->clips.size() == 1, "The arrow did not choose Original for the section");
+            require(key('t') && choice().active == variant && key('t', juce::ModifierKeys::shiftModifier) && !choice().active->value,
+                    "T and Shift+T did not switch the section");
+            // One track goes its own way.
+            arrangement.choose_variant({{drums}, marker().start, marker().length}, variant);
+            require(!choice().active && shown(drums) && shown(bass) && !shown(empty), "The section does not show a mix with a switch on each track that plays");
+            require(image(*this, run.getChildFile("section-mix.png"), 1.0f), "Cannot capture a section that plays a mix");
+            const auto now = arrangement.section_switch(marker());
+            require(now.has_value(), "A section that plays a mix has no switch");
+            press({now->getX() + 4, now->getCentreY()});
+            press({now->getX() + 4, now->getCentreY()});
+            require(choice().active.has_value(), "The arrows do not leave the mix");
+            // A click on the section selects it, and V tries another variant of it.
+            press({arrangement.section_switch(marker())->getX() - 12, now->getCentreY()});
+            require(arrangement.time_selection && key('v') && choice().offered.size() == 3 && state.view.project->part_variants.back().name == "Drop 3",
+                    "V did not try a variant of the section that was clicked");
+            require(arrangement.variant_menu(place_of(marker())).getNumItems() >= 5, "The list of a section misses a variant or an action");
+            state.selection.pattern = {};
+            arrangement.time_selection.reset();
+            while (state.view.project->tracks != before->tracks || !state.view.project->parts.empty() || state.view.project->markers != before->markers) dispatch(undo);
+            arrangement.timeline = view;
+        }
+        {
             // VARIANT-002 (ADR-128): each strip, the master and the whole mix have the switch for their sound.
             const auto before = state.view.project;
             if (!show_mixer) dispatch(mixer_view);

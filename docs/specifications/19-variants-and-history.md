@@ -8,7 +8,7 @@
 
 | Exists | Missing |
 | --- | --- |
-| Up to 16 takes of an audio item, chosen with arrows on the item ([ADR-034](../decisions/0034-item-takes.md)), and variants of what a track plays, whole or in a range ([ADR-118](../decisions/0118-variants-of-parts.md)), or how a channel sounds ([ADR-128](../decisions/0128-variants-of-the-sound.md)) | Alternatives of a section |
+| Up to 16 takes of an audio item, chosen with arrows on the item ([ADR-034](../decisions/0034-item-takes.md)), and variants of what a track plays, whole or in a range ([ADR-118](../decisions/0118-variants-of-parts.md)), of a whole section ([ADR-135](../decisions/0135-variants-of-a-section.md)), or how a channel sounds ([ADR-128](../decisions/0128-variants-of-the-sound.md)) | Alternatives of another length |
 | Whole-project variants and checkpoints in a separate window ([ADR-032](../decisions/0032-checkpoints-and-variants.md)) | A switch where the music is. Today a name must be typed first |
 | Opening a variant as a new session ([ADR-037](../decisions/0037-live-musical-history.md)) | A switch that keeps playback, undo and agent access |
 | Comparison by entity and three-way combination ([ADR-041](../decisions/0041-semantic-project-diff.md), [ADR-042](../decisions/0042-three-way-combination.md)) | A way to choose parts by ear |
@@ -36,7 +36,7 @@ Interface text never says branch, commit, merge, checkout, head or conflict.
 - **The sound of a channel is a part of its own.** For a track it holds the instrument, effects, sends, fader, pan, polarity, output and their automation over the whole song. For a group and the master it holds effects, fader and automation. Playing and sound are chosen independently: another take keeps the mix, another mix keeps the takes.
 - **A mix variant** covers the sound of every channel, or of the chosen ones. See [mixing and mastering](#mixing-and-mastering).
 - **Tempo, meter and sections**, and adding or removing tracks and groups, change only with a song variant.
-- **Pattern placements** play several tracks, so they form a row of their own. Section and song variants include that row. A single track variant does not change them, and KJ says so when the track sounds only through patterns.
+- **Pattern placements** play several tracks, so they form a row of their own. Section and song variants include that row. A single track variant does not change them. A new variant plays its own copies of the patterns ([ADR-135](../decisions/0135-variants-of-a-section.md)). KJ should say so when the track sounds only through patterns.
 - **A section marker is a shortcut to a range.** Moving or resizing it does not move variants. Its header shows the variants of the parts below it.
 
 A variant of a part cannot change length in this version. A longer Drop is a song variant.
@@ -144,7 +144,7 @@ All are registered, previewable and shared by desktop, CLI, live session and MCP
 
 | Operation | Effect |
 | --- | --- |
-| `variants.try` | Tracks, a range or the whole time line, and a name or an empty text for the next free one. Creates and selects a variant. A section name comes later |
+| `variants.try` | Tracks, or all of them with the patterns, a range or the whole time line, and a name or an empty text for the next free one. Creates and selects a variant |
 | `variants.select` | Variant for a scope. The scope may be smaller than the variant |
 | `variants.rename`, `variants.set-colour`, `variants.put-away`, `variants.remove` | The variant itself. Removing the active one is refused |
 | `variants.take-from-song` | Parts of a checkpoint or song variant into the current song |

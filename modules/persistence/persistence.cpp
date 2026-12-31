@@ -235,6 +235,9 @@ Project read_records(std::istream& stream, unsigned format) {
             if (versions.size() == max_part_versions) throw Error(ErrorCode::limit, "A part has at most 32 versions");
             versions.push_back({{record.integer<std::uint64_t>()}, {}});
             version = &versions.back();
+        } else if (format >= 40 && version && kind == "pattern-placement" && project.parts.back().track == pattern_row) {
+            // Format 40: the pattern row has versions of its own.
+            version->content.placements.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::uint64_t>()}, {record.integer<std::int64_t>()}});
         } else if (version && kind == "source" && !track) {
             auto& stored = version->content.sources;
             stored.push_back({{record.integer<std::uint64_t>()}, record.name(), {record.integer<std::int64_t>()}, {}});
@@ -772,11 +775,14 @@ void write_project(std::ostream& stream, const Project& project) {
                      << lane.track.value << ' ' << lane.source.value << '\n';
             });
     }
-    for (const auto& placement : project.pattern_placements)
-        emit([&](auto& line) {
-            line << "pattern-placement " << placement.id.value << ' ' << placement.pattern.value
-                 << ' ' << placement.start.value << '\n';
-        });
+    const auto write_placements = [&](const std::vector<PatternPlacement>& placements) {
+        for (const auto& placement : placements)
+            emit([&](auto& line) {
+                line << "pattern-placement " << placement.id.value << ' ' << placement.pattern.value
+                     << ' ' << placement.start.value << '\n';
+            });
+    };
+    write_placements(project.pattern_placements);
     for (const auto& variant : project.part_variants)
         emit([&](auto& line) {
             line << "part-variant " << variant.id.value << ' ' << std::quoted(variant.name) << ' ' << variant.colour << ' ' << variant.away << '\n';
@@ -792,6 +798,7 @@ void write_project(std::ostream& stream, const Project& project) {
             write_regions(version.content.regions);
             write_clips(version.content.clips);
             automation(version.content.automation);
+            write_placements(version.content.placements);
         }
     }
     for (const auto& sound : project.sounds) {

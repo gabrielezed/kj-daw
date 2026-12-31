@@ -177,7 +177,7 @@ TEST_CASE("Saved scripts survive the file and refuse a damaged one", "[scripting
     const std::vector<Command> commands{AddScript{"Long", source, R"({"a":"\\n"})", 9}, AddScript{"Empty arguments", "return 1", {}, 0}};
     desk.session.commit(desk.session.snapshot().revision, commands);
     const auto text = desk.text();
-    CHECK(text.starts_with("KJ-PROJECT 39\n"));
+    CHECK(text.starts_with("KJ-PROJECT 40\n"));
     CHECK(read(text) == desk.project());
     for (std::istringstream lines(text); lines;) {
         std::string line;
@@ -192,7 +192,7 @@ TEST_CASE("Saved scripts survive the file and refuse a damaged one", "[scripting
         INFO(from);
         CHECK_THROWS_AS(read(changed), Error);
     };
-    damaged("KJ-PROJECT 39", "KJ-PROJECT 37");
+    damaged("KJ-PROJECT 40", "KJ-PROJECT 37");
     damaged("\"Empty arguments\"", "\"Long\"");
     damaged("return 1\"", "return \\\\q1\"");
     damaged("\"Long\" \"Lua 5.5\" 9 0 0 0 0", "\"Long\" \"Lua 5.5\" 9 5 2 0 0");

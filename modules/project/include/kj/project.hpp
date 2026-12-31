@@ -422,6 +422,7 @@ struct PartContent {
     std::vector<MidiClip> clips{};
     std::vector<AudioRegion> regions{};
     std::vector<Automation> automation{};
+    std::vector<PatternPlacement> placements{}; // Only in the pattern row, where nothing else is.
     bool operator==(const PartContent&) const = default;
 };
 struct PartVersion {
@@ -429,7 +430,9 @@ struct PartVersion {
     PartContent content{};
     bool operator==(const PartVersion&) const = default;
 };
-// One track over [start, start + length). The parts of a track never overlap.
+// The pattern placements of the song are a row of their own, because a pattern plays several tracks (ADR-135).
+inline constexpr TrackId pattern_row{};
+// One track, or the pattern row, over [start, start + length). The parts of a track never overlap.
 struct Part {
     PartId id;
     TrackId track;
