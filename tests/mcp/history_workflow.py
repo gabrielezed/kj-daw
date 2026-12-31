@@ -159,7 +159,7 @@ async def run(args):
             rows = (await history("checkpoints", offset=0, limit=8))["items"]
             assert [(row["name"], row["kept"], row["thinned"]) for row in rows] == [
                 ("Saved", "save", False), ("Original", None, False), ("Pulse mix", None, False)], rows
-            assert rows[0]["snapshot"] == rows[1]["snapshot"] and rows[1]["author"] == "historian", rows
+            assert rows[0]["snapshot"] == rows[1]["snapshot"] and rows[1]["author"] == "KJ MCP adapter", rows
             asset = folder / "saved.kj.kj-assets" / (await query("assets"))[0]["digest"]
             hidden = asset.with_suffix(".missing")
             asset.rename(hidden)
