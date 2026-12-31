@@ -43,6 +43,8 @@ struct SelectVariant { std::vector<TrackId> tracks; Tick start, length; VariantI
 // or "Mix 2" for several channels.
 struct TrySound { std::vector<std::uint64_t> channels; std::string name; };
 struct SelectSound { std::vector<std::uint64_t> channels; VariantId variant; }; // ID zero is Original.
+// ADR-133: gives a version that waits these settings of the sound that plays. sound_settings.hpp names them.
+struct SendSoundSettings { std::uint64_t channel; VariantId variant; std::vector<std::string> settings; };
 struct RenameVariant { VariantId variant; std::string name; };
 struct SetVariantColour { VariantId variant; std::uint32_t colour; };
 struct PutAwayVariant { VariantId variant; bool away; };
@@ -292,7 +294,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker,
                              SetMidiInput, SetMidiOutput, SetTrackRole, AddRelation, SetRelationState, SetRelationNote, MeasureRelation, RemoveRelation,
                              TryVariant, SelectVariant, RenameVariant, SetVariantColour, PutAwayVariant, RemoveVariant,
-                             TrySound, SelectSound>;
+                             TrySound, SelectSound, SendSoundSettings>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
@@ -372,6 +374,7 @@ inline const MediaServices no_media_services{};
 // Moves processor inserts stored with an older provider schema, and their automation, to the registered
 // one. Sessions do this on open and on every edit; other readers of a file call it after loading (ADR-053).
 bool upgrade_effects(Project&, const DeviceCatalog&);
+bool upgrade_effects(std::vector<Insert>&, std::vector<Automation>&, const DeviceCatalog&); // Of one channel.
 
 // A private copy of a project that takes one command at a time, for a caller that reads its own changes between edits.
 // The recorded commands, committed on the same base, give the same project and the same IDs. Not thread-safe.

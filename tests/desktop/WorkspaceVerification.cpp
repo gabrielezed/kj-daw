@@ -3577,8 +3577,38 @@ bool Workspace::verify(const juce::File& folder) {
             require(track().mix.gain == -900 && state.view.project->master_gain == -100, "The next arrow did not change the whole mix");
             mixer.choose_sound(voice.value, sound);
             require(!sound_choice(*state.view.project, std::nullopt).active && whole->several(), "A mix of several variants takes the name of one");
-            require(mixer.sound_menu(std::nullopt, sound_choice(*state.view.project, std::nullopt)).getNumItems() == 5, "The list of the mix misses a variant or an action");
+            require(mixer.sound_menu(std::nullopt, sound_choice(*state.view.project, std::nullopt)).getNumItems() == 6, "The list of the mix misses a variant or an action");
             require(image(*this, run.getChildFile("mixer-sounds.png"), 1.0f), "Cannot capture the sounds in the mixer");
+            {
+                // VARIANT-004 (ADR-133): a change goes to the other version, and a value that was chosen there stays until its lamp is lit.
+                const auto start = state.view.project;
+                const auto other = [&] { return *sound_in_version(*state.view.project, voice.value, {}); };
+                state.commit({SelectSound{{voice.value}, {}}}); // A step of its own, so that the undo steps below return to the start.
+                state.commit({SetTrackGain{voice, -700}});
+                mixer.choose_sound(voice.value, sound);
+                state.commit({SetTrackGain{voice, -500}});
+                state.commit({SetTrackPan{voice, 250}});
+                mixer.send_changes(voice.value);
+                require(send_window && send_panel && send_panel->visible_rows().size() == 4, "Send Changes does not list the changes");
+                const auto& rows = send_panel->visible_rows();
+                juce::String shown;
+                for (std::size_t i = 0; i < rows.size(); ++i) shown << "\n" << rows[i].name << " = " << rows[i].value << (send_panel->is_lit(i) ? " lit" : "");
+                require(rows[0].name == "Pan" && rows[0].value == "center  to  R 25.0" && send_panel->is_lit(0), "The last change is not first and lit");
+                require(rows[1].name == "Volume" && rows[1].value == "2.00 dB  to  -5.00 dB" && rows[2].name == "Original" && rows[2].value == "-7.00 dB" && rows[3].value == "-9.00 dB" &&
+                            !send_panel->is_lit(1) && !send_panel->is_lit(2), ("The own value of the other version is not shown:" + shown).toRawUTF8());
+                require(image(*send_window, run.getChildFile("send-changes.png"), 1.0f), "Cannot capture Send Changes");
+                control<juce::Button>(*send_panel, "Send")->onClick();
+                require(other().pan == 250 && other().gain == -700 && track().mix.gain == -500, "The change was not sent alone");
+                require(send_panel->visible_rows().size() == 3, "A change that was sent is still listed");
+                send_panel->toggle(1);
+                send_panel->submit();
+                require(other().gain == -500 && send_panel->visible_rows().size() == 2, "The own value did not give way when it was asked to");
+                dispatch(undo);
+                require(other().gain == -700 && other().pan == 250, "Send Changes is not one undo step");
+                send_window.reset();
+                send_panel = nullptr;
+                while (state.view.project->sounds != start->sounds || state.view.project->tracks != start->tracks) dispatch(undo);
+            }
             {
                 // VARIANT-004: the two mixes are rendered and heard side by side. Nothing in the project changes.
                 const auto revision = state.view.revision;

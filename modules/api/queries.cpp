@@ -1,4 +1,5 @@
 #include <kj/queries.hpp>
+#include <kj/sound_settings.hpp>
 
 #include "json.hpp"
 #include "typed_input.hpp"
@@ -33,6 +34,7 @@ constexpr std::array queries{
     ProjectQuery{"variant_content", "part:partId"},
     ProjectQuery{"variant_sounds", ""},
     ProjectQuery{"variant_sound_content", "sound:partId"},
+    ProjectQuery{"variant_sound_differences", "sound:partId"},
     ProjectQuery{"production", ""},
     ProjectQuery{"devices", ""},
     ProjectQuery{"assets", ""},
@@ -649,6 +651,19 @@ QueryRows variant_sound_content(const Project& project, const DeviceCatalog& dev
     return rows_of(std::move(rows), [](const ValueMap& row) { return row; });
 }
 
+// The settings of the sound that plays that differ in each version that waits, by the names that variants.send-settings takes.
+QueryRows variant_sound_differences(const Project& project, const DeviceCatalog& devices, PartId wanted) {
+    const auto sound = std::ranges::find(project.sounds, wanted, &SoundPart::id);
+    if (sound == project.sounds.end()) throw Error(ErrorCode::missing, "Sound does not exist");
+    const auto now = sound_of(project, sound->channel);
+    const auto shown = [](const SettingValue& value) { return std::visit([](const auto& item) { return Value{item}; }, value); };
+    std::vector<ValueMap> rows;
+    for (const auto& [variant, content] : sound->versions)
+        for (const auto& [setting, here, there] : sound_differences(now, *content, devices))
+            rows.push_back(table(field("variant", id(variant.value)), field("setting", setting), field("here", shown(here)), field("there", shown(there))));
+    return rows_of(std::move(rows), [](const ValueMap& row) { return row; });
+}
+
 std::string find_text(const ValueMap& fields, std::string_view name) {
     const auto* value = find_value(fields, name);
     if (const auto* text = std::get_if<std::string>(&value->data)) return *text;
@@ -715,6 +730,7 @@ QueryRows project_rows(std::string_view kind, const Project& project, const Devi
     if (kind == "variant_content") return variant_content(project, PartId{parent});
     if (kind == "variant_sounds") return variant_sounds(project, devices);
     if (kind == "variant_sound_content") return variant_sound_content(project, devices, PartId{parent});
+    if (kind == "variant_sound_differences") return variant_sound_differences(project, devices, PartId{parent});
     if (kind == "production" || kind == "devices" || kind == "resources")
         return track_devices(project, devices, kind == "production", kind == "resources");
     if (kind == "assets")

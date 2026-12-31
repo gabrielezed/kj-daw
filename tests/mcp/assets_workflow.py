@@ -425,6 +425,16 @@ async def routing_entities(tool, base, track):
         op("inserts.remove", channel=group, slot=next(
             item for item in await pages(tool, "routing", tried["revision"]) if item["id"] == group)["inserts"][0]["id"]),
         op("tracks.set-gain", track=child, gain=-200)])
+    # ADR-133: one setting of the sound that plays goes to the version that waits, and the others stay.
+    sound = next(item["id"] for item in await pages(tool, "variant_sounds", edited["revision"]) if item["channelId"] == child)
+    async def differences(base):
+        page = await tool("query", kind="variant_sound_differences", parent=sound, base=base, offset=0, limit=128)
+        return {row["setting"]: (row["here"], row["there"]) for row in page["items"]}
+    apart = await differences(edited["revision"])
+    assert {"gain", "instrument"} <= apart.keys() and apart["gain"][0] == -200, apart
+    edited = await tool("commit_transaction", base=edited["revision"], operations=[
+        op("variants.send-settings", channel=child, variant="0", settings="gain")])
+    assert (await differences(edited["revision"])).keys() == apart.keys() - {"gain"}
     # #244: a label says what an insert holds, and the reads say when that may have changed.
     row = next(item for item in await pages(tool, "routing", edited["revision"]) if item["id"] == track)
     slot = row["inserts"][-1]["id"]
