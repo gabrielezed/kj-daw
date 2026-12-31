@@ -250,6 +250,7 @@ jobs:
             'rgb(0xb1bfc5)' = 'rgb(0x6f787c)'
             'rgb(0x006f64)' = 'rgb(0x00685d)'
             'rgb(0x905000)' = 'rgb(0x894c00)'
+            'rgb(0x008556)' = 'rgb(0x00593a)'
           }
           foreach ($old in $changes.Keys) {
             if ([regex]::Matches($proposed, [regex]::Escape($old)).Count -ne 1) { throw "Ambiguous palette literal: $old" }
