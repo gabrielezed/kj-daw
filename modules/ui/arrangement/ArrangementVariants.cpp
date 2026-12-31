@@ -57,16 +57,72 @@ std::optional<juce::Rectangle<int>> Arrangement::part_switch(const Part& part, i
     const auto right = std::min(static_cast<float>(getWidth()), static_cast<float>(header_width) + timeline.x(part.end().value)) - 4.0f;
     const auto room = static_cast<int>(right) - left;
     if (room < VariantSwitch::width) return {};
+    return juce::Rectangle<int>(left, row(index) + height - 20, std::min(room, switch_width(place_of(part))), VariantSwitch::height);
+}
+
+int Arrangement::switch_width(const VariantPlace& place) const {
     int widest = width_of("Original");
-    const auto choice = choice_at(*state.view.project, place_of(part));
-    for (const auto id : choice.offered) widest = std::max(widest, width_of(name_of(*state.view.project, id)));
-    return juce::Rectangle<int>(left, row(index) + height - 20, std::min({room, widest + 2 * VariantSwitch::arrow + 34, 190}), VariantSwitch::height);
+    for (const auto id : choice_at(*state.view.project, place).offered) widest = std::max(widest, width_of(name_of(*state.view.project, id)));
+    return std::min(widest + 2 * VariantSwitch::arrow + 34, 190);
+}
+
+// At the right end, because the pattern blocks have their names on the left.
+std::optional<juce::Rectangle<int>> Arrangement::row_switch(const Part& part) const {
+    if (!pattern_lane()) return {};
+    const auto left = static_cast<int>(std::max(0.0f, timeline.x(part.start.value))) + header_width + 4;
+    const auto right = static_cast<int>(std::min(static_cast<float>(getWidth()), static_cast<float>(header_width) + timeline.x(part.end().value))) - 4;
+    if (right - left < VariantSwitch::width) return {};
+    const auto width = std::min(right - left, switch_width(place_of(part)));
+    return juce::Rectangle<int>(right - width, marker_bottom() + pattern_height - 20, width, VariantSwitch::height);
+}
+
+// Where the switch of a section ends. The last pixels of the section are its handle.
+static constexpr int section_handle = 9;
+
+std::optional<juce::Rectangle<int>> Arrangement::section_switch(const Marker& marker) const {
+    if (!marker_lane() || !marker.length.value || (marker_drag && marker_drag->id == marker.id && marker_drag->start != marker_drag->from)) return {};
+    const auto left = static_cast<int>(std::max(0.0f, timeline.x(marker.start.value))) + header_width + 4;
+    const auto right = static_cast<int>(std::min(static_cast<float>(getWidth() - header_width), timeline.x(marker.start.value + marker.length.value))) + header_width - section_handle;
+    const auto place = place_of(marker);
+    if (right - left < VariantSwitch::width || !section_choice(*state.view.project, place).several()) return {};
+    const auto name = width_of(juce::String::fromUTF8(marker.name.c_str())) + 14;
+    const auto width = std::clamp(right - left - name, static_cast<int>(VariantSwitch::width), switch_width(place));
+    return juce::Rectangle<int>(right - width, conductor_bottom() + 4, width, VariantSwitch::height);
+}
+
+std::optional<juce::Rectangle<int>> Arrangement::section_plus(const Marker& marker) const {
+    if (!marker_lane() || !marker.length.value || marker_drag) return {};
+    const auto left = static_cast<int>(std::max(0.0f, timeline.x(marker.start.value))) + header_width + 4;
+    const auto right = static_cast<int>(std::min(static_cast<float>(getWidth() - header_width), timeline.x(marker.start.value + marker.length.value))) + header_width - section_handle;
+    const auto& project = *state.view.project;
+    const auto place = place_of(marker);
+    if (right - left < 40 || section_choice(project, place).several()) return {};
+    const auto plays = [&](const auto& items) {
+        return std::ranges::any_of(items, [&](const auto& item) { return item.start >= place.start && item.start.value < place.end(); });
+    };
+    if (!plays(project.pattern_placements) &&
+        std::ranges::none_of(project.tracks, [&](const Track& track) { return plays(track.clips) || plays(track.regions); })) return {}; // Nothing to try an alternative of.
+    return juce::Rectangle<int>(right - 16, conductor_bottom() + 4, 16, VariantSwitch::height);
 }
 
 std::optional<Arrangement::SwitchHit> Arrangement::variant_switch_at(juce::Point<int> at) const {
+    if (at.y < lane_top()) {
+        if (at.x < header_width || at.y < conductor_bottom()) return {};
+        if (at.y >= marker_bottom()) {
+            for (const auto& part : state.view.project->parts)
+                if (part.track == pattern_row && stands_alone(*state.view.project, part))
+                    if (const auto area = row_switch(part); area && area->contains(at)) return SwitchHit{place_of(part), VariantSwitch::part_at(*area, at), false};
+            return {};
+        }
+        const auto* marker = hit_marker(at.x);
+        if (!marker) return {};
+        if (const auto area = section_switch(*marker); area && area->contains(at)) return SwitchHit{place_of(*marker), VariantSwitch::part_at(*area, at), false};
+        if (const auto area = section_plus(*marker); area && area->expanded(2).contains(at)) return SwitchHit{place_of(*marker), VariantSwitch::Part::name, true};
+        return {};
+    }
     const auto index = lane_at(at.y);
     const auto& tracks = state.view.project->tracks;
-    if (at.y < lane_top() || index < 0 || index >= static_cast<int>(tracks.size())) return {};
+    if ( index < 0 || index >= static_cast<int>(tracks.size())) return {};
     const auto track = tracks[static_cast<std::size_t>(index)].id;
     if (at.x < header_width) {
         if (const auto area = track_switch(index); area && area->contains(at)) return SwitchHit{whole_track(track), VariantSwitch::part_at(*area, at), false};
@@ -96,31 +152,43 @@ void Arrangement::paint_parts(juce::Graphics& g, const Palette& p) const {
     for (const auto& part : project.parts) {
         const auto index = index_of(part.track);
         if (!index || track_height(*index) <= compact_height) continue;
-        const auto left = timeline.x(part.start.value), right = std::min(width, timeline.x(part.end().value));
+        const auto left = timeline.x(part.start.value), right = timeline.x(part.end().value);
         const auto bottom = static_cast<float>(row(*index) + track_height(*index)) - 2.0f;
         if (right < 0 || left > width || bottom < static_cast<float>(lane_top()) || bottom - 20 > static_cast<float>(getHeight())) continue;
         if (!stands_alone(project, part)) continue;
-        const auto place = place_of(part);
-        const bool original = hearing_original && hearing_original->covers(part.track) && hearing_original->place.covers(part);
-        const auto variant = std::ranges::find(project.part_variants, original ? VariantId{} : part.active, &PartVariant::id);
-        const bool chosen = chosen_place && chosen_place->covers(part);
-        const auto colour = variant == project.part_variants.end() ? p.muted : variant->colour ? juce::Colour(0xff000000u | variant->colour) : p.accent;
-        g.setColour(colour.withAlpha(chosen ? 1.0f : 0.75f));
-        g.fillRect(juce::Rectangle<float>(left, bottom - (chosen ? 3.0f : 2.0f), right - left, chosen ? 3.0f : 2.0f));
-        g.fillRect(juce::Rectangle<float>(left, bottom - 8.0f, 2.0f, 8.0f));
-        g.fillRect(juce::Rectangle<float>(right - 2.0f, bottom - 8.0f, 2.0f, 8.0f));
-        if (const auto area = part_switch(part, *index))
-            VariantSwitch::paint(g, p, area->translated(-header_width, 0),
-                                 variant_label(choice_at(project, place), area->getWidth() - 2 * VariantSwitch::arrow, original),
-                                 original ? VariantSwitch::Part::name : variant_hover && variant_hover->place == place ? variant_hover->part
-                                                                                                                     : VariantSwitch::Part::none, 1.0f);
+        paint_part(g, p, part, bottom, part_switch(part, *index));
     }
+}
+
+void Arrangement::paint_part(juce::Graphics& g, const Palette& p, const Part& part, float bottom, std::optional<juce::Rectangle<int>> area) const {
+    const auto& project = *state.view.project;
+    const auto left = timeline.x(part.start.value), right = std::min(static_cast<float>(getWidth() - header_width), timeline.x(part.end().value));
+    const auto place = place_of(part);
+    const bool original = hearing_original && hearing_original->place.covers(part);
+    const auto variant = std::ranges::find(project.part_variants, original ? VariantId{} : part.active, &PartVariant::id);
+    const bool chosen = chosen_place && chosen_place->covers(part);
+    const auto colour = variant == project.part_variants.end() ? p.muted : variant->colour ? juce::Colour(0xff000000u | variant->colour) : p.accent;
+    g.setColour(colour.withAlpha(chosen ? 1.0f : 0.75f));
+    g.fillRect(juce::Rectangle<float>(left, bottom - (chosen ? 3.0f : 2.0f), right - left, chosen ? 3.0f : 2.0f));
+    g.fillRect(juce::Rectangle<float>(left, bottom - 8.0f, 2.0f, 8.0f));
+    g.fillRect(juce::Rectangle<float>(right - 2.0f, bottom - 8.0f, 2.0f, 8.0f));
+    if (!area) return;
+    VariantSwitch::paint(g, p, area->translated(-header_width, 0),
+                         variant_label(choice_at(project, place), area->getWidth() - 2 * VariantSwitch::arrow, original),
+                         original ? VariantSwitch::Part::name : variant_hover && variant_hover->place == place ? variant_hover->part
+                                                                                                               : VariantSwitch::Part::none, 1.0f);
 }
 
 // The time selection comes first, then the selected items, then the track.
 std::optional<VariantPlace> Arrangement::selected_place() const {
     const auto& project = *state.view.project;
     const auto& selection = state.selection;
+    if (selection.pattern_placement.value) {
+        const auto placed = std::ranges::find(project.pattern_placements, selection.pattern_placement, &PatternPlacement::id);
+        if (placed == project.pattern_placements.end()) return {};
+        if (time_selection) return VariantPlace{{pattern_row}, time_selection->first, {time_selection->second.value - time_selection->first.value}};
+        return VariantPlace{{pattern_row}, placed->start, find_pattern(project, placed->pattern)->length};
+    }
     VariantPlace place;
     auto first = max_tick, last = std::int64_t{};
     for (const auto& track : project.tracks) {
@@ -189,16 +257,21 @@ std::optional<VariantPlace> Arrangement::version_place() const {
 }
 
 void Arrangement::try_variant() {
-    const auto place = selected_place();
+    // A section that was clicked, as long as its range is the selected one.
+    const bool section = chosen_place && chosen_place->section() && time_selection && time_selection->first == chosen_place->start &&
+                         time_selection->second.value == chosen_place->end();
+    const auto place = section ? chosen_place : selected_place();
     if (!place) {
-        if (report) report("Select a track, some items or a range first. V tries a variant of it.");
+        if (report) report("Select a track, some items, a section or a range first. V tries a variant of it.");
         return;
     }
     try_variant(*place);
 }
 
 void Arrangement::try_variant(const VariantPlace& place) {
-    const auto created = state.commit({TryVariant{place.tracks, place.start, place.length, {}}});
+    const auto before = state.view.project;
+    const auto created = state.commit({TryVariant{place.tracks, place.start, place.length, section_variant_name(place)}});
+    follow_pattern(*before);
     chosen_place = place; // The items keep their IDs in every version, so the selection stays.
     if (notice) notice("New variant  /  " + name_of(*state.view.project, {created.front()}) + "  /  T switches, hold O to hear Original");
     repaint();
@@ -207,10 +280,46 @@ void Arrangement::try_variant(const VariantPlace& place) {
 void Arrangement::choose_variant(const VariantPlace& place, VariantId variant) {
     const Command command = SelectVariant{place.tracks, place.start, place.length, variant};
     const auto step = step_of(place);
+    const auto before = state.view.project;
     state.commit_result(std::span(&command, 1), state.view.revision, {}, &step);
+    follow_pattern(*before);
     chosen_place = place;
     if (notice) notice("Variant  /  " + name_of(*state.view.project, variant));
     repaint();
+}
+
+// "Drop 2" for the first alternative of the section Drop. KJ names the others.
+std::string Arrangement::section_variant_name(const VariantPlace& place) const {
+    const auto& project = *state.view.project;
+    const auto marker = std::ranges::find_if(project.markers, [&](const Marker& item) { return item.length.value && place_of(item) == place; });
+    if (marker == project.markers.end()) return {};
+    for (unsigned number = 2;; ++number) {
+        auto name = marker->name + " " + std::to_string(number);
+        if (!valid_name(name)) return {};
+        if (std::ranges::find(project.part_variants, name, &PartVariant::name) == project.part_variants.end()) return name;
+    }
+}
+
+// A placement keeps its ID in every version while its pattern changes. The Channel Rack then goes on with the one that plays.
+void Arrangement::follow_pattern(const Project& before) {
+    auto& selection = state.selection;
+    const auto* shown = find_pattern(before, selection.pattern);
+    if (!shown) return;
+    for (const auto& old : before.pattern_placements) {
+        if (old.pattern != shown->id) continue;
+        const auto& now = state.view.project->pattern_placements;
+        const auto placed = std::ranges::find(now, old.id, &PatternPlacement::id);
+        if (placed == now.end() || placed->pattern == old.pattern) continue;
+        const auto& lanes = find_pattern(*state.view.project, placed->pattern)->lanes;
+        const auto index = static_cast<std::size_t>(std::ranges::find(shown->lanes, selection.pattern_lane, &PatternLane::id) - shown->lanes.begin());
+        if (selection.editing_pattern_lane && index < lanes.size()) selection.choose_lane(placed->pattern, lanes[index]);
+        else {
+            selection.pattern = placed->pattern;
+            selection.pattern_lane = index < lanes.size() ? lanes[index].id : PatternLaneId{};
+        }
+        state.publish();
+        return;
+    }
 }
 
 void Arrangement::step_variant(const VariantPlace& place, bool backwards, bool header) {
@@ -301,8 +410,10 @@ bool Arrangement::variant_mouse(const juce::MouseEvent& e) {
     const auto hit = variant_switch_at(e.getPosition());
     if (!hit || e.mods.isPopupMenu()) return false;
     const bool header = e.x < header_width;
-    state.selection.choose(hit->place.tracks.front(), {}, false);
-    state.publish();
+    if (!hit->place.section() && hit->place.tracks.front() != pattern_row) {
+        state.selection.choose(hit->place.tracks.front(), {}, false);
+        state.publish();
+    }
     if (hit->plus) {
         tried = true;
         perform([&] { try_variant(hit->place); });

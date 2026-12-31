@@ -2,6 +2,7 @@
 #include "variant_song.hpp"
 
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 using namespace kj;
 using namespace kj::test;
@@ -317,7 +318,7 @@ TEST_CASE("Format 36 keeps variants and refuses damaged ones", "[persistence][va
     song.run("variants.try " + track + " 0 1920 \"Heavy \\\"2\\\"\"");
     song.run("variants.try " + track + " 960 0 \"Third\"");
     const auto text = saved(song.project());
-    CHECK(text.starts_with("KJ-PROJECT 39\n"));
+    CHECK(text.starts_with("KJ-PROJECT 40\n"));
     const auto again = loaded(text);
     CHECK(again == song.project());
     CHECK(saved(again) == text);
@@ -329,7 +330,7 @@ TEST_CASE("Format 36 keeps variants and refuses damaged ones", "[persistence][va
         copy.replace(at, from.size(), to);
         return copy;
     };
-    CHECK_THROWS_AS(loaded(damaged("KJ-PROJECT 39", "KJ-PROJECT 35")), Error);
+    CHECK_THROWS_AS(loaded(damaged("KJ-PROJECT 40", "KJ-PROJECT 35")), Error);
     CHECK_THROWS_AS(loaded(damaged("\npart-version 0\n", "\npart-version 9999\n")), Error);
     CHECK_THROWS_AS(loaded(damaged("\npart-version 0\n", "\npart-version 0\ntrack 9999 \"X\" 0 0 0 0 \"\" 0 0 0\n")), Error);
     CHECK_THROWS_AS(loaded(damaged("\npart-version 0\n", "\npart-version 0\npart-version 0\n")), Error);
@@ -363,4 +364,91 @@ TEST_CASE("Reads and comparison cover the versions that wait", "[unit][variants]
     CHECK(kinds("variantPart") == 1);
     CHECK(kinds("clip") == 0); // The clip is the same one in both versions.
     CHECK(std::ranges::count(diff_projects(*before, *tried).changes, "variant", &EntityChange::kind) == 1);
+}
+
+// VARIANT-001 (ADR-135): every track and the pattern row over one range.
+TEST_CASE("A section variant covers every track and the pattern row", "[unit][variants][sections]") {
+    Song song;
+    const auto bass = song.add("tracks.add \"Bass\""), drums = song.add("tracks.add \"Drums\"");
+    const auto line = song.add("clips.add " + bass + " \"Line\" 0 7680");
+    song.run("midi.add-notes " + line + " 0,480,40,100;1920,480,43,100;3840,480,45,100");
+    const auto beat = song.add("patterns.add \"Beat\" 1920");
+    song.run("pattern-lanes.add " + beat + " " + drums + " \"Kick\" 0");
+    const auto kick = song.project().patterns.front().lanes.front().source;
+    const auto add_kick = [&](SourceId source, int at) {
+        song.run("sources.add-notes " + std::to_string(source.value) + " " + std::to_string(at) + ",240,36,100");
+    };
+    add_kick(kick, 0);
+    for (const auto* at : {"0", "1920", "3840"}) song.run("pattern-placements.add " + beat + " " + at);
+    const auto sound = song.render();
+    const auto starts = [&](PatternId pattern) {
+        std::vector<std::int64_t> list;
+        for (const auto& placement : song.project().pattern_placements)
+            if (placement.pattern == pattern) list.push_back(placement.start.value);
+        std::ranges::sort(list);
+        return list;
+    };
+
+    const auto drop = song.add("variants.try all 1920 1920 \"Drop 2\"");
+    REQUIRE(song.project().parts.size() == 3);
+    CHECK(song.project().parts.front().track == pattern_row);
+    CHECK(song.render() == sound);
+    // The variant plays a copy of the pattern, so that its notes can change without touching Original.
+    REQUIRE(song.project().patterns.size() == 2);
+    const auto copy = song.project().patterns.back();
+    CHECK(copy.name == "Beat (Drop 2)");
+    CHECK(starts({std::stoull(beat)}) == std::vector<std::int64_t>{0, 3840});
+    CHECK(starts(copy.id) == std::vector<std::int64_t>{1920});
+    add_kick(copy.lanes.front().source, 960);
+    const auto placement = std::ranges::find(song.project().pattern_placements, copy.id, &PatternPlacement::pattern)->id;
+    CHECK(song.render() != sound);
+
+    song.run("variants.select all 1920 1920 0");
+    CHECK(song.render() == sound);
+    CHECK(starts({std::stoull(beat)}) == std::vector<std::int64_t>{0, 1920, 3840});
+    CHECK_THROWS_WITH(song.run("patterns.remove " + std::to_string(copy.id.value)), Catch::Matchers::ContainsSubstring("not playing uses this pattern"));
+    // The placement keeps its ID in both versions, so this one is the placement of Original now.
+    song.run("pattern-placements.remove " + std::to_string(placement.value));
+    CHECK_THROWS_WITH(song.run("pattern-placements.remove " + std::to_string(placement.value)), Catch::Matchers::ContainsSubstring("Drop 2"));
+    song.session.undo(song.session.snapshot().revision);
+
+    // One track or the row alone, by their IDs.
+    song.run("variants.select 0 1920 1920 " + drop);
+    CHECK(starts(copy.id) == std::vector<std::int64_t>{1920});
+    CHECK(std::ranges::count(song.project().parts, VariantId{std::stoull(drop)}, &Part::active) == 1);
+    song.run("variants.select all 1920 1920 " + drop);
+    // A part of the row divides like the others. Each half keeps its placements.
+    song.run("variants.try 0 2880 960 \"Fill\"");
+    CHECK(std::ranges::count(song.project().parts, pattern_row, &Part::track) == 2);
+    song.run("variants.select all 1920 1920 0");
+    CHECK(song.render() == sound);
+
+    const auto text = saved(song.project());
+    CHECK(loaded(text) == song.project());
+    CHECK(text.find("\npattern-placement ", text.find("\npart-version ")) != std::string::npos);
+    auto older = text;
+    older.replace(older.find("KJ-PROJECT 40"), 13, "KJ-PROJECT 39");
+    CHECK_THROWS_AS(loaded(older), Error);
+
+    // A removed variant leaves its patterns in the list, like a placement that is removed.
+    song.run("variants.remove " + drop);
+    song.run("patterns.remove " + std::to_string(copy.id.value));
+    CHECK(song.render() == sound);
+    CHECK_THROWS_AS(song.run("variants.try 0,0 0 1920 \"\""), Error);
+}
+
+TEST_CASE("Reads and comparison cover the pattern row", "[unit][variants][sections]") {
+    Song song;
+    const auto drums = song.add("tracks.add \"Drums\"");
+    const auto beat = song.add("patterns.add \"Beat\" 1920");
+    song.run("pattern-lanes.add " + beat + " " + drums + " \"Kick\" 0\npattern-placements.add " + beat + " 0");
+    song.run("variants.try all 0 1920 \"Drop 2\"");
+    const auto before = song.session.snapshot().project;
+    const auto row = before->parts.front().id.value;
+    CHECK(song.read("variant_parts").find("\"patternCount\":1") != std::string::npos);
+    CHECK(song.read("variant_content", {{"part", {row}}}).find("\"kind\":\"patternPlacement\"") != std::string::npos);
+    song.run("pattern-placements.move " + std::to_string(before->pattern_placements.front().id.value) + " 960");
+    song.run("variants.select all 0 1920 0");
+    const auto moved = diff_projects(*before, song.project());
+    CHECK(std::ranges::any_of(moved.changes, [&](const EntityChange& change) { return change.key == "variantPart:" + std::to_string(row); }));
 }

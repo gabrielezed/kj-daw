@@ -150,6 +150,7 @@ std::string content_mark(const PartContent& content) {
     held.tracks.push_back({{}, {}, content.clips});
     auto& track = held.tracks.front();
     track.regions = content.regions;
+    held.pattern_placements = content.placements;
     for (const auto& lane : content.automation) (lane.instrument.empty() ? track.automation : track.asleep).push_back(lane);
     return hexadecimal(mark_of(held));
 }
@@ -348,6 +349,11 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         for (const auto& [variant, content] : part.versions) {
             std::size_t notes = 0;
             for (const auto& source : content.sources) notes += source.notes.size();
+            if (part.track == pattern_row) {
+                Builder::set(e, "version." + number(variant.value), json_text(number(std::uint64_t{content.placements.size()}) +
+                    " patterns, mark " + content_mark(content)));
+                continue;
+            }
             Builder::set(e, "version." + number(variant.value), json_text(number(std::uint64_t{content.clips.size()}) + " clips, " +
                 number(std::uint64_t{notes}) + " notes, " + number(std::uint64_t{content.regions.size()}) + " audio items, mark " + content_mark(content)));
         }
