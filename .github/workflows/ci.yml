@@ -211,6 +211,62 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ env.CACHE }}${{ github.sha }}
+      # Evidence-only experiment, never part of the product PR: render the current and proposed palette on Windows.
+      - name: Capture palette proposal (evidence only)
+        if: matrix.shard == 'desktop' && github.ref == 'refs/heads/chatgpt/ui-color-study'
+        shell: pwsh
+        timeout-minutes: 35
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./tools/ci-enter-msvc.ps1
+          $paletteRoot = Join-Path $PWD '.local/reports/ui-palette'
+          if (Test-Path -LiteralPath $paletteRoot) { throw 'Palette evidence folder must be new.' }
+          [IO.Directory]::CreateDirectory($paletteRoot) | Out-Null
+          $exe = Get-ChildItem -LiteralPath '.local/build/msvc-debug' -Recurse -File -Filter 'KJ.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (!$exe) { throw 'Desktop executable is missing.' }
+          function Capture-Palette([string]$phase) {
+            foreach ($mode in @('--capture', '--verify-ui', '--verify-effect-ui', '--verify-instrument-ui')) {
+              $name = $mode.Substring(2)
+              $folder = Join-Path $paletteRoot "$phase/$name"
+              if (Test-Path -LiteralPath $folder) { throw 'Capture destination must be new.' }
+              [IO.Directory]::CreateDirectory($folder) | Out-Null
+              $process = Start-Process -FilePath $exe -ArgumentList @($mode, ('"' + $folder + '"')) -Wait -PassThru `
+                -RedirectStandardOutput (Join-Path $paletteRoot "$phase-$name-stdout.txt") `
+                -RedirectStandardError (Join-Path $paletteRoot "$phase-$name-stderr.txt")
+              if ($process.ExitCode -ne 0) {
+                Get-Content -LiteralPath (Join-Path $paletteRoot "$phase-$name-stderr.txt")
+                throw "Capture $phase $mode failed with exit code $($process.ExitCode)."
+              }
+            }
+          }
+          $themePath = Join-Path $PWD 'modules/ui/theme/Theme.hpp'
+          $original = [IO.File]::ReadAllText($themePath)
+          $utf8 = [Text.UTF8Encoding]::new($false)
+          [IO.File]::WriteAllText((Join-Path $paletteRoot 'baseline-Theme.hpp'), $original, $utf8)
+          Capture-Palette 'before'
+          $proposed = $original
+          $changes = @{
+            'rgb(0x41494e)' = 'rgb(0x6a7074)'
+            'rgb(0xb1bfc5)' = 'rgb(0x6f787c)'
+            'rgb(0x006f64)' = 'rgb(0x00685d)'
+            'rgb(0x905000)' = 'rgb(0x894c00)'
+          }
+          foreach ($old in $changes.Keys) {
+            if ([regex]::Matches($proposed, [regex]::Escape($old)).Count -ne 1) { throw "Ambiguous palette literal: $old" }
+            $proposed = $proposed.Replace($old, $changes[$old])
+          }
+          [IO.File]::WriteAllText($themePath, $proposed, $utf8)
+          [IO.File]::WriteAllText((Join-Path $paletteRoot 'proposal-Theme.hpp'), $proposed, $utf8)
+          cmake --build .local/build/msvc-debug --config Debug --parallel ([Environment]::ProcessorCount) --target kj-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Capture-Palette 'after'
+          [IO.File]::WriteAllText($themePath, $original, $utf8)
+          cmake --build .local/build/msvc-debug --config Debug --parallel ([Environment]::ProcessorCount) --target kj-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --exit-code -- modules/ui/theme/Theme.hpp
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "Source $env:GITHUB_SHA. Palette candidate is a temporary rendering study; source restored before normal tests." |
+            Set-Content -LiteralPath (Join-Path $paletteRoot 'study.txt')
       - name: Test
         if: env.TESTS == 'true'
         shell: pwsh
