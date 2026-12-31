@@ -1,5 +1,6 @@
 #pragma once
 
+#include <kj/key_check.hpp>
 #include <kj/session.hpp>
 #include <kj/value.hpp>
 

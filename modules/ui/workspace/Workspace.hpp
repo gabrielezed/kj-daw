@@ -430,8 +430,10 @@ private:
     TrackId keys_track{};
     TempoPoint tempo_point{};
     PatternId tempo_edit_loop{};
-    juce::ComboBox snap, tool, lane_height;
-    juce::Label position, elapsed, effective_tempo, meter, arrange_title, context, status, device_label;
+    juce::ComboBox snap, tool, lane_height, key_tonic, key_scale;
+    juce::Label position, elapsed, effective_tempo, meter, arrange_title, context, key_status, status, device_label;
+    PitchMappingCache key_mapping;
+    void sync_piano_key_check();
     juce::Label export_status;
     juce::TextButton export_cancel{"Cancel export"};
     double export_fraction{-1.0};

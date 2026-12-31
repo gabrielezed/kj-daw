@@ -77,8 +77,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
          &menu, &arrangement, &roll, &splitter, &start_button, &end_button, &play_button, &stop_button, &take_button, &click_button, &punch_button, &loop_button, &add_button,
          &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out, &keys_button, &record_button,
          &piano_button, &patterns_button, &assets_button, &library_button, &conductor_button, &audio_button, &snap, &tool, &lane_height,
-         &position, &elapsed, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
-         &arrange_title, &context, &status, &device_label}) addAndMakeVisible(component);
+         &key_tonic, &key_scale, &position, &elapsed, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
+         &arrange_title, &context, &key_status, &status, &device_label}) addAndMakeVisible(component);
     for (auto* button : {&production_button, &mixing, &instruments_button, &rack_button, &notes_button})
         addAndMakeVisible(button);
     addChildComponent(divider);
@@ -267,6 +267,30 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         arrangement.repaint();
         roll.repaint();
     };
+    key_tonic.setTitle("Piano roll key");
+    key_tonic.setTooltip("Highlight notes that sound outside the chosen key (does not change the project)");
+    key_tonic.addItem("Key Off", 1);
+    for (std::size_t idx = 0; idx < key_tonic_names.size(); ++idx)
+        key_tonic.addItem("Key " + juce::String(key_tonic_names[idx].data(), key_tonic_names[idx].size()), static_cast<int>(idx + 2));
+    key_tonic.setSelectedId(1, juce::dontSendNotification);
+    key_tonic.onChange = [this] {
+        const auto id = std::clamp(key_tonic.getSelectedId(), 1, 13);
+        if (preferences) preferences->setValue("pianoKeyTonic", id);
+        sync_piano_key_check();
+        resized();
+    };
+    key_scale.setTitle("Piano roll scale");
+    key_scale.setTooltip("Scale used for the Piano Roll key check");
+    for (std::size_t idx = 0; idx < key_scales.size(); ++idx)
+        key_scale.addItem(juce::String(key_scales[idx].label.data(), key_scales[idx].label.size()), static_cast<int>(idx + 1));
+    key_scale.setSelectedId(1, juce::dontSendNotification);
+    key_scale.onChange = [this] {
+        const auto id = std::clamp(key_scale.getSelectedId(), 1, static_cast<int>(key_scales.size()));
+        if (preferences) preferences->setValue("pianoKeyScale", id);
+        sync_piano_key_check();
+    };
+    key_status.setFont(font(12, true));
+    key_status.setMinimumHorizontalScale(0.85f);
     tool.setTitle("Arrangement tool");
     tool.addItem("Select", 1); tool.addItem("Draw", 2);
     tool.setSelectedId(1, juce::dontSendNotification);
@@ -585,6 +609,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         snap_restore = stored_int(*preferences, "snapRestore", 1, 1, 7);
         if (snap_restore == 5) snap_restore = 1;
         snap.setSelectedId(stored_int(*preferences, "snap", 1, 1, 7), juce::dontSendNotification);
+        key_tonic.setSelectedId(stored_int(*preferences, "pianoKeyTonic", 1, 1, 13), juce::dontSendNotification);
+        key_scale.setSelectedId(stored_int(*preferences, "pianoKeyScale", 1, 1, static_cast<int>(key_scales.size())), juce::dontSendNotification);
         tool.setSelectedId(stored_int(*preferences, "tool", 1, 1, 2), juce::dontSendNotification);
         lane_height.setSelectedId(stored_int(*preferences, "laneHeight", 2, 1, 3), juce::dontSendNotification);
         render_settings.load(*preferences);
@@ -598,6 +624,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
 }
 
 Workspace::~Workspace() {
+    key_mapping.stop();
     if (arrangement.item_panel) arrangement.item_panel->close();
     plugin_job.request_stop();
     if (open_job.joinable()) open_job.join();
@@ -625,6 +652,8 @@ Workspace::~Workspace() {
         preferences->setValue("workspaceLayout", layout_choice.getSelectedId());
         preferences->setValue("snap", snap.getSelectedId());
         preferences->setValue("snapRestore", snap_restore);
+        preferences->setValue("pianoKeyTonic", key_tonic.getSelectedId());
+        preferences->setValue("pianoKeyScale", key_scale.getSelectedId());
         preferences->setValue("tool", tool.getSelectedId());
         preferences->setValue("laneHeight", lane_height.getSelectedId());
         render_settings.save(*preferences);
@@ -750,7 +779,7 @@ void Workspace::resized() {
         track_name.setVisible(false);
         for (juce::Component* part : std::initializer_list<juce::Component*>{
                 &divider, &patterns, &assets, &instruments.list, &rack_window, &roll, &roll_scroll,
-                &splitter, &piano_button, &context, &roll_zoom_in, &roll_zoom_out, &record_button})
+                &splitter, &piano_button, &key_tonic, &key_scale, &key_status, &context, &roll_zoom_in, &roll_zoom_out, &record_button})
             part->setVisible(false);
         dock_splitter.setVisible(false);
         piano_open = false;
@@ -817,6 +846,8 @@ void Workspace::resized() {
 
     if (piano && !piano_open) lower_height = std::max(lower_height, bounds.getHeight() * 3 / 5);
     piano_open = piano;
+    const bool key_on = key_tonic.getSelectedId() > 1;
+    const bool has_key_status = key_on && key_status.getText().isNotEmpty();
     if (piano) {
         const auto minimum = 180;
         const auto reserve = 130;
@@ -824,10 +855,17 @@ void Workspace::resized() {
         splitter.setBounds(bounds.removeFromBottom(6));
         auto lower_bar = lower.removeFromTop(header_size).reduced(9, 3);
         place(piano_button, lower_bar, 108);
+        place(key_tonic, lower_bar, 82);
+        if (key_on) place(key_scale, lower_bar, 114);
         roll_zoom_in.setBounds(lower_bar.removeFromRight(31).reduced(2, 1));
         roll_zoom_out.setBounds(lower_bar.removeFromRight(31).reduced(2, 1));
         lower_bar.removeFromRight(6);
         record_button.setBounds(lower_bar.removeFromRight(46).reduced(2, 1));
+        if (has_key_status) {
+            const auto wanted = juce::GlyphArrangement::getStringWidthInt(key_status.getFont(), key_status.getText()) + 12;
+            const auto width = std::min(wanted, std::max(0, lower_bar.getWidth() * 2 / 3));
+            key_status.setBounds(lower_bar.removeFromLeft(width).reduced(4, 1));
+        }
         context.setBounds(lower_bar.reduced(4, 1));
         roll_scroll.setBounds(lower.removeFromBottom(12).withTrimmedLeft(keyboard_width));
         roll.setBounds(lower);
@@ -836,6 +874,9 @@ void Workspace::resized() {
     roll_scroll.setVisible(piano);
     splitter.setVisible(piano);
     piano_button.setVisible(piano);
+    key_tonic.setVisible(piano);
+    key_scale.setVisible(piano && key_on);
+    key_status.setVisible(piano && has_key_status);
     context.setVisible(piano);
     roll_zoom_in.setVisible(piano);
     roll_zoom_out.setVisible(piano);
@@ -853,6 +894,7 @@ void Workspace::change_theme() {
     position.setColour(juce::Label::textColourId, theme.colors.accent);
     elapsed.setColour(juce::Label::textColourId, theme.colors.muted);
     record_button.setColour(juce::TextButton::buttonOnColourId, theme.colors.danger);
+    key_status.setColour(juce::Label::textColourId, theme.colors.focus);
     playback_target.setColour(juce::Label::textColourId, theme.colors.accent);
     inspector.apply_theme(theme.colors);
     patterns.apply_theme();
@@ -976,6 +1018,7 @@ void Workspace::refresh() {
         if (v.source->notes.empty()) clip_label += "  /  Click the grid to add a note";
     }
     context.setText(clip_label, juce::dontSendNotification);
+    sync_piano_key_check();
     if (show_patterns) patterns.refresh();
     if (show_rack) rack.refresh();
     if (show_assets) assets.refresh();
@@ -987,6 +1030,36 @@ void Workspace::refresh() {
         transport.update(sounding());
     }
     update_title();
+}
+
+void Workspace::sync_piano_key_check() {
+    const int tonic_id = key_tonic.getSelectedId();
+    const bool enabled = tonic_id > 1;
+    const auto v = state.selection.editing(*state.view.project);
+    if (!enabled) {
+        roll.key_check = {};
+        key_mapping.update(state, v, false, {});
+        const bool had_status = key_status.getText().isNotEmpty();
+        key_status.setText({}, juce::dontSendNotification);
+        key_status.setTooltip({});
+        if (had_status) resized();
+        roll.repaint();
+        return;
+    }
+    const int tonic = std::clamp(tonic_id - 2, 0, 11);
+    const auto scale_idx = static_cast<std::size_t>(std::clamp(key_scale.getSelectedId(), 1, static_cast<int>(key_scales.size())) - 1);
+    roll.key_check.key = make_key_signature(tonic, key_scales[scale_idx].id);
+    key_mapping.update(state, v, true, [guard = juce::Component::SafePointer<Workspace>(this)] {
+        if (guard) guard->sync_piano_key_check();
+    });
+    roll.key_check.mapping = key_mapping.mapping();
+    roll.key_check.pending = key_mapping.busy();
+    const auto next_status = roll.key_check.status_text();
+    const bool status_changed = next_status != key_status.getText();
+    key_status.setText(next_status, juce::dontSendNotification);
+    key_status.setTooltip(next_status);
+    if (status_changed) resized();
+    roll.repaint();
 }
 
 void Workspace::place_title() {
