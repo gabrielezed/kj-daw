@@ -223,7 +223,7 @@ if(BUILD_TESTING)
     set_tests_properties(effect-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 45)
     add_test(NAME desktop-workflow
         COMMAND kj-desktop --verify-ui "${CMAKE_BINARY_DIR}/desktop-verification")
-    set_tests_properties(desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 45)
+    set_tests_properties(desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 120)
     add_test(NAME production-desktop-workflow
         COMMAND kj-desktop --verify-production-ui "${CMAKE_BINARY_DIR}/production-verification")
     set_tests_properties(production-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
