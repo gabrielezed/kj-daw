@@ -1,5 +1,6 @@
 #include <kj/item_instrument.hpp>
 #include <kj/session.hpp>
+#include <kj/sound_settings.hpp>
 #include "curve_cut.hpp"
 #include "part_versions.hpp"
 #include "sound_versions.hpp"
@@ -1520,6 +1521,23 @@ struct Apply {
             throw Error(ErrorCode::missing, "The sound of these channels does not have that variant", {0, {}, "variant", {}, {}});
         upgrade_effects(project, devices); // The sound may have waited since an older version of an effect.
     }
+    void operator()(const SendSoundSettings& cmd) {
+        sound_channels({cmd.channel});
+        if (cmd.variant.value) get(project.part_variants, cmd.variant);
+        settle_devices();
+        const auto sound = std::ranges::find(project.sounds, cmd.channel, &SoundPart::channel);
+        if (sound != project.sounds.end() && sound->active == cmd.variant)
+            throw Error(ErrorCode::invalid, "That variant plays now, so it already has these settings", {0, {}, "variant", {}, {}});
+        const auto target = sound == project.sounds.end() ? std::vector<SoundVersion>::iterator{} : std::ranges::find(sound->versions, cmd.variant, &SoundVersion::variant);
+        if (sound == project.sounds.end() || target == sound->versions.end())
+            throw Error(ErrorCode::missing, "The sound of this channel does not have that variant", {0, {}, "variant", {}, {}});
+        auto content = *target->content;
+        copy_settings(content, sound_of(project, cmd.channel), cmd.settings, devices);
+        target->content = StoredSound(std::move(content));
+        // Automation of an instrument that no version has any longer is gone.
+        if (const auto track = std::ranges::find(project.tracks, TrackId{cmd.channel}, &Track::id); track != project.tracks.end())
+            sound_editor().forget_lanes(*track);
+    }
     void operator()(const TryVariant& cmd) {
         auto length = cmd.length;
         check_scope(cmd.tracks, cmd.start, length);
@@ -1784,29 +1802,31 @@ std::size_t estimated_bytes(const Project& project) {
 
 } // namespace
 
-bool upgrade_effects(Project& project, const DeviceCatalog& devices) {
+bool upgrade_effects(std::vector<Insert>& inserts, std::vector<Automation>& automation, const DeviceCatalog& devices) {
     bool changed = false;
-    const auto upgrade = [&](std::vector<Insert>& inserts, std::vector<Automation>& automation) {
-        for (auto& insert : inserts) {
-            const auto* provider = insert.state.type.empty() ? nullptr : devices.processor_effect(insert.state.type);
-            if (!provider || provider->schema == insert.state.schema || !provider->migrate) continue;
-            DeviceState next;
-            try { next = devices.effective_effect(insert.state); }
-            catch (const Error&) { continue; } // Stays as stored and reports its error where it is used.
-            for (auto& lane : automation)
-                if (lane.slot == insert.id) {
-                    for (auto& point : lane.points)
-                        point.value = devices.effective_automation(insert.state, lane.parameter, point.value);
-                    lane.parameter = devices.effective_parameter(insert.state, lane.parameter);
-                }
-            if (!insert.tags.empty()) carry_tags(insert.tags, settings_mark(insert.state), settings_mark(next));
-            insert.state = std::move(next);
-            changed = true;
-        }
-    };
-    for (auto& track : project.tracks) upgrade(track.inserts, track.automation);
-    for (auto& group : project.groups) upgrade(group.inserts, group.automation);
-    upgrade(project.master_inserts, project.master_automation);
+    for (auto& insert : inserts) {
+        const auto* provider = insert.state.type.empty() ? nullptr : devices.processor_effect(insert.state.type);
+        if (!provider || provider->schema == insert.state.schema || !provider->migrate) continue;
+        DeviceState next;
+        try { next = devices.effective_effect(insert.state); }
+        catch (const Error&) { continue; } // Stays as stored and reports its error where it is used.
+        for (auto& lane : automation)
+            if (lane.slot == insert.id) {
+                for (auto& point : lane.points)
+                    point.value = devices.effective_automation(insert.state, lane.parameter, point.value);
+                lane.parameter = devices.effective_parameter(insert.state, lane.parameter);
+            }
+        if (!insert.tags.empty()) carry_tags(insert.tags, settings_mark(insert.state), settings_mark(next));
+        insert.state = std::move(next);
+        changed = true;
+    }
+    return changed;
+}
+
+bool upgrade_effects(Project& project, const DeviceCatalog& devices) {
+    bool changed = upgrade_effects(project.master_inserts, project.master_automation, devices);
+    for (auto& track : project.tracks) changed |= upgrade_effects(track.inserts, track.automation, devices);
+    for (auto& group : project.groups) changed |= upgrade_effects(group.inserts, group.automation, devices);
     return changed;
 }
 

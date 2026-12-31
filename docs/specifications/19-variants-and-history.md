@@ -117,7 +117,7 @@ The same control serves an engineer who mixes a recorded band and never writes a
 
 **Listen side by side.** Live switching restarts plug-ins that differ, so it is not a fair test of two mixes. KJ renders both versions in the background, then switches between the renders instantly, at the same sample and without plug-in delay. **Level Match** is on by default: it measures integrated loudness and lowers the louder version, for listening only. A lamp shows it and the difference in LU is written beside it. After an edit the renders are marked as old, and Render Again makes them anew. A time selection limits both to that part. This works ([ADR-129](../decisions/0129-two-mixes-side-by-side.md)); the rest of this section is open where the [increments](#increments) say so.
 
-**Send a change to other versions.** After a fix in the main mix, such as a removed resonance, the musician can apply that change to Vocal Up and the others. KJ applies it where the setting is still the same in both. Where it differs, it shows both values and changes nothing until one is chosen. This uses the three-way combination of ADR-042.
+**Send a change to other versions.** After a fix in the main mix, such as a removed resonance, the musician can apply that change to Vocal Up and the others. KJ lists the settings of the sound that differ, the last change first. A version whose value is one that the mix had before the change follows. A version with a value of its own is shown and keeps it, unless the musician lights it too. Working, from Send Changes in the menu of a variant ([ADR-133](../decisions/0133-send-a-change-to-other-versions.md)). Notes and items are not sent.
 
 **Plug-ins.**
 
@@ -148,11 +148,11 @@ All are registered, previewable and shared by desktop, CLI, live session and MCP
 | `variants.select` | Variant for a scope. The scope may be smaller than the variant |
 | `variants.rename`, `variants.set-colour`, `variants.put-away`, `variants.remove` | The variant itself. Removing the active one is refused |
 | `variants.take-from-song` | Parts of a checkpoint or song variant into the current song |
-| `variants.apply-change` | A change of one version into others, with the settings that conflict |
+| `variants.send-settings` | Named settings of the sound that plays now into a version of the same channel that waits |
 | `variants.list`, `variants.parts` | Variants with their state and the number of parts; parts with their versions and the active one. Author, time and the difference from Original come with the tray |
 | `variants.content` | Pages of the notes, items and automation in every version of a part, active or not |
 | `variants.try-sound`, `variants.select-sound` | The same for the sound of channels, one or `all` |
-| `variants.sounds`, `variants.sound-content` | Channels with versions of their sound; the complete settings of each version, active or not |
+| `variants.sounds`, `variants.sound-content`, `variants.sound-differences` | Channels with versions of their sound; the complete settings of each version, active or not; the settings that differ from what plays now |
 | History `select` with the session kept, `moments` | Extend the present history methods |
 
 A candidate render with `variants.select` in its batch lets an agent hear a version without choosing it. Holding O, side by side listening and playing a past moment are listening states, like Solo: they change no revision.

@@ -718,6 +718,7 @@ public:
                     if (view.compare) view.compare(SelectSound{covered(place), id}, now ? view.sound_name(*now) : juce::String("Mixed"), view.sound_name(id));
                 }));
             m.addSubMenu("Compare With", beside);
+            m.addItem("Send Changes...", act([place](Mixer& view) { if (view.send_changes) view.perform([&] { view.send_changes(place); }); }));
         }
         m.addItem(place ? "New Sound" : "New Mix", act([place](Mixer& view) { view.try_sound(place); }));
         if (choice.active && choice.active->value) {
@@ -749,6 +750,7 @@ public:
     }
 
     std::function<void(const Command&, const juce::String& now, const juce::String& other)> compare; // What plays beside another version.
+    std::function<void(const SoundPlace&)> send_changes; // What changed in the sound that plays, to other versions.
     std::function<void(TrackId)> edit_instrument;
     std::function<void(std::uint64_t)> open_fx;
     std::function<void(std::uint64_t)> show_automation; // A track, a group or 0 for the master.

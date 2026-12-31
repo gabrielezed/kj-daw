@@ -23,6 +23,7 @@
 #include "RenderPanel.hpp"
 #include "SettingsPanel.hpp"
 #include "RelationsPanel.hpp"
+#include "SendChangesPanel.hpp"
 #include "Versions.hpp"
 #include "../components/SongSwitch.hpp"
 #include "../components/DropHint.hpp"
@@ -288,7 +289,7 @@ private:
     juce::Rectangle<int> panel_room() const;
     void close_chain();
     void title_effect_panel();
-    std::unique_ptr<juce::DocumentWindow> settings_window, relations_window, recovery_window, render_view, audio_render_view;
+    std::unique_ptr<juce::DocumentWindow> settings_window, relations_window, send_window, recovery_window, render_view, audio_render_view;
     RenderPanel* render_panel{}; // Lives in render_view while it is open.
     RenderSettings render_settings;
     SettingsPanel* settings_panel{}; // Lives in settings_window while it is open.
@@ -311,9 +312,11 @@ private:
     // HISTORY-001 versions. The panel lives in versions_window while it is open.
     std::unique_ptr<PanelFrame> versions_window;
     VersionsPanel* versions_panel{};
+    SendChangesPanel* send_panel{}; // Lives in send_window while it is open.
     RelationsPanel* relations_panel{}; // Lives in relations_window while it is open.
     void show_versions();
     void show_relations();
+    void show_send_changes(const Mixer::SoundPlace& place);
     void refresh_versions();
     void select_variant(const std::string& name);
     // The version left behind keeps the working state, and the musician goes on with a copy. Without a name it gets a free one.

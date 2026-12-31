@@ -393,6 +393,7 @@ public:
     }
     // The project at an earlier revision of this session, or null when it is no longer held.
     std::shared_ptr<const Project> past(Revision revision) const { return session->past(revision); }
+    SessionHistory steps() const { return session->history(); }
     bool history_available(bool redo) const { return redo ? session->can_redo() : session->can_undo(); }
     std::string step_name(bool redo) const { return session->step_name(redo); }
     // Undo or redo would put other music in place and may change the variant.

@@ -391,6 +391,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                               std::is_same_v<T, InvokeInsertOperation> || std::is_same_v<T, ApplyInsertPreset> || std::is_same_v<T, CheckpointInsertState> || std::is_same_v<T, BindInsertAudio> ||
                               std::is_same_v<T, SetInsertLabel>)
                     effect |= change.channel == fx_owner && change.slot == fx_slot;
+                if constexpr (std::is_same_v<T, SendSoundSettings>) {
+                    instrument |= change.channel == edited_track.value;
+                    effect |= change.channel == fx_owner;
+                }
                 // Another sound takes the place of the devices of these channels, or of all of them.
                 if constexpr (std::is_same_v<T, TrySound> || std::is_same_v<T, SelectSound>) {
                     const auto covers = [&](std::uint64_t channel) {
@@ -407,6 +411,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         if (!pending.empty()) state.refuse_editors(std::move(pending));
     };
     mixer.report = arrangement.report;
+    mixer.send_changes = [this](const Mixer::SoundPlace& place) { show_send_changes(place); };
     mixer.notice = arrangement.notice;
     mixer.show_automation = [this](std::uint64_t channel) {
         show_mixer = false;
@@ -606,6 +611,7 @@ Workspace::~Workspace() {
     settings_window.reset();
     versions_window.reset();
     relations_window.reset();
+    send_window.reset();
     recovery_window.reset();
     render_view.reset();
     audio_render_view.reset();
@@ -860,6 +866,10 @@ void Workspace::change_theme() {
     if (sounds) sounds->apply_theme();
     status.setColour(juce::Label::textColourId, warning ? theme.colors.danger : theme.colors.ink);
     sendLookAndFeelChange();
+    if (send_window) {
+        send_window->setBackgroundColour(theme.colors.panel);
+        send_window->sendLookAndFeelChange();
+    }
     if (relations_window) {
         relations_window->setBackgroundColour(theme.colors.panel);
         relations_window->sendLookAndFeelChange();
@@ -3648,6 +3658,30 @@ void Workspace::show_relations() {
     }
     relations_window->setVisible(true);
     relations_window->toFront(true);
+}
+
+void Workspace::show_send_changes(const Mixer::SoundPlace& place) {
+    if (!send_window) {
+        juce::Component::SafePointer<Workspace> guard(this);
+        auto window = std::make_unique<DeviceWindow>("Send Changes", [guard] {
+            if (!guard) return;
+            guard->send_panel = nullptr;
+            guard->send_window.reset();
+        });
+        window->escape_closes = true;
+        window->setBackgroundColour(theme.colors.panel);
+        window->setLookAndFeel(&theme);
+        auto* panel = new SendChangesPanel(state, theme);
+        panel->report = [this](const juce::String& what, bool problem) { report(what, problem); };
+        send_panel = panel;
+        window->setContentOwned(panel, true);
+        window->setResizeLimits(480, 320, 4096, 4096);
+        window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+        send_window = std::move(window);
+    }
+    send_panel->show(place);
+    send_window->setVisible(true);
+    send_window->toFront(true);
 }
 
 void Workspace::show_render() {
