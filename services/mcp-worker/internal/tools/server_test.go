@@ -176,6 +176,21 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "quality", "type": "integer", "minimum": 0, "maximum": 10, "optional": true},
 					obj{"name": "bitrateKbps", "type": "integer", "minimum": 128, "maximum": 320, "optional": true},
 				}},
+				obj{"name": "export.versions", "permission": "audio.export", "fields": []any{base, name,
+					obj{"name": "sampleRateHz", "type": "integer", "optional": false, "default": 48000},
+					obj{"name": "range", "type": "enum", "enum": []any{"full", "ticks", "section"}, "optional": false},
+					obj{"name": "startTick", "type": "tick", "optional": true},
+					obj{"name": "endTick", "type": "tick", "optional": true},
+					obj{"name": "section", "type": "string", "optional": true},
+					obj{"name": "variants", "type": "ids", "optional": true, "maxItems": 64},
+					obj{"name": "sampleFormat", "type": "enum", "enum": []any{"pcm16", "pcm24", "float32"}, "optional": true},
+					obj{"name": "dither", "type": "flag", "optional": true},
+					obj{"name": "tail", "type": "enum", "enum": []any{"auto", "full", "trim", "cut"}, "optional": true},
+					obj{"name": "silenceDb", "type": "integer", "minimum": -96, "maximum": -48, "optional": true},
+					obj{"name": "fileFormat", "type": "enum", "enum": []any{"wav", "flac", "ogg", "mp3"}, "optional": true},
+					obj{"name": "quality", "type": "integer", "minimum": 0, "maximum": 10, "optional": true},
+					obj{"name": "bitrateKbps", "type": "integer", "minimum": 128, "maximum": 320, "optional": true},
+				}},
 				obj{"name": "analysis.tracks", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
 					obj{"name": "sampleRateHz", "type": "integer", "optional": false, "default": 48000},
 					obj{"name": "range", "type": "enum", "enum": []any{"full", "ticks", "section"}, "optional": false},
@@ -359,7 +374,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"released": true}
 	case "analysis.tracks", "analysis.asset", "analysis.fit", "analysis.fit-candidates", "bounce.submit", "bounce.status":
 		out = obj{"id": session, "state": "queued", "record": strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])}
-	case "project.save-as", "export.wav", "export.tracks":
+	case "project.save-as", "export.wav", "export.tracks", "export.versions":
 		d.last, d.importPolls = strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1]), 0
 		out = obj{"state": "pending", "requestId": session, "approvalSeconds": 300}
 	case "files.status":
@@ -1105,6 +1120,23 @@ func TestSaveAndExportWorkflow(t *testing.T) {
 		}
 	}
 	p.call("export_tracks", args(obj{"name": "Stems", "channels": []any{"Kick"}}), "arguments")
+
+	// ADR-131: whole mixes of several variants, where zero is Original.
+	for _, tc := range []struct {
+		more   obj
+		record string
+	}{
+		{nil, `7 "Mixes" 48000 full`},
+		{obj{"variants": []any{0, 12}, "sample_format": "pcm24", "tail": "trim", "silence_db": -72}, `7 "Mixes" 48000 full 0,12 pcm24 trim -72`},
+		{obj{"section": "Drop A", "variants": []any{12}, "file_format": "mp3", "bitrate_kbps": 320}, `7 "Mixes" 48000 section "Drop A" 12 mp3 320`},
+	} {
+		more := obj{"name": "Mixes"}
+		maps.Copy(more, tc.more)
+		if got := p.call("export_versions", args(more), ""); got["state"] != "running" || got["record"] != tc.record {
+			t.Fatalf("unexpected version export state: %#v", got)
+		}
+	}
+	p.call("export_versions", args(obj{"name": "Mixes", "variants": []any{"Vocal Up"}}), "arguments")
 	if got := p.call("files_cancel", obj{"session": session, "request_id": session}, ""); got["cancelled"] != true {
 		t.Fatalf("unexpected cancel receipt: %#v", got)
 	}

@@ -13,6 +13,18 @@ if(KJ_SANITIZERS AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
    NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|GNU)$"))
     message(FATAL_ERROR "KJ_SANITIZERS requires Linux with Clang or GCC")
 endif()
+if(KJ_SANITIZERS)
+    # GNU ld needs over 13 GB to link the sanitized tests, and lld about 2 GB. Ubuntu may install it with a version only,
+    # while the compiler looks for ld.lld, so it gets a folder with that name.
+    find_program(KJ_LLD_EXE NAMES ld.lld ld.lld-20 ld.lld-19 ld.lld-18 ld.lld-17 ld.lld-16)
+    if(KJ_LLD_EXE)
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/linker")
+        file(CREATE_LINK "${KJ_LLD_EXE}" "${CMAKE_BINARY_DIR}/linker/ld.lld" SYMBOLIC)
+        add_link_options(-fuse-ld=lld "-B${CMAKE_BINARY_DIR}/linker")
+    else()
+        message(WARNING "lld is not installed, so linking the sanitized tests needs over 13 GB of memory")
+    endif()
+endif()
 if(KJ_CLANG_TIDY)
     find_program(KJ_CLANG_TIDY_EXE clang-tidy REQUIRED)
 endif()
@@ -38,7 +50,8 @@ function(kj_configure target)
         endif()
     endif()
     if(KJ_SANITIZERS)
-        target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        # Line tables are enough for sanitizer reports. Full debug information takes up to 5 GB for one file.
+        target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g1)
         target_link_options(${target} PRIVATE -fsanitize=address,undefined)
     endif()
     if(KJ_SANITIZERS AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND
@@ -66,7 +79,7 @@ kj_module(device_contracts modules/device_contracts/devices.cpp modules/device_c
 kj_module(compatibility modules/compatibility/legacy_instruments.cpp)
 kj_module(project modules/project/project.cpp modules/project/timing.cpp modules/project/assets.cpp
     modules/project/project_diff.cpp)
-kj_module(commands modules/commands/session.cpp modules/commands/midi_edit.cpp modules/commands/rendered_audio.cpp modules/commands/item_instrument.cpp modules/commands/part_versions.cpp modules/commands/sound_versions.cpp)
+kj_module(commands modules/commands/session.cpp modules/commands/midi_edit.cpp modules/commands/rendered_audio.cpp modules/commands/item_instrument.cpp modules/commands/part_versions.cpp modules/commands/sound_versions.cpp modules/commands/song_versions.cpp)
 kj_module(api modules/api/api.cpp modules/api/queries.cpp modules/api/legacy_device_api.cpp modules/api/combine.cpp modules/api/json.cpp modules/api/project_plan.cpp modules/api/midi_file.cpp)
 kj_module(signal modules/signal/sample_signal.cpp modules/signal/sample_notes.cpp modules/signal/sample_key.cpp modules/signal/sample_music.cpp modules/signal/sample_attacks.cpp modules/signal/sample_tempo.cpp modules/signal/sample_scales.cpp modules/signal/sample_fit.cpp modules/signal/sample_pair.cpp modules/signal/sample_analysis.cpp modules/signal/sound_class.cpp modules/signal/sound_tags.cpp modules/signal/spectrum.cpp)
 kj_module(platform modules/platform/atomic_file.cpp modules/platform/output_name.cpp modules/platform/memory_budget.cpp modules/platform/scratch_file.cpp modules/platform/project_file.cpp modules/platform/child_process.cpp)
@@ -74,7 +87,7 @@ kj_module(script_protocol modules/script_protocol/script_frames.cpp)
 kj_module(scripting modules/scripting/script_run.cpp modules/scripting/script_project.cpp modules/scripting/script_runs.cpp modules/scripting/annotations.cpp)
 kj_module(media modules/media/asset_media.cpp modules/media/sha256.cpp modules/media/mp3_gapless.cpp)
 kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp modules/persistence/preset_library.cpp modules/persistence/sample_library.cpp modules/persistence/library_tags.cpp modules/persistence/autosave.cpp modules/persistence/history_pack.cpp modules/persistence/history_store.cpp)
-kj_module(audio modules/audio/midi_sender.cpp modules/audio/processor_domain.cpp modules/audio/render.cpp modules/audio/playback.cpp modules/audio/audio_encoder.cpp modules/audio/wave_export.cpp modules/audio/track_export.cpp
+kj_module(audio modules/audio/midi_sender.cpp modules/audio/processor_domain.cpp modules/audio/render.cpp modules/audio/playback.cpp modules/audio/audio_encoder.cpp modules/audio/wave_export.cpp modules/audio/track_export.cpp modules/audio/version_export.cpp
     modules/audio/analysis.cpp modules/audio/audio_jobs.cpp modules/audio/channel_render.cpp modules/audio/mix_comparison.cpp modules/audio/fit.cpp modules/audio/pair_measurement.cpp modules/audio/listening.cpp modules/audio/listening_table.cpp modules/audio/stretch.cpp modules/audio/mix_graph.cpp modules/audio/recording.cpp modules/audio/disk_playback.cpp modules/audio/latency_probe.cpp modules/audio/metronome.cpp modules/audio/midi_take.cpp modules/audio/monitoring.cpp providers/analysis/transients.cpp providers/analysis/onsets.cpp)
 target_link_libraries(kj_device_contracts PUBLIC kj_foundation)
 target_link_libraries(kj_signal PUBLIC kj_foundation)

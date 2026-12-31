@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -14,6 +15,8 @@ class ExportControl;
 class OutputDestination;
 struct TrackExportOptions;
 struct TrackExportResult;
+struct ExportVersion;
+struct VersionExportResult;
 
 inline constexpr unsigned wave_export_max_seconds = 7200;
 inline constexpr std::uint64_t wave_export_max_note_frames = 4'000'000'000ULL;
@@ -128,6 +131,9 @@ private:
                                        const std::function<void(ExportProgress)>&, ExportBuffering, const WaveExportOptions&);
     friend TrackExportResult export_tracks(const Project&, const RenderConfig&, const DeviceCatalog&, const std::filesystem::path&,
                                            ExportControl&, const TrackExportOptions&, const std::function<void(ExportProgress)>&);
+    friend VersionExportResult export_versions(std::span<const ExportVersion>, const RenderConfig&, const DeviceCatalog&,
+                                               const std::filesystem::path&, const std::string&, ExportControl&, const WaveExportOptions&,
+                                               const std::function<void(ExportProgress)>&);
     enum class State { active, cancelled, publishing };
     std::atomic<State> state_{State::active};
     std::stop_source stop_;

@@ -10,6 +10,7 @@
 #include <kj/atomic_file.hpp>
 #include <kj/output_name.hpp>
 #include <kj/records.hpp>
+#include <kj/song_versions.hpp>
 #include <kj/project_diff.hpp>
 #include <kj/combine.hpp>
 #include <kj/project_plan.hpp>
@@ -23,6 +24,7 @@
 #include <cmath>
 #include <future>
 #include <set>
+#include <sstream>
 #include <string>
 
 namespace kj::ui {
@@ -487,7 +489,8 @@ struct LiveSession::Request {
     std::vector<ImportFile> import_files;
     bool candidate{};
     RenderConfig render_config;
-    TrackExportOptions track_options; // `wave` also holds the choices of export.wav.
+    TrackExportOptions track_options; // `wave` also holds the choices of export.wav and export.versions.
+    std::vector<VariantId> versions; // Of export.versions.
     AnalysisConfig analysis_config;
     ListeningRequest listening;
     ListeningTableRequest table;
@@ -591,6 +594,20 @@ struct LiveSession::Request {
         const auto word = next_word(record);
         if (word.empty() || word.front() < '0' || word.front() > '9') return word;
         for (const auto channel : read_tracks(word, track_export_max_files)) track_options.channels.push_back(channel.value);
+        return next_word(record);
+    }
+
+    // Optional variant IDs, where zero is Original. Returns the word after them.
+    std::string read_version_choices(Record& record) {
+        const auto word = next_word(record);
+        if (word.empty() || word.front() < '0' || word.front() > '9') return word;
+        std::istringstream list(word);
+        for (std::string id; std::getline(list, id, ',');) {
+            if (versions.size() == version_export_max_files) throw Error(ErrorCode::limit, "Too many versions");
+            Record value(id);
+            versions.push_back({value.integer<std::uint64_t>()});
+            value.end();
+        }
         return next_word(record);
     }
 
@@ -885,17 +902,18 @@ struct LiveSession::Request {
             audio_id = header.word();
             if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid audio import ID");
         }
-        if (method >= project_save && method <= export_tracks) base = header.integer<Revision>();
-        if (method == project_save_as || method == export_wav || method == export_tracks) name_arg = header.name();
+        if (method >= project_save && method <= export_versions) base = header.integer<Revision>();
+        if (method >= project_save_as && method <= export_versions) name_arg = header.name();
         if (method == files_status || method == files_cancel) {
             audio_id = header.word();
             if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid save or export request ID");
         }
-        if (method == export_wav || method == export_tracks) {
+        if (method >= export_wav && method <= export_versions) {
             render_config.sample_rate = header.integer<unsigned>();
             render_config.production_stereo = true;
             read_tick_range(header);
-            read_wave_options(header, method == export_tracks ? read_track_choices(header) : next_word(header));
+            read_wave_options(header, method == export_tracks ? read_track_choices(header)
+                                    : method == export_versions ? read_version_choices(header) : next_word(header));
         }
         if (method == transport_restart_effect || method == transport_restart_instrument) {
             parent = header.integer<std::uint64_t>();
@@ -1153,6 +1171,7 @@ struct LiveSession::PendingFile {
     std::shared_ptr<const Project> project; // An export writes the revision the client observed.
     RenderConfig config;
     TrackExportOptions options;
+    std::vector<VariantId> versions;
     juce::var external{};
     std::string preset; // The library preset to export.
     const InstrumentProvider* provider{}; // Of a preset file. Registrations live as long as the catalog.
@@ -1440,17 +1459,21 @@ var file_receipt(const char* state, const std::string& id, const std::filesystem
 var decibels(const std::optional<double>& value) { return value ? var(std::round(*value * 100) / 100) : var{}; }
 var peak_decibels(double peak) { return decibels(peak > 0 ? std::optional{20 * std::log10(peak)} : std::nullopt); }
 
+var describe_format(const WaveExportOptions& wave, unsigned sample_rate) {
+    auto format = object({{"fileFormat", std::string(audio_file_format_name(wave.format)).c_str()},
+        {"sampleRateHz", int(sample_rate)}, {"channels", 2},
+        {"samples", std::string(wave_samples_name(wave.samples)).c_str()}, {"dither", wave.dither}});
+    if (wave.format == AudioFileFormat::ogg)
+        format.getDynamicObject()->setProperty("quality", wave.quality.value_or(vorbis_quality_default));
+    if (wave.format == AudioFileFormat::mp3)
+        format.getDynamicObject()->setProperty("bitrateKbps", int(wave.bitrate_kbps.value_or(mp3_bitrate_default_kbps)));
+    return format;
+}
+
 // The files of a track export, and what they are to the mix.
 void describe_tracks(juce::DynamicObject& out, const TrackExportResult& result) {
     const auto& wave = result.options.wave;
-    auto fmt = object({{"fileFormat", std::string(audio_file_format_name(wave.format)).c_str()},
-        {"sampleRateHz", int(result.sample_rate)}, {"channels", 2},
-        {"samples", std::string(wave_samples_name(wave.samples)).c_str()}, {"dither", wave.dither}});
-    if (wave.format == AudioFileFormat::ogg)
-        fmt.getDynamicObject()->setProperty("quality", wave.quality.value_or(vorbis_quality_default));
-    if (wave.format == AudioFileFormat::mp3)
-        fmt.getDynamicObject()->setProperty("bitrateKbps", int(wave.bitrate_kbps.value_or(mp3_bitrate_default_kbps)));
-    out.setProperty("format", fmt);
+    out.setProperty("format", describe_format(wave, result.sample_rate));
     out.setProperty("frameCount", number(result.frames));
     out.setProperty("durationSeconds", static_cast<double>(result.frames) / result.sample_rate);
     out.setProperty("trimmedFrames", number(result.trimmed_frames));
@@ -1469,6 +1492,23 @@ void describe_tracks(juce::DynamicObject& out, const TrackExportResult& result) 
         skipped.add(object({{"channelId", number(skip.channel)}, {"kind", kind(skip.group)}, {"reason", std::string(skip.reason).c_str()}}));
     out.setProperty("files", files);
     out.setProperty("skipped", skipped);
+}
+
+// One whole mix for each version, measured like a single export.
+void describe_versions(juce::DynamicObject& out, const VersionExportResult& result) {
+    out.setProperty("format", describe_format(result.options, result.sample_rate));
+    out.setProperty("measurementsStage", "pre-encode");
+    out.setProperty("clippedSamples", number(result.clipped_samples()));
+    juce::Array<var> files;
+    for (const auto& file : result.files)
+        files.add(object({{"fileName", utf8(file.file_name)}, {"variantId", number(file.id)}, {"name", utf8(file.name)},
+            {"frameCount", number(file.result.frames)},
+            {"durationSeconds", static_cast<double>(file.result.frames) / result.sample_rate},
+            {"trimmedFrames", number(file.result.trimmed_frames)}, {"effectTailTruncated", file.result.effect_tail_truncated},
+            {"peakDbfs", peak_decibels(std::max(file.result.left_peak, file.result.right_peak))},
+            {"truePeakDbtp", decibels(file.result.true_peak_dbtp)}, {"integratedLufs", decibels(file.result.loudness_lufs)},
+            {"clippedSamples", number(file.result.clipped_samples())}}));
+    out.setProperty("files", files);
 }
 } // namespace
 
@@ -1528,6 +1568,9 @@ void LiveSession::decide_file(const std::string& id, bool allow, const std::file
             std::shared_ptr<WaveExportTask> task;
             if (kind == FileRequest::Kind::tracks) {
                 task = file_actions.export_tracks(AtomicFolder::target(path), request->project, request->config, request->options);
+            } else if (kind == FileRequest::Kind::versions) {
+                task = file_actions.export_versions(AtomicFolder::target(path), request->project, request->config, request->versions,
+                                                    request->options.wave);
             } else {
                 auto destination = select_wave_destination(path, state.path);
                 if (destination.exists() && !overwrite)
@@ -1625,8 +1668,9 @@ void LiveSession::advance_export() {
     auto& out = *result.getDynamicObject();
     if (!finished.external.isVoid()) out.setProperty("externalMidiWarnings", finished.external);
     if (!finished.left_out.isVoid()) out.setProperty("pendingEditors", finished.left_out);
-    if (task.tracks) {
-        describe_tracks(out, *task.tracks);
+    if (task.tracks || task.versions) {
+        if (task.tracks) describe_tracks(out, *task.tracks);
+        else describe_versions(out, *task.versions);
         record_outcome(file_outcomes, {finished.id, finished.owner, "completed", {}, {}, std::move(result)});
         return;
     }
@@ -2785,7 +2829,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
     if (import_request || file_request) throw LiveError{"busy", "Another confirmation is pending"};
     auto request = std::make_unique<PendingFile>();
     request->info = {platform::LocalPipe::random_id(), grant.client.label, grant.client.pid,
-                     r.method == project_save_as ? Kind::save : r.method == export_tracks ? Kind::tracks : Kind::wave, 0, {}, {}};
+                     r.method == project_save_as ? Kind::save : r.method == export_tracks ? Kind::tracks : r.method == export_versions ? Kind::versions : Kind::wave, 0, {}, {}};
     request->owner = owner;
     request->base = r.base;
     if (r.method != project_save_as) {
@@ -2794,6 +2838,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
         request->project = state.view.project;
         request->config = r.render_config;
         request->options = r.track_options;
+        request->versions = r.versions;
         request->config.domain = &transport.domain();
         const auto extent = playback_extent(*request->project);
         if (extent.value == 0) throw LiveError{"empty", "The project has nothing to export"};
@@ -2819,8 +2864,20 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
             request->info.files = plan.files.size();
             request->info.content = describe_track_export(plan, request->options) + ". " + request->info.content;
         }
+        if (r.method == export_versions) {
+            const auto chosen = chosen_versions(*request->project, request->versions);
+            // What the musician approves stays the same if the suggestion changes later.
+            request->versions.clear();
+            std::string names;
+            for (const auto& version : chosen) {
+                request->versions.push_back(version.variant);
+                names += (names.empty() ? "" : ", ") + version.name;
+            }
+            request->info.files = chosen.size();
+            request->info.content = std::to_string(chosen.size()) + (chosen.size() == 1 ? " file: " : " files: ") + names + ". " + request->info.content;
+        }
     }
-    if (request->info.kind == Kind::tracks) {
+    if (request->info.folder()) {
         const auto name = output_file_name(r.name_arg, "");
         propose(*request, state.display_name(), [&](const auto& folder) { return available_folder(folder, name); });
         // Refuses a reserved name before the musician is asked. The check needs a folder that exists.

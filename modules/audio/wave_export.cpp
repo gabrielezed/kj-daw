@@ -2,6 +2,7 @@
 
 #include "audio_encoder.hpp"
 #include "production_render.hpp"
+#include "production_wave.hpp"
 #include "wave_writer.hpp"
 
 #include <kj/listening.hpp>
@@ -226,54 +227,22 @@ WaveDestination select_wave_destination(const fs::path& path, const fs::path& so
     return WaveDestination{std::make_shared<const OutputDestination>(std::move(destination))};
 }
 
-WaveExportResult export_wave(const Project& source, const RenderConfig& config, const DeviceCatalog& devices,
-                             const WaveDestination& target, bool replace, ExportControl& control,
-                             const std::function<void(ExportProgress)>& progress, ExportBuffering buffering,
-                             const WaveExportOptions& options) {
-    validate_wave_options(options, config.production_stereo, config.sample_rate);
-    if (options.solo && !config.tracks.empty())
-        throw Error(ErrorCode::invalid, "Choose Solo or chosen tracks, not both");
+WaveExportResult write_production_wave(const Project& source, const RenderConfig& config, const DeviceCatalog& devices,
+                                       const WaveExportOptions& options, ExportBuffering buffering, std::stop_token stop,
+                                       const std::function<void(ExportStage, std::uint64_t, std::uint64_t)>& notify,
+                                       const std::function<StagedFile&(std::uint64_t bytes)>& open) {
     std::optional<Project> whole;
     if (!options.solo && any_solo(source)) whole = without_solo(source);
     const auto& project = whole ? *whole : source;
-    if (buffering.block_frames == 0 || buffering.block_frames > playback_block ||
-        buffering.wave_buffer_bytes < 2 || buffering.wave_buffer_bytes > wave_buffer_bytes ||
-        buffering.wave_buffer_bytes % 2 != 0)
-        throw Error(ErrorCode::invalid, "Invalid export block or output buffer size");
-    const ExportSlot slot;
-    const auto stop = control.stop_.get_token();
-    const auto notify = [&](ExportStage stage, std::uint64_t completed = 0, std::uint64_t total = 0) {
-        if (progress) progress({stage, completed, total});
-        check_audio_stop(stop);
-    };
-    notify(ExportStage::preparing);
-    const auto& destination = *target.output_;
-    protect_project(destination);
-    if (destination.exists() && !replace)
-        throw Error(ErrorCode::conflict, "Output exists. Confirm replacement or choose a different name.");
-    const auto publish = [&] { control.begin_publication(); };
-    if (!config.production_stereo) {
-        notify(ExportStage::rendering);
-        const auto signal = render_signal(project, config, devices, stop);
-        const auto frames = signal.audio.frame_count();
-        AtomicFile output(destination, replace, wave_file_bytes(WaveSamples::pcm16, 1, frames));
-        WaveWriter writer(output.file(), WaveSamples::pcm16, config.sample_rate, 1, frames, buffering.wave_buffer_bytes);
-        writer.append(signal.audio.mono, stop);
-        notify(ExportStage::finalizing, frames, frames);
-        writer.seal(stop);
-        output.publish(publish);
-        return {config.sample_rate, 1, frames, signal.start_frame, signal.scheduled_note_frames,
-                signal.over_range_samples, 0, 0, 0, wave_buffer_bytes};
-    }
     const auto assets = asset_bytes(project);
     auto settings = config;
     if (options.tail != WaveTail::automatic) settings.tail = options.tail != WaveTail::cut;
     auto render = prepare_production_render(project, settings, devices, false, stop);
     const auto frames = render.end - render.start;
     TailFollower tail(render, options, settings);
-    AtomicFile output(destination, replace, staging_space_bytes(options, config.sample_rate, tail.longest));
-    BoundedTailSink sink(make_audio_encoder(output.file(), options, config.sample_rate, tail.longest, 0, buffering.wave_buffer_bytes),
-                         output.file().staging_directory() / "tail.spill", 512 * 1024);
+    auto& output = open(staging_space_bytes(options, config.sample_rate, tail.longest));
+    BoundedTailSink sink(make_audio_encoder(output, options, config.sample_rate, tail.longest, 0, buffering.wave_buffer_bytes),
+                         output.staging_directory() / "tail.spill", 512 * 1024);
     notify(ExportStage::rendering, 0, frames);
     WaveExportResult result{config.sample_rate, 2, frames, render.start, render.work, 0, 0,
             render.plan.voices.size() + render.plan.processor_notes, schedule_bytes(render), wave_buffer_bytes,
@@ -325,7 +294,53 @@ WaveExportResult export_wave(const Project& source, const RenderConfig& config, 
         }
     }
     sink.finish(result.frames, stop);
-    output.publish(publish);
+    return result;
+}
+
+WaveExportResult export_wave(const Project& source, const RenderConfig& config, const DeviceCatalog& devices,
+                             const WaveDestination& target, bool replace, ExportControl& control,
+                             const std::function<void(ExportProgress)>& progress, ExportBuffering buffering,
+                             const WaveExportOptions& options) {
+    validate_wave_options(options, config.production_stereo, config.sample_rate);
+    if (options.solo && !config.tracks.empty())
+        throw Error(ErrorCode::invalid, "Choose Solo or chosen tracks, not both");
+    std::optional<Project> whole;
+    if (!options.solo && any_solo(source)) whole = without_solo(source);
+    const auto& project = whole ? *whole : source;
+    if (buffering.block_frames == 0 || buffering.block_frames > playback_block ||
+        buffering.wave_buffer_bytes < 2 || buffering.wave_buffer_bytes > wave_buffer_bytes ||
+        buffering.wave_buffer_bytes % 2 != 0)
+        throw Error(ErrorCode::invalid, "Invalid export block or output buffer size");
+    const ExportSlot slot;
+    const auto stop = control.stop_.get_token();
+    const auto notify = [&](ExportStage stage, std::uint64_t completed = 0, std::uint64_t total = 0) {
+        if (progress) progress({stage, completed, total});
+        check_audio_stop(stop);
+    };
+    notify(ExportStage::preparing);
+    const auto& destination = *target.output_;
+    protect_project(destination);
+    if (destination.exists() && !replace)
+        throw Error(ErrorCode::conflict, "Output exists. Confirm replacement or choose a different name.");
+    const auto publish = [&] { control.begin_publication(); };
+    if (!config.production_stereo) {
+        notify(ExportStage::rendering);
+        const auto signal = render_signal(project, config, devices, stop);
+        const auto frames = signal.audio.frame_count();
+        AtomicFile output(destination, replace, wave_file_bytes(WaveSamples::pcm16, 1, frames));
+        WaveWriter writer(output.file(), WaveSamples::pcm16, config.sample_rate, 1, frames, buffering.wave_buffer_bytes);
+        writer.append(signal.audio.mono, stop);
+        notify(ExportStage::finalizing, frames, frames);
+        writer.seal(stop);
+        output.publish(publish);
+        return {config.sample_rate, 1, frames, signal.start_frame, signal.scheduled_note_frames,
+                signal.over_range_samples, 0, 0, 0, wave_buffer_bytes};
+    }
+    std::optional<AtomicFile> output;
+    auto result = write_production_wave(project, config, devices, options, buffering, stop, notify, [&](std::uint64_t bytes) -> StagedFile& {
+        return output.emplace(destination, replace, bytes).file();
+    });
+    output->publish(publish);
     return result;
 }
 
