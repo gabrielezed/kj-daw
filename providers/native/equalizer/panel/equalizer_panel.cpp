@@ -107,7 +107,7 @@ public:
 
     explicit Screen(Desk& owner) : desk(owner), theme(owner.host.theme) {
         setTitle("Equalizer curve");
-        setTooltip("Double-click to add a band. Drag its point to move it, use the wheel for Q and Alt-drag for its range.");
+        setTooltip("Double-click to add a band. Drag its point to move it, use the wheel for Q and Alt-drag for its range. Left/Right moves frequency by one semitone; Up/Down moves gain by 0.5 dB. Delete/Backspace removes selected bands. Escape cancels a gesture.");
         setWantsKeyboardFocus(true);
     }
     ~Screen() override { if (!gesture.empty()) desk.host.preview({}); }

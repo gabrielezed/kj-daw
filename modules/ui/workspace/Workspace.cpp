@@ -1220,7 +1220,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
             return juce::String(verb) + (step.empty() ? "" : " " + juce::String::fromUTF8(step.c_str()));
         };
         m.addItem(undo, named("Undo", false) + "    Ctrl+Z", state.history_available(false));
-        m.addItem(redo, named("Redo", true) + "    Ctrl+Shift+Z", state.history_available(true));
+        m.addItem(redo, named("Redo", true) + "    Ctrl+Shift+Z / Ctrl+Y", state.history_available(true));
         m.addSeparator();
         m.addItem(select_all, "Select All    Ctrl+A");
         const auto arranging = !state.selection.piano;
@@ -1240,7 +1240,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         const bool timed = arranging && arrangement.time_selection.has_value();
         m.addItem(split_time_selection, "Split at Time Selection    Shift+S", timed);
         m.addItem(trim_time_selection, "Trim Items to Time Selection", timed);
-        m.addItem(delete_time_selection, "Delete Contents of Time Selection    Ctrl+Del", timed);
+        m.addItem(delete_time_selection, "Delete Contents of Time Selection    Ctrl+Delete", timed);
         m.addItem(group_items, "Group Items    Ctrl+G", arranging && state.selection.regions.size() > 1);
         m.addItem(ungroup_items, "Remove Items from Group    Ctrl+Shift+G", arranging && !state.selection.regions.empty());
         m.addItem(glue_items, "Glue Items    Alt+G", arranging && !state.selection.regions.empty());
@@ -1250,12 +1250,12 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(previous_take, show_mixer ? "Previous Sound    Shift+T" : "Previous Variant or Take    Shift+T", arranging);
         m.addItem(implode_takes, "Implode Items into Takes", arranging && state.selection.regions.size() > 1);
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
-        m.addItem(quantize_notes, roll.typing_keyboard ? "Quantize Note Starts    Ctrl+Q" : "Quantize Note Starts    Q",
+        m.addItem(quantize_notes, roll.typing_keyboard ? "Quantize Note Starts    Ctrl+Q" : "Quantize Note Starts    Q / Ctrl+Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(typing_keys, "Instrument Mode    Ctrl+K", true, roll.typing_keyboard);
         m.addItem(preview_automation, "Previews Follow Automation", true, transport.auditions_follow_automation());
         m.addItem(record_keys, "Step Input    Ctrl+E", show_piano && roll.isVisible() && !transport.midi_pass(), roll.recording);
-        m.addItem(delete_selection, "Delete    Del");
+        m.addItem(delete_selection, "Delete    Delete / Backspace");
     } else if (index == 2) {
         m.addItem(piano_view, "Piano Roll", true, show_piano);
         m.addItem(pattern_library, "Patterns    Ctrl+B", true, show_patterns);
@@ -1277,7 +1277,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(inspector_view, "Inspector...    I");
         m.addSeparator();
         m.addItem(dark_theme, "Dark Theme", true, dark);
-        m.addItem(zoom_in, "Zoom In    +");
+        m.addItem(zoom_in, "Zoom In    + / =");
         m.addItem(zoom_out, "Zoom Out    -");
         m.addSeparator();
         const auto track = state.selection.track;
