@@ -103,12 +103,6 @@ Signal noise(std::size_t frames, unsigned seed, float amplitude) {
     for (auto& sample : out) sample = spread(random);
     return out;
 }
-double difference(std::span<const float> a, std::span<const float> b) {
-    double worst = 0;
-    for (std::size_t i = 0; i < a.size(); ++i) worst = std::max(worst, std::abs(static_cast<double>(a[i]) - b[i]));
-    return worst;
-}
-
 // The delay as it was written before #333, kept here as the independent sample-identical reference.
 struct LegacyDelay {
     double mix{}, feedback{}, time_ms{};
