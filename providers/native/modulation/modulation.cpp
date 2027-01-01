@@ -202,7 +202,11 @@ private:
         return period > 0 ? std::fmod(static_cast<double>(frame) / period, 1.) : 0.;
     }
 
-    float read_wet(const Discrete& d, std::size_t channel, const ProcessorContext& context, std::uint64_t frame) const noexcept {
+    struct Wet {
+        float out{};
+        float feedback{};
+    };
+    Wet read_wet(const Discrete& d, std::size_t channel, const ProcessorContext& context, std::uint64_t frame) const noexcept {
         const auto capacity = static_cast<double>(lines_[channel].capacity());
         const auto phase_offset = channel ? smoothing_[stereo_phase] / 360. : 0.;
         const auto base_phase = synced_phase(context, frame, d.sync);
@@ -216,7 +220,8 @@ private:
         const auto shape = d.shape != 0;
         if (d.mode != 0 || d.voices <= 1) {
             const auto lfo = wave(base_phase + phase_offset, shape);
-            return tap(std::max(1., base_frames + depth_frames * lfo));
+            const auto value = tap(std::max(1., base_frames + depth_frames * lfo));
+            return {value, value};
         }
         const auto n = std::clamp(d.voices, 1, 8);
         double total = 0;
@@ -226,7 +231,8 @@ private:
             const auto lfo = wave(voice_phase, shape);
             total += tap(std::max(1., base_frames * factor + depth_frames * lfo));
         }
-        return static_cast<float>(total / static_cast<double>(n));
+        // Keep the wet sum about as loud as one voice; the feedback path keeps the average so its loop gain is unchanged.
+        return {static_cast<float>(total / std::sqrt(static_cast<double>(n))), static_cast<float>(total / static_cast<double>(n))};
     }
 
     void run(const ProcessorContext& context, std::size_t offset, std::span<float> left, std::span<float> right,
@@ -252,14 +258,14 @@ private:
                 if (!discrete_started_) {
                     active_ = old_ = now;
                     discrete_started_ = true;
-                } else if (!(now == active_)) {
+                } else if (!fading_ && !(now == active_)) {
                     old_ = active_;
                     active_ = now;
                     fade_ = 0;
                     fading_ = true;
                 }
             }
-            float old_l = 0, old_r = 0;
+            Wet old_l{}, old_r{};
             if (fading_) {
                 old_l = read_wet(old_, 0, context, frame);
                 old_r = read_wet(old_, 1, context, frame);
@@ -267,27 +273,29 @@ private:
             const auto new_l = read_wet(active_, 0, context, frame);
             const auto new_r = read_wet(active_, 1, context, frame);
             const auto blend = static_cast<float>(fading_ ? fade_ : 1.);
-            auto wet_l = fading_ ? old_l + (new_l - old_l) * blend : new_l;
-            auto wet_r = fading_ ? old_r + (new_r - old_r) * blend : new_r;
+            const auto wet_l = fading_ ? old_l.out + (new_l.out - old_l.out) * blend : new_l.out;
+            const auto wet_r = fading_ ? old_r.out + (new_r.out - old_r.out) * blend : new_r.out;
+            const auto feedback_l = fading_ ? old_l.feedback + (new_l.feedback - old_l.feedback) * blend : new_l.feedback;
+            const auto feedback_r = fading_ ? old_r.feedback + (new_r.feedback - old_r.feedback) * blend : new_r.feedback;
             if (fading_) {
                 fade_ += 1. / (sample_rate * .020);
                 if (fade_ >= 1.) { fade_ = 1.; fading_ = false; }
             }
             const auto xl = left[n], xr = right[n];
             const auto fb = static_cast<float>(smoothing_[feedback] / 100.);
-            lines_[0].push(fb == 0.f ? xl : xl + fb * bounded(wet_l));
-            lines_[1].push(fb == 0.f ? xr : xr + fb * bounded(wet_r));
+            lines_[0].push(fb == 0.f ? xl : xl + fb * bounded(feedback_l));
+            lines_[1].push(fb == 0.f ? xr : xr + fb * bounded(feedback_r));
             // Low cut on the wet signal, with the filter kept warm while bypassed.
             const auto low_mix = static_cast<float>(std::clamp((smoothing_[low_cut] - 20.) / 5., 0., 1.));
             if ((filter_counter_++ & 15u) == 0u) {
                 for (auto& filter : filters_)
                     filter.high.tune(sample_rate, std::clamp(smoothing_[low_cut], 20., sample_rate * .45));
             }
-            wet_l = static_cast<float>(wet_l) + (static_cast<float>(filters_[0].high.high(wet_l)) - wet_l) * low_mix;
-            wet_r = static_cast<float>(wet_r) + (static_cast<float>(filters_[1].high.high(wet_r)) - wet_r) * low_mix;
+            const auto out_l = wet_l + (static_cast<float>(filters_[0].high.high(wet_l)) - wet_l) * low_mix;
+            const auto out_r = wet_r + (static_cast<float>(filters_[1].high.high(wet_r)) - wet_r) * low_mix;
             const auto wet = static_cast<float>(std::clamp(smoothing_[mix] / 100., 0., 1.));
-            left[n] = wet == 0.f ? xl : xl + wet * (wet_l - xl);
-            right[n] = wet == 0.f ? xr : xr + wet * (wet_r - xr);
+            left[n] = wet == 0.f ? xl : xl + wet * (out_l - xl);
+            right[n] = wet == 0.f ? xr : xr + wet * (out_r - xr);
             free_phase_ += std::max(0., smoothing_[rate]) / sample_rate;
             if (free_phase_ >= 1.) free_phase_ -= std::floor(free_phase_);
         }

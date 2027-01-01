@@ -238,6 +238,53 @@ TEST_CASE("Modulation feedback stays bounded at its maximum for every mode and s
     }
 }
 
+TEST_CASE("Modulation voices keep the wet level about the same", "[audio][modulation]") {
+    const auto input = noise(rate * 2, 23, .3f);
+    const auto rms = [](std::span<const float> samples) {
+        double total = 0;
+        for (const auto value : samples) total += static_cast<double>(value) * value;
+        return std::sqrt(total / static_cast<double>(samples.size()));
+    };
+    double reference = 0;
+    for (const auto voices : {1, 3, 8}) {
+        const auto state = configured({{"mode", std::int32_t{0}}, {"voices", std::int32_t{voices}}, {"mix", 100.},
+                                       {"feedback", 0.}, {"depth", 2.}, {"delay", 8.}, {"rate", 1.}, {"stereo-phase", 90.}});
+        const auto result = run(state, input, input);
+        const auto level = rms(std::span<const float>(result.left).last(rate));
+        if (voices == 1) reference = level;
+        INFO("voices " << voices << " dB " << 20 * std::log10(level / reference));
+        CHECK_THAT(20 * std::log10(level / reference), WithinAbs(0., 1.5));
+    }
+}
+
+TEST_CASE("Modulation discrete changes finish their fade before the next one", "[audio][modulation]") {
+    const auto tone = sine(rate, 200, .5, 2.2);
+    const auto check = [&](const DeviceState& state, const std::function<void(RetainedProcessor&, std::size_t)>& change) {
+        const auto result = run(state, tone, tone, 256, nullptr, 0, change);
+        double worst = 0;
+        for (std::size_t i = 1; i < result.left.size(); ++i)
+            worst = std::max(worst, std::abs(static_cast<double>(result.left[i]) - result.left[i - 1]));
+        INFO("worst step " << worst);
+        CHECK(worst < .08);
+        CHECK(std::ranges::all_of(result.left, [](float x) { return std::isfinite(x); }));
+    };
+    const auto base = configured({{"mode", std::int32_t{0}}, {"voices", std::int32_t{1}}, {"depth", 3.}, {"delay", 8.},
+                                  {"feedback", 0.}, {"mix", 100.}, {"stereo-phase", 0.}, {"rate", .8}});
+    check(base, [](RetainedProcessor& effect, std::size_t at) {
+        if (at && at % 3'072 == 0) effect.deliver("voices", std::int32_t{(at / 3'072 % 8) + 1});
+    });
+    check(base, [](RetainedProcessor& effect, std::size_t at) {
+        if (at && at % 4'096 == 0) effect.deliver("mode", std::int32_t{(at / 4'096) % 2});
+    });
+    check(base, [](RetainedProcessor& effect, std::size_t at) {
+        if (at && at % 4'096 == 0) effect.deliver("lfo-shape", std::int32_t{(at / 4'096) % 2});
+    });
+    check(base, [](RetainedProcessor& effect, std::size_t at) {
+        static constexpr std::int32_t choices[]{0, 6, 9, 3};
+        if (at && at % 6'144 == 0) effect.deliver("sync", choices[(at / 6'144) % 4]);
+    });
+}
+
 TEST_CASE("Modulation parameters move without clicks, independent of block size and without allocations", "[audio][modulation]") {
     const auto input_l = noise(24'000, 19, .25f);
     Signal input_r(input_l.size());

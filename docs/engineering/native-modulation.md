@@ -13,8 +13,9 @@ input -> ModulatedDelay L/R (cubic moving read) -> Low Cut high-pass -> Mix -> o
 ```
 
 - **Chorus** (default): 1 to 8 voices. Voice `v` has a static spread factor `0.75 + 0.5 v/(voices-1)` around Base
-  Delay and LFO phase offset `v/voices`. Their taps are averaged. The right channel adds Stereo Phase (-180 to
-  +180 degrees) to the LFO phase.
+  Delay and LFO phase offset `v/voices`. The wet sum is divided by `sqrt(voices)` so the level stays about the same
+  with every voice count; the feedback path keeps the earlier `1/voices` average so its loop gain stays below one.
+  The right channel adds Stereo Phase (-180 to +180 degrees) to the LFO phase.
 - **Flanger**: one moving tap around Base Delay with ±180 degrees of stereo phase and Feedback from -95 % to
   +95 %. Positive feedback adds the comb peak at multiples of `1 / delay`, negative feedback flips it; at Depth 0
   and integer delay frames the wet path is exactly `z^-D / (1 - feedback z^-D)`.
@@ -31,7 +32,13 @@ input -> ModulatedDelay L/R (cubic moving read) -> Low Cut high-pass -> Mix -> o
   from frame 0 and a seek to any whole cycle at the same tempo produce identical phase and output. A
   quarter-note cycle at 120 BPM is 24,000 frames at 48 kHz.
 - Continuous controls smooth over 5 ms. Mode, Voices, LFO Shape and Sync changes crossfade the old and new wet
-  paths over 20 ms, so moving them while playing does not click.
+  paths over 20 ms, so moving them while playing does not click. A running fade keeps its two sides fixed and
+  finishes before a newer change starts the next fade. Turning Voices through 1 to 8 while playing keeps the
+  largest sample step near the 0.013 of the test tone (worst 0.019) instead of jumping (0.36 before). Modes,
+  Shape and Sync use the same rule (worst 0.014, 0.014 and 0.006).
+- On white noise with Mix 100 %, the wet level measured -0.9 dB at 1 voice, -5.6 dB at 3 and -9.8 dB at 8 with
+  the old average. With the square-root compensation the relative level is 0.00 dB at 1, +0.01 dB at 3 and 0.00 dB
+  at 8 (48 kHz, 2 s test noise).
 - Feedback is limited to ±95 %. A soft bound above ±1.5 keeps maximum-feedback settings finite while leaving
   normal-level comb response linear. Both modes, both shapes and all voice counts stay finite at ±95 %.
 
