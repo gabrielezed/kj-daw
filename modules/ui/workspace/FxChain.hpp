@@ -205,7 +205,7 @@ public:
             const auto& tag = row.name.tag;
             row.name.setTitle("Insert " + juce::String(static_cast<int>(i + 1)) + " " + name +
                               (tag.shown.isEmpty() ? juce::String() : ", " + tag.shown + (tag.outdated ? ", may be out of date" : "")));
-            row.name.setTooltip((tag.details.isEmpty() ? juce::String() : tag.details + "\n") + "Click to open. Drag to reorder (Alt+Up, Alt+Down)");
+            row.name.setTooltip((tag.details.isEmpty() ? juce::String() : tag.details + "\n") + "Click or Enter to open. Up/Down selects. Drag to reorder (Alt+Up, Alt+Down). Delete/Backspace removes");
             row.name.setToggleState(static_cast<int>(i) == active, juce::dontSendNotification);
             row.power.setButtonText(slot.bypass ? "off" : "on");
             row.power.setToggleState(!slot.bypass, juce::dontSendNotification);
