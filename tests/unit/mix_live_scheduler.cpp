@@ -5,6 +5,8 @@
 #include <kj/persistence.hpp>
 #include <kj/playback.hpp>
 
+#include "../../providers/vst3/block_link.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -219,7 +221,285 @@ TEST_CASE("Live scheduler matches the serial reference at an expired and a futur
     const auto used = pool.stats();
     CHECK(used.scheduledBlocks == 2);
     CHECK(used.deadlineFallbacks == 1);
+    CHECK(used.helperNodes > fallback.helperNodes);
     CHECK(used.callerNodes + used.helperNodes > fallback.callerNodes);
+}
+
+TEST_CASE("Live deadlines expiring in the middle of a block stay bit exact on evening-desktop at 48 kHz",
+          "[unit][audio][live-scheduler]") {
+    const auto project = load_project(fs::path(KJ_FIXTURES_DIR) / "evening-desktop.kj");
+    REQUIRE(project.tracks.size() == 6);
+    constexpr unsigned rate = 48'000;
+    Rendered scheduled(project, true, rate), reference(project, true, rate);
+    prepare_mix_workers(scheduled.mix, 4);
+    MixPoolOptions options;
+    options.workers = 4;
+    MixPool pool(options);
+    constexpr std::array<double, 8> fractions{0.25, 0.5, 0.75, 0.9, 1.25, 1.5, 2.0, -1.0};
+    const auto end = scheduled.plan.frames + scheduled.mix.latency;
+    REQUIRE(end == reference.plan.frames + reference.mix.latency);
+    // A short window where the six tracks overlap (tick 15,360 has Pluck entering).
+    const auto from = scheduled.plan.timing.frame(Tick{15360}).value;
+    const auto until = std::min(end, from + 8192);
+    REQUIRE(until > from + 1024);
+    auto previous = std::chrono::microseconds(100);
+    std::size_t index = 0;
+    for (auto frame = from; frame < until; ++index) {
+        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(64, end - frame));
+        std::array<float, playback_block> sl{}, sr{}, rl{}, rr{};
+        std::ranges::fill(scheduled.peaks, StereoLevel{});
+        std::ranges::fill(reference.peaks, StereoLevel{});
+        const auto fraction = fractions[index % fractions.size()];
+        if (fraction < 0.0)
+            scheduled.scratch->deadline = std::chrono::steady_clock::now() - std::chrono::nanoseconds(1);
+        else
+            scheduled.scratch->deadline = std::chrono::steady_clock::now() +
+                std::chrono::duration_cast<std::chrono::steady_clock::duration>(previous * fraction);
+        const auto started = std::chrono::steady_clock::now();
+        const bool scheduled_valid = mix_stereo(scheduled.plan, scheduled.mix, frame, std::span(sl).first(count),
+            std::span(sr).first(count), *scheduled.scratch, scheduled.peaks, {}, nullptr, &pool);
+        const bool reference_valid = mix_stereo_reference(reference.plan, reference.mix, frame,
+            std::span(rl).first(count), std::span(rr).first(count), *reference.scratch, reference.peaks);
+        previous = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - started);
+        REQUIRE(scheduled_valid == reference_valid);
+        require_same_block(sl, rl, count, scheduled.peaks, reference.peaks);
+        require_same_block(sr, rr, count, scheduled.peaks, reference.peaks);
+        for (std::size_t i = 0; i < scheduled.outputs.size(); ++i) {
+            CHECK(std::memcmp(scheduled.outputs[i].left.data(), reference.outputs[i].left.data(),
+                              playback_block * sizeof(float)) == 0);
+            CHECK(std::memcmp(scheduled.outputs[i].right.data(), reference.outputs[i].right.data(),
+                              playback_block * sizeof(float)) == 0);
+            CHECK(std::memcmp(scheduled.sources[i].left.data(), reference.sources[i].left.data(),
+                              playback_block * sizeof(float)) == 0);
+            CHECK(std::memcmp(scheduled.sources[i].right.data(), reference.sources[i].right.data(),
+                              playback_block * sizeof(float)) == 0);
+        }
+        frame += count;
+    }
+    const auto stats = pool.stats();
+    CHECK(stats.scheduledBlocks > 0);
+    CHECK(stats.helperNodes > 0);
+    CHECK(stats.deadlineFallbacks > 0);
+}
+
+TEST_CASE("Parallel callback with a future deadline allocates nothing on caller or helpers",
+          "[unit][audio][live-scheduler]") {
+    const auto& devices = test_devices();
+    const auto project = four_track_project(devices);
+    constexpr unsigned rate = 8'000;
+    Rendered live(project, true, rate);
+    prepare_mix_workers(live.mix, 4);
+    MixPoolOptions options;
+    options.workers = 4;
+    MixPool pool(options);
+    std::array<float, playback_block> left{}, right{};
+    const auto end = live.plan.frames + live.mix.latency;
+    const auto play = [&](std::uint64_t frame) {
+        live.scratch->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        REQUIRE(mix_stereo(live.plan, live.mix, frame, std::span(left).first(256), std::span(right).first(256),
+            *live.scratch, live.peaks, {}, nullptr, &pool));
+    };
+    // Let the helpers wake and join the schedule first, then count allocations over a run where
+    // helpers certainly process nodes.
+    const auto warm = pool.stats();
+    std::uint64_t frame = 0;
+    while (frame < end && pool.stats().helperNodes == warm.helperNodes) {
+        play(frame);
+        frame += 256;
+    }
+    REQUIRE(pool.stats().helperNodes > warm.helperNodes);
+    const auto before = pool.stats();
+    begin_allocation_count();
+    for (int block = 0; block < 16 && frame < end; ++block, frame += 256) play(frame);
+    const auto allocations = end_allocation_count();
+    const auto after = pool.stats();
+    CHECK(allocations == 0);
+    CHECK(after.scheduledBlocks > before.scheduledBlocks);
+    CHECK(after.helperNodes > before.helperNodes);
+    CHECK(after.deadlineFallbacks == before.deadlineFallbacks);
+}
+
+namespace {
+
+using namespace kj::vst3::isolation;
+
+struct LinkPort {
+    Signal signal{Signal::ready};
+    Request sent{};
+    std::chrono::milliseconds stall{};
+    bool send(const Request& request) noexcept {
+        sent = request;
+        return true;
+    }
+    Signal read(Result& result, Wait wait) noexcept {
+        if (signal == Signal::pending && wait == Wait::live && stall.count() > 0)
+            std::this_thread::sleep_for(stall);
+        if (signal == Signal::ready) {
+            result.head = header<Result>(Kind::result, sent.head.sequence);
+            result.frames = sent.frames;
+            result.pcm = sent.pcm;
+        }
+        return signal;
+    }
+};
+
+struct IsolatedLink {
+    BlockLink link;
+    LinkPort port;
+    LiveHealth monitor;
+
+    IsolatedLink() {
+        Start start{};
+        start.head = header<Start>(Kind::start, 1);
+        start.parent = 1;
+        start.child = 2;
+        start.block = 256;
+        start.rate = 48'000;
+        start.preset_bytes = device_max_opaque;
+        start.class_id.fill('a');
+        start.preset.fill('b');
+        const Ready ready{header<Ready>(Kind::ready, 1), 2, 2, 2048, 0, 0};
+        REQUIRE(link.activate(start, ready));
+    }
+
+    void process(std::chrono::steady_clock::time_point deadline, std::span<float> left, std::span<float> right) noexcept {
+        ProcessorContext context{0, {}, 120'000, 4, 4, false};
+        context.deadline = deadline;
+        link.process(port, context, {}, left, right);
+        const auto status = link.status();
+        const auto reason = status.reason == Reason::deadline ? ProcessorFault::timeout :
+                            status.reason == Reason::exited ? ProcessorFault::exited :
+                            status.reason == Reason::protocol ? ProcessorFault::invalid_reply :
+                            status.reason == Reason::io ? ProcessorFault::communication : ProcessorFault::none;
+        monitor.latch(reason);
+    }
+};
+
+} // namespace
+
+TEST_CASE("An isolated plug-in that crashes or hangs while workers run returns bounded and blames only that link",
+          "[unit][audio][live-scheduler]") {
+    constexpr int node_count = 6;
+    std::vector<std::unique_ptr<IsolatedLink>> links;
+    for (int i = 0; i < node_count; ++i) links.push_back(std::make_unique<IsolatedLink>());
+    links[0]->port.signal = Signal::exited; // Crash.
+    links[1]->port.signal = Signal::pending; // Hang.
+    links[1]->port.stall = std::chrono::milliseconds(2);
+    std::array<std::atomic<int>, node_count> visits{};
+    for (auto& visit : visits) visit.store(0);
+    MixExecution graph;
+    graph.nodes.resize(node_count);
+    for (int i = 0; i < node_count; ++i) {
+        graph.nodes[i].kind = MixNodeKind::track;
+        graph.nodes[i].index = static_cast<std::uint32_t>(i);
+    }
+    const std::vector<std::uint8_t> active(node_count, 1);
+    MixPoolOptions options;
+    options.workers = 4;
+    MixPool pool(options);
+    // The callback deadline advances across blocks so the hang detector sees 500 ms of callbacks.
+    const auto base = std::chrono::steady_clock::now();
+    for (int block = 0; block < 4; ++block) {
+        const auto deadline = block == 0 ? base + std::chrono::milliseconds(50)
+            : base + std::chrono::milliseconds(50 + block * 300);
+        struct Context {
+            std::vector<std::unique_ptr<IsolatedLink>>* links;
+            std::array<std::atomic<int>, node_count>* visits;
+            std::chrono::steady_clock::time_point deadline;
+        } context{&links, &visits, deadline};
+        const auto started = std::chrono::steady_clock::now();
+        REQUIRE(pool.run(graph, active, &context, [](void* raw, unsigned, std::uint32_t node) noexcept {
+            auto& self = *static_cast<Context*>(raw);
+            auto& link = *(*self.links)[node];
+            std::array<float, 64> left{}, right{};
+            link.process(self.deadline, left, right);
+            self.visits->at(node).fetch_add(1, std::memory_order_relaxed);
+        }));
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        CHECK(elapsed < std::chrono::milliseconds(200));
+    }
+    for (const auto& visit : visits) CHECK(visit.load() == 4);
+    CHECK(links[0]->monitor.fault.load() == ProcessorFault::exited);
+    CHECK(links[0]->monitor.faults.load() == 1);
+    CHECK(links[1]->monitor.fault.load() == ProcessorFault::timeout);
+    CHECK(links[1]->monitor.faults.load() == 1);
+    for (int i = 2; i < node_count; ++i) {
+        CHECK(links[i]->monitor.fault.load() == ProcessorFault::none);
+        CHECK(links[i]->monitor.faults.load() == 0);
+    }
+    const auto stats = pool.stats();
+    CHECK(stats.scheduledBlocks == 4);
+    CHECK(stats.helperNodes > 0);
+}
+
+namespace {
+
+Project light_project(const DeviceCatalog& devices, int tracks) {
+    std::uint64_t next_id = 3;
+    Project project{"Light", 120'000, 1, {}};
+    MidiSource source;
+    source.id = SourceId{1};
+    source.name = "One note";
+    source.length = Tick{960};
+    Note note;
+    note.id = NoteId{next_id++};
+    note.data = {Tick{0}, Tick{960}, 60, 80};
+    source.notes.push_back(note);
+    project.sources.push_back(std::move(source));
+    project.next_source_id = 2;
+    for (int i = 0; i < tracks; ++i) {
+        Track track;
+        track.id = TrackId{next_id++};
+        track.name = "Track " + std::to_string(i + 1);
+        track.instrument = devices.defaults("kj.poly-synth");
+        track.clips.push_back(MidiClip{ClipId{next_id++}, "Clip", {0}, Tick{960}, {1}});
+        project.tracks.push_back(std::move(track));
+    }
+    project.next_id = next_id;
+    validate(project);
+    return project;
+}
+
+} // namespace
+
+TEST_CASE("Four almost idle tracks stay serial while three heavy tracks use the scheduler",
+          "[unit][audio][live-scheduler]") {
+    const auto& devices = test_devices();
+    constexpr unsigned rate = 8'000;
+    {
+        const auto project = light_project(devices, 4);
+        Rendered rendered(project, true, rate);
+        prepare_mix_workers(rendered.mix, 4);
+        MixPoolOptions options;
+        options.workers = 4;
+        MixPool pool(options);
+        std::array<float, playback_block> left{}, right{};
+        rendered.scratch->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        REQUIRE(mix_stereo(rendered.plan, rendered.mix, 0, std::span(left).first(64),
+            std::span(right).first(64), *rendered.scratch, rendered.peaks, {}, nullptr, &pool));
+        const auto stats = pool.stats();
+        CHECK(stats.scheduledBlocks == 0);
+        CHECK(stats.serialBlocks == 1);
+    }
+    {
+        const auto project = four_track_project(devices, 3);
+        Rendered rendered(project, true, rate);
+        prepare_mix_workers(rendered.mix, 4);
+        MixPoolOptions options;
+        options.workers = 4;
+        MixPool pool(options);
+        std::array<float, playback_block> left{}, right{};
+        for (int block = 0; block < 32; ++block) {
+            rendered.scratch->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            REQUIRE(mix_stereo(rendered.plan, rendered.mix, static_cast<std::uint64_t>(block * 256),
+                std::span(left).first(256), std::span(right).first(256), *rendered.scratch, rendered.peaks,
+                {}, nullptr, &pool));
+        }
+        const auto stats = pool.stats();
+        CHECK(stats.scheduledBlocks > 0);
+        CHECK(stats.helperNodes > 0);
+    }
 }
 
 TEST_CASE("Three active tracks stay serial when a live pool is supplied",

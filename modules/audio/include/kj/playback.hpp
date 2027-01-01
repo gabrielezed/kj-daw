@@ -430,6 +430,8 @@ struct MixPlan {
     std::shared_ptr<const MixExecution> execution{};
     // Plan-sized runtime arrays, sum blocks and per-worker scratch allocated in prepare_mix.
     std::shared_ptr<MixWorkspace> workspace{};
+    // Cheap off-callback estimate of per-block work used by the parallel scheduling threshold (ADR-150).
+    std::uint64_t schedule_work{};
 };
 
 // True when both mixes delay the same edges by the same amounts, so delay state can carry over.
@@ -578,7 +580,7 @@ bool mix_stereo_reference(const PlaybackPlan&, const MixPlan&, std::uint64_t fir
                           const MixRamp& ramp = {}, EffectTap* tap = nullptr) noexcept;
 // Worker scratch in the workspace is sized for this many participants (calling thread included).
 // Call off the audio callback before publishing or scheduling the mix.
-void prepare_mix_workers(MixPlan&, unsigned workers);
+void prepare_mix_workers(const MixPlan&, unsigned workers);
 // Bytes allocated by the plan's workspace and its current worker scratches.
 std::size_t mix_workspace_bytes(const MixPlan&) noexcept;
 Tick playback_tick(const PlaybackPlan&, std::uint64_t frame) noexcept;

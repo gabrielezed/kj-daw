@@ -1,4 +1,4 @@
-﻿#include <kj/live_monitor.hpp>
+#include <kj/live_monitor.hpp>
 #include <kj/playback.hpp>
 #include <kj/mix_graph.hpp>
 #include <kj/mix_pool.hpp>
@@ -38,6 +38,7 @@ struct MixWorkspace {
     std::size_t event_capacity{};
     std::size_t parameter_capacity{};
     std::size_t active_count{};
+    std::uint64_t schedule_work{};
     std::uint64_t monitored{}, watched{};
 };
 
@@ -1112,6 +1113,7 @@ void size_worker_scratch(MixWorkspace& workspace, MixNodeScratch& scratch) {
 
 std::shared_ptr<MixWorkspace> make_mix_workspace(const MixPlan& mix, const PlaybackPlan& plan) {
     auto workspace = std::make_shared<MixWorkspace>();
+    workspace->schedule_work = mix.schedule_work;
     const auto execution = mix.execution;
     workspace->first.assign(mix.routes.size(), 0);
     const auto active_capacity = mix.routes.size() * 3 + plan.processors.size() + plan.inputs.size() +
@@ -1325,12 +1327,31 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     for (std::size_t i = 0; i < project.groups.size() && i < mix.groups.size(); ++i)
         parameters(project.groups[i].id.value, project.groups[i].automation, project.groups[i].inserts, mix.groups[i].chain);
     parameters(0, project.master_automation, project.master_inserts, mix.master_chain);
+    // Cheap off-callback work estimate: node base cost, insert lanes and the average number of
+    // sounding notes over the plan. Four idle tracks and a handful of short hits score low; four
+    // or more sustained or insert-heavy tracks score high. Generic data only, no device names.
+    {
+        std::uint64_t note_frames = 0;
+        for (const auto& voice : plan.voices)
+            if (voice.end > voice.begin) note_frames += voice.end - voice.begin;
+        for (const auto& track : plan.processors)
+            for (const auto& event : track.events)
+                if (event.message.kind == ProcessorEventKind::note && event.message.on && event.until > event.frame)
+                    note_frames += event.until - event.frame;
+        std::uint64_t inserts = 0;
+        for (const auto& route : mix.routes) inserts += route.chain.size();
+        for (const auto& group : mix.groups) inserts += group.chain.size();
+        inserts += mix.master_chain.size();
+        const auto nodes = mix.routes.size() + mix.groups.size() + 1;
+        const auto average_notes = note_frames / std::max<std::uint64_t>(1, plan.frames);
+        mix.schedule_work = nodes + inserts * 3 + average_notes * 4;
+    }
     mix.execution = compile_mix_execution(mix);
     mix.workspace = make_mix_workspace(mix, plan);
     return mix;
 }
 
-void prepare_mix_workers(MixPlan& mix, unsigned workers) {
+void prepare_mix_workers(const MixPlan& mix, unsigned workers) {
     if (!mix.workspace) return;
     auto& workspace = *mix.workspace;
     const auto count = std::max(1u, workers);
@@ -2532,12 +2553,15 @@ void run_parallel_node(void* raw, unsigned worker, std::uint32_t index) noexcept
     workspace.node_valid[index] = executor.timing_valid ? 1 : 0;
 }
 
-// Stage 2 threshold from measured crossover: one to three active tracks stay serial, four or more
-// active track nodes use the scheduler. The pool still participates when its worker slot is the
-// calling thread alone, so the contribution/sum path is exercised for every worker count.
+// Threshold from measured crossover (ADR-150): the static off-callback work score keeps four to
+// eight almost idle tracks, short sample hits and sparse three-track songs serial, while sustained
+// polyphonic or insert-heavy mixes with at least two active track nodes use the scheduler. The
+// pool still participates when its worker slot is the calling thread alone, so the contribution/sum
+// path is exercised for every worker count.
+constexpr std::uint64_t parallel_work_threshold = 25;
 bool should_schedule_parallel(const MixWorkspace& workspace, const MixPool& pool) noexcept {
     (void)pool;
-    return workspace.active_count >= 4;
+    return workspace.active_count >= 2 && workspace.schedule_work >= parallel_work_threshold;
 }
 
 bool mix_stereo_compiled(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
@@ -2565,6 +2589,15 @@ bool mix_stereo_compiled(const PlaybackPlan& plan, const MixPlan& mix, std::uint
         for (const auto& load : mix.loads) load->begin(workspace_context.callback, workspace_context.available_nanos);
     const auto last = first + std::min<std::uint64_t>(left.size(), end - first);
     if (pool && pool->workers() <= workspace.workers.size()) {
+        // The static work score already keeps light mixes on the plain serial path without the
+        // parallel preparation bookkeeping; a saved CPU-boundary prepare is measurable for idle tracks.
+        if (workspace.schedule_work < parallel_work_threshold) {
+            pool->record_serial();
+            CompiledMix<false> serial{plan, mix, workspace_context, workspace, workspace.workers[0], first, last,
+                                      left, right, peaks, ramp, tap};
+            serial.prepare();
+            return serial.run_serial();
+        }
         CompiledMix<true> preparation{plan, mix, workspace_context, workspace, workspace.workers[0], first, last,
                                       left, right, peaks, ramp, tap};
         preparation.prepare();

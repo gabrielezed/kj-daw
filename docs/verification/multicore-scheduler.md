@@ -1,6 +1,6 @@
 # Multicore mix scheduler verification
 
-ENGINE-001 phase 2 stage 2. The offline mix scheduler, ready-node implementation and plan-sized workspace are measured here. Builds and tests on Windows x64, MSVC 19.44.35230.0, Release, CMake 4.4.4, AMD Ryzen 7 5800X (8 physical cores, 16 logical processors), Windows 10.0.26300.0. Code revision `7fc80045` plus this documentation commit. Linux debug, ASan/UBSan and TSan are NOT RUN (no Linux or WSL on this machine); CI runs the Linux presets. `pwsh` is not installed locally, so `tools/check-docs.ps1` was run through its equivalent Windows PowerShell 5 copy; CI runs the official script.
+ENGINE-001 phase 2 stage 2. The offline mix scheduler, ready-node implementation and plan-sized workspace are measured here. Builds and tests on Windows x64, MSVC 19.44.35230.0, Release, CMake 4.4.4, AMD Ryzen 7 5800X (8 physical cores, 16 logical processors), Windows 10.0.26300.0. Code revision `7fc80045` plus this documentation commit. Linux debug, ASan/UBSan and TSan are NOT RUN (no Linux or WSL on this machine); CI runs the Linux presets. `pwsh` is not installed locally, so `tools/check-docs.ps1` was run through its equivalent Windows PowerShell 5 copy; CI runs the official script. **Follow-up:** the active-track threshold in this stage-2 record was replaced by the off-callback work score in ADR-150 after the 48 kHz measurements in [multicore-followup.md](multicore-followup.md); the stage-2 numbers below are kept as the earlier baseline.
 
 ## Commands
 
@@ -41,7 +41,7 @@ One run of the table command at `7fc80045`; the machine is shared, so repeat run
 | heavy | 8 / 8 | 256 | 16 (all) | 5.87 | 3.16 | 0.538 | 51.81 | 16.42 | 127.9 → 36.0 |
 | copper-coast | 3 / 0 | 128 | 4 | 1.83 | 0.99 | — | 60.04 | 60.85 | 14.1 → 15.3 |
 
-The 3-track fixture stays on the serial threshold path and is within noise of serial (below 5 %). Four or more active track nodes use the scheduler. With 16 logical participants on 8 physical cores, oversubscription can reduce efficiency on some blocks; block 256 still meets the 50 % target in this run, and the earlier `[.mix-bench]` development runs reached 0.62–0.76 at 4 workers and 0.67–0.68 at 8 workers. The pool defaults and worker-count choice are discussed in [ADR-150](../decisions/0150-dependent-mix-scheduler.md); the logical-processor count is not a speed guarantee.
+The 3-track fixture stays on the serial threshold path and is within noise of serial (below 5 %). The follow-up replaced the active-track threshold with the off-callback work score (`work = nodes + 3 * insert lanes + 4 * average sounding notes`, minimum 25 and two active nodes); see [multicore-followup.md](multicore-followup.md). With 16 logical participants on 8 physical cores, oversubscription can reduce efficiency on some blocks; block 256 still meets the 50 % target in this run, and the earlier `[.mix-bench]` development runs reached 0.62–0.76 at 4 workers and 0.67–0.68 at 8 workers. The pool defaults and worker-count choice are discussed in [ADR-150](../decisions/0150-dependent-mix-scheduler.md); the logical-processor count is not a speed guarantee.
 
 ## Workspace memory
 

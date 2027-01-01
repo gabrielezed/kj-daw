@@ -12,6 +12,7 @@ target_sources(kj-tests PRIVATE unit/history_steps.cpp unit/moments.cpp unit/var
 target_sources(kj-tests PRIVATE unit/device_load.cpp)
 target_sources(kj-tests PRIVATE unit/mix_execution.cpp)
 target_sources(kj-tests PRIVATE unit/mix_scheduler.cpp)
+target_sources(kj-tests PRIVATE unit/mix_measure.cpp)
 target_sources(kj-tests PRIVATE unit/mix_live_scheduler.cpp)
 target_sources(kj-tests PRIVATE unit/history_pack.cpp)
 # The history with a hook at each step of a write.

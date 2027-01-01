@@ -44,8 +44,9 @@ public:
 
     // Executes every active node once, after its active predecessors. The calling thread is worker
     // 0 and always finishes the job alone if helpers never wake. Returns false for an invalid graph.
-    // With a non-zero deadline, helpers stop taking nodes at the deadline and worker 0 executes the
-    // ready remainder itself; a node already in flight is always joined.
+    // With a non-zero deadline, helpers stop taking new nodes at the deadline and worker 0 executes
+    // the ready remainder itself; a node a helper already popped is run and joined. A node is never
+    // returned to the ready stack, so every node enters it once per job.
     bool run(const MixExecution& execution, std::span<const std::uint8_t> active, void* context,
              RunNode run_node, std::chrono::steady_clock::time_point deadline = {}) noexcept;
     // Asks helpers to leave after their current node. The calling thread still finishes the active job.

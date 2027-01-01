@@ -166,6 +166,7 @@ TEST_CASE("Benchmark serial render matches normal production render sample by sa
         {"harbor-signals", load_project(dir / "harbor-signals.kj")},
         {"lantern-crossing", load_project(dir / "lantern-crossing.kj")},
         {"copper-coast", load_project(dir / "copper-coast.kj")},
+        {"evening-desktop", load_project(dir / "evening-desktop.kj")},
         {"after-hours", load_project(dir / "after-hours" / "after-hours.kj")},
         {"yard-signal", load_project(dir / "yard-signal" / "yard-signal.kj")},
         {"routed-synthetic", make_routed_project()},

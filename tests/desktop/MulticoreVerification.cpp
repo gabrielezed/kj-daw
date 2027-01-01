@@ -372,48 +372,101 @@ int Workspace::verify_multicore_device(const juce::File& folder, double secondsP
             }
         }
         if (enduranceMinutes > 0) {
-            if (preferred && (output.manager.getCurrentAudioDeviceType() != preferred->name ||
-                              !output.manager.getCurrentAudioDevice() || output.device_status().block != 480)) {
-                output.pause();
-                output.stop();
-                if (output.manager.getCurrentAudioDeviceType() != preferred->name || !output.manager.getCurrentAudioDevice()) {
-                    output.manager.closeAudioDevice();
-                    output.manager.setCurrentAudioDeviceType(preferred->name, false);
-                    output.open();
-                }
-                auto setup = output.manager.getAudioDeviceSetup();
+            // Close the table device before opening the endurance workspace's device.
+            output.pause();
+            output.stop();
+            output.begin_shutdown();
+            for (int i = 0; i < 5'000 && !output.drained(); ++i) std::this_thread::sleep_for(1ms);
+
+            const auto engine_owner = std::make_unique<Workspace>(state.devices, nullptr, true);
+            auto& engine = *engine_owner;
+            auto& endurance = engine.transport;
+            endurance.manager.closeAudioDevice();
+            if (preferred) endurance.manager.setCurrentAudioDeviceType(preferred->name, false);
+            require(endurance.open(), "Endurance device did not open");
+            {
+                auto setup = endurance.manager.getAudioDeviceSetup();
                 setup.sampleRate = 48'000.0;
                 setup.bufferSize = 480;
-                output.manager.setAudioDeviceSetup(setup, true);
+                const auto error = endurance.manager.setAudioDeviceSetup(setup, true);
+                require(error.isEmpty(), "Endurance device setup failed");
             }
-            output.reset_profile();
-            output.set_multicore_enabled(true);
-            settle(output, project);
-            require(output.start_playback() == TransportError::none, "Endurance playback did not start");
+            engine.state.replace(*project);
+            endurance.set_multicore_enabled(true);
+            settle(endurance, engine.state.view.project);
+            require(endurance.start_playback() == TransportError::none, "Endurance playback did not start");
             const auto started = std::chrono::steady_clock::now();
-            const auto startPosition = output.position().value;
             const auto total = std::chrono::duration<double>(enduranceMinutes * 60.0);
-            while (std::chrono::steady_clock::now() - started < total) {
-                std::this_thread::sleep_for(1s);
-                if (!output.running() || output.device_status().failed) {
-                    const auto device = output.device_status();
-                    throw std::runtime_error("Endurance playback stopped at tick " + std::to_string(output.position().value) +
-                        " of " + std::to_string(output.project_extent().value) + " (failed=" +
-                        std::to_string(device.failed ? 1 : 0) + ", rate=" + std::to_string(device.rate) + ")");
+            const auto end_at = started + std::chrono::duration_cast<std::chrono::steady_clock::duration>(total);
+            const auto operation_period = std::chrono::seconds(5);
+            auto next_operation = started + operation_period;
+            std::uint64_t operations = 0, edits = 0, seeks = 0, undos = 0, versions = 0;
+            const auto track = engine.state.view.project->tracks.front().id;
+            while (std::chrono::steady_clock::now() < end_at) {
+                std::this_thread::sleep_for(250ms);
+                if (!endurance.running() || endurance.device_status().failed) {
+                    const auto device = endurance.device_status();
+                    throw std::runtime_error("Endurance playback stopped at tick " +
+                        std::to_string(endurance.position().value) + " of " +
+                        std::to_string(endurance.project_extent().value) + " (failed=" +
+                        std::to_string(device.failed ? 1 : 0) + ", rate=" + std::to_string(device.rate) +
+                        ", operations=" + std::to_string(operations) + ")");
                 }
+                if (std::chrono::steady_clock::now() < next_operation) continue;
+                next_operation += operation_period;
+                switch (operations % 4) {
+                case 0:
+                    engine.state.commit({SetTrackGain{track, -600 - static_cast<int>((operations / 4) % 4) * 100}});
+                    ++edits;
+                    settle(endurance, engine.state.view.project);
+                    break;
+                case 1:
+                    endurance.seek(Tick{960 * static_cast<std::int64_t>(1 + operations % 4)});
+                    ++seeks;
+                    break;
+                case 2:
+                    engine.state.history(false);
+                    ++undos;
+                    settle(endurance, engine.state.view.project);
+                    break;
+                default: {
+                    auto version = std::make_shared<Project>(*engine.state.view.project);
+                    version->tracks.front().mix.gain -= 300;
+                    version->tracks.back().mix.gain += 300;
+                    validate(*version);
+                    endurance.expect_version();
+                    endurance.update(version);
+                    settle(endurance, version);
+                    std::this_thread::sleep_for(100ms);
+                    endurance.expect_version();
+                    endurance.update(engine.state.view.project);
+                    settle(endurance, engine.state.view.project);
+                    ++versions;
+                    break;
+                }
+                }
+                ++operations;
+                require(endurance.running(), "An endurance edit, seek, undo or version change stopped playback");
             }
-            output.pause();
+            endurance.pause();
             std::this_thread::sleep_for(60ms);
-            const auto profile = output.callback_profile();
-            const auto endurance_status = output.multicore_status();
-            report << "endurance minutes=" << enduranceMinutes << " rate=" << output.device_status().rate
-                   << " block=" << output.device_status().block << " positionDelta=" << (output.position().value - startPosition)
+            const auto profile = endurance.callback_profile();
+            const auto endurance_status = endurance.multicore_status();
+            const auto device = endurance.device_status();
+            report << "endurance minutes=" << enduranceMinutes << " rate=" << device.rate
+                   << " block=" << device.block << " operations=" << operations << " edits=" << edits
+                   << " seeks=" << seeks << " undos=" << undos << " versions=" << versions
                    << " profiles=" << profile.count << " p50=" << profile.p50Micros << " p99=" << profile.p99Micros
                    << " max=" << profile.maxMicros << " late=" << profile.lateBlocks
                    << " scheduled=" << endurance_status.scheduledBlocks << " serial=" << endurance_status.serialBlocks
                    << " fallbacks=" << endurance_status.deadlineFallbacks << " helpers=" << endurance_status.helperNodes
                    << " callers=" << endurance_status.callerNodes << " priorityFailures=" << endurance_status.priorityFailures << "\n";
-            output.stop();
+            if (enduranceMinutes * 60.0 >= 20.0)
+                require(edits > 0 && seeks > 0 && undos > 0 && versions > 0 && endurance_status.scheduledBlocks > 0,
+                        "Endurance run did not exercise edits, seeks, undo and version changes with the scheduler");
+            endurance.stop();
+            endurance.begin_shutdown();
+            for (int i = 0; i < 5'000 && !endurance.drained(); ++i) std::this_thread::sleep_for(1ms);
         }
         output.begin_shutdown();
         for (int i = 0; i < 5'000 && !output.drained(); ++i) std::this_thread::sleep_for(1ms);

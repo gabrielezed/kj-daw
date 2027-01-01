@@ -6,12 +6,16 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 option(KJ_WARNINGS_AS_ERRORS "Treat first-party warnings as errors" OFF)
 option(KJ_SANITIZERS "Enable ASan and UBSan with Linux GCC or Clang" OFF)
+option(KJ_TSAN "Enable ThreadSanitizer with Linux GCC or Clang" OFF)
 option(KJ_CLANG_TIDY "Run clang-tidy on first-party code" OFF)
 option(KJ_BUILD_DESKTOP "Build the JUCE desktop workspace" OFF)
 
-if(KJ_SANITIZERS AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+if(KJ_SANITIZERS AND KJ_TSAN)
+    message(FATAL_ERROR "KJ_SANITIZERS and KJ_TSAN cannot be enabled together")
+endif()
+if((KJ_SANITIZERS OR KJ_TSAN) AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
    NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|GNU)$"))
-    message(FATAL_ERROR "KJ_SANITIZERS requires Linux with Clang or GCC")
+    message(FATAL_ERROR "KJ_SANITIZERS and KJ_TSAN require Linux with Clang or GCC")
 endif()
 if(KJ_SANITIZERS)
     # GNU ld needs over 13 GB to link the sanitized tests, and lld about 2 GB. Ubuntu may install it with a version only,
@@ -54,7 +58,11 @@ function(kj_configure target)
         target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g1)
         target_link_options(${target} PRIVATE -fsanitize=address,undefined)
     endif()
-    if(KJ_SANITIZERS AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND
+    if(KJ_TSAN)
+        target_compile_options(${target} PRIVATE -fsanitize=thread -fno-omit-frame-pointer -g1)
+        target_link_options(${target} PRIVATE -fsanitize=thread)
+    endif()
+    if((KJ_SANITIZERS OR KJ_TSAN) AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND
        target MATCHES "^kj_(signal|audio|${KJ_PROVIDER_PATTERN})$")
         # Signal processing dominates the sanitizer run. Optimizing only these libraries keeps the checks and
         # makes the tests over twice as fast; api.cpp and the tests take far too long to compile this way.

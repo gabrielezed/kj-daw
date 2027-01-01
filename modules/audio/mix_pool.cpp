@@ -128,13 +128,15 @@ struct MixPool::Impl {
     }
 
     NodeRun run_one(unsigned worker) noexcept {
+        // Check the deadline before taking a node. A popped node is always run: returning it to
+        // the stack would allow the same node to be pushed twice in one job, which breaks the
+        // single-word Treiber stack (ABA) and races on next_ready. A helper may therefore run at
+        // most the node it already popped after the deadline; worker 0 runs the ready remainder.
+        if (worker != 0 && deadline_active() &&
+            (deadline_hit.load(std::memory_order_acquire) || deadline_timed_out()))
+            return NodeRun::deadline;
         const auto node = pop_ready();
         if (node == sentinel) return NodeRun::none;
-        if (worker != 0 && deadline_active() && deadline_timed_out()) {
-            // The deadline passed while this node was on the ready stack. Return it for worker 0.
-            push_ready(node);
-            return NodeRun::deadline;
-        }
         if (worker == 0) caller_nodes.fetch_add(1, std::memory_order_relaxed);
         else helper_nodes.fetch_add(1, std::memory_order_relaxed);
         run_node(job_context, worker, node);
