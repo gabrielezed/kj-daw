@@ -7,12 +7,13 @@ Preserve projects, listening archives and builds.
 - **PLUGIN-002** [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) cover crashes, hangs, checkpoints and audio continuity. Editors, WebView2 under the job limit, physical input, mixed DPI, samplers over 768 MiB.
 
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and track table ([ADR-056](../decisions/0056-track-table.md)): VERIFY.
-- **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md): owner listening, recorded voices.
+- **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md): owner listening.
 - **AUTO-002, MIDI-004** [ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md) listening, MIDI files in live and MCP.
 - **MIDI-IO-001** [output and clock](../verification/midi-output.md): Windows timing, hardware and listening. **UX-009** chords.
 - **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)).
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)): listening, tempo-following lengths.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
+- **MIX-014** [Delay](../engineering/native-delay.md).
 
 - **API-004-EXPORT, TIME-003** (#78, #82, #255): check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), [FLAC/OGG/MP3](../decisions/0111-audio-export-formats.md) in independent players.
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133), [listening, saved scripts](../decisions/0132-scripts-that-listen-and-stay.md): agent use.
@@ -41,4 +42,4 @@ Preserve projects, listening archives and builds.
 
 ## Owner checks still open
 
-Windows listening: Sampler loops, crossfades, slices, VST3 effects and compensation. Workspace: native DPI, physical keyboard and mouse. [Details](../verification/owner-acceptance.md).
+Windows listening: Sampler loops, crossfades, slices, VST3 effects and compensation. Workspace: native DPI, keyboard and mouse. [Details](../verification/owner-acceptance.md).

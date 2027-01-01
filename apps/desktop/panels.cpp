@@ -7,6 +7,7 @@
 #include <envelope/panel/envelope_panel.hpp>
 #include <equalizer/panel/equalizer_panel.hpp>
 #include <limiter/panel/limiter_panel.hpp>
+#include <mix/panel/delay_panel.hpp>
 #include <multiband/panel/multiband_panel.hpp>
 #include <wave_synth/panel/wave_panel.hpp>
 
@@ -21,6 +22,7 @@ ui::DevicePanels make_application_panels() {
     panels.add("kj.envelope", native::make_envelope_panel);
     panels.add("kj.eq", native::make_equalizer_panel);
     panels.add("kj.limiter", native::make_limiter_panel);
+    panels.add("kj.delay", native::make_delay_panel);
     panels.add("kj.multiband", native::make_multiband_panel);
     return panels;
 }

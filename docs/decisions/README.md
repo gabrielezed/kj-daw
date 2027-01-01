@@ -133,6 +133,7 @@
 | [ADR-137](0137-combination-inside-versions.md) | Three-way combination compares and edits inside each version | In development, VARIANT-001 |
 | [ADR-138](0138-moments-that-kj-keeps.md) | Moments that KJ keeps by itself, and which of them age thins out | In development, VARIANT-003 |
 | [ADR-150](0150-dependent-mix-scheduler.md) | Dependency-aware mix scheduler and opt-in live multicore playback | Proposed, ENGINE-001 phase 2 |
+| [ADR-151](0151-extended-native-delay.md) | Extended native delay, schema 3 compatibility and shared modulated delay line | Proposed, implemented, MIX-014 (#333) |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

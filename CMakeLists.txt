@@ -127,6 +127,7 @@ foreach(provider ${KJ_NATIVE_PROVIDERS})
 endforeach()
 target_link_libraries(kj_sampler PRIVATE kj_signal)
 target_link_libraries(kj_convolver PRIVATE Threads::Threads)
+target_sources(kj_mix PRIVATE providers/native/mix/delay.cpp)
 target_sources(kj_wave_synth PRIVATE providers/native/wave_synth/parameters.cpp providers/native/wave_synth/tables.cpp
     providers/native/wave_synth/control.cpp providers/native/wave_synth/engine.cpp providers/native/wave_synth/user_waves.cpp
     providers/native/wave_synth/patches.cpp)
