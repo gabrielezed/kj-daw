@@ -395,8 +395,67 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         close_fx_editor();
         require(transport.effect_tap().channel.load() == 0, "Closing the editor kept the other channel");
 
+        // MIX-015 (#334): the modulation panel, its movement display and every control.
+        state.commit({RemoveInsert{track.value, eq}, AddInsert{track.value, "kj.modulation", 0}});
+        const auto modulation = state.view.project->tracks.front().inserts.back().id;
+        state.commit({SetInsertParameter{track.value, modulation, "mode", std::int32_t{0}},
+                      SetInsertParameter{track.value, modulation, "rate", .7},
+                      SetInsertParameter{track.value, modulation, "depth", 4.0},
+                      SetInsertParameter{track.value, modulation, "delay", 8.0},
+                      SetInsertParameter{track.value, modulation, "feedback", 35.0},
+                      SetInsertParameter{track.value, modulation, "mix", 65.0},
+                      SetInsertParameter{track.value, modulation, "voices", std::int32_t{4}},
+                      SetInsertParameter{track.value, modulation, "stereo-phase", 120.0},
+                      SetInsertParameter{track.value, modulation, "low-cut", 120.0},
+                      SetInsertParameter{track.value, modulation, "lfo-shape", std::int32_t{1}}});
+        ready();
+        show_fx_editor(track.value, modulation);
+        require(fx_controls != nullptr, "The modulation editor did not open");
+        auto& mod_editor = *fx_controls;
+        require(control<juce::Component>(mod_editor, "Modulation panel") != nullptr, "The modulation has no dedicated panel");
+        require(control<juce::Component>(mod_editor, "Movement display") != nullptr, "The modulation has no movement display");
+        for (const auto& parameter : state.devices.processor_effect("kj.modulation")->parameters) {
+            auto* found = control<juce::Component>(mod_editor, juce::String(std::string(parameter.label)));
+            require(found && found->isVisible() && found->getWidth() >= 24 && found->getHeight() >= 20 &&
+                        mod_editor.getLocalBounds().contains(mod_editor.getLocalArea(found->getParentComponent(), found->getBounds())),
+                    "A modulation parameter has no control: " + std::string(parameter.id));
+        }
+        const auto before_mod = state.view.revision;
+        auto* depth = control<DeviceKnob>(mod_editor, "Depth");
+        require(depth != nullptr, "The modulation depth knob is missing");
+        transport.seek({});
+        play(20);
+        depth->onDragStart();
+        depth->setValue(7, juce::sendNotificationSync);
+        play(16);
+        require(state.view.revision == before_mod, "A modulation knob drag committed before its release");
+        depth->onDragEnd();
+        ready();
+        require(state.view.revision == before_mod + 1 &&
+                    *device_value(state.devices.effective_effect(find_insert(track.value, modulation)->state), "depth") ==
+                        ParameterValue{7.0},
+                "A modulation knob drag did not make one revision");
+        dispatch(undo);
+        refresh_fx();
+        ready();
+        require(depth->getValue() == 4, "Undo did not refresh the modulation panel");
+        transport.seek({});
+        for (int i = 0; i < 20; ++i) {
+            play(4);
+            juce::Timer::callPendingTimersSynchronously();
+        }
+        for (const bool darker : {false, true}) {
+            theme.apply(darker);
+            mod_editor.sendLookAndFeelChange();
+            capture(darker ? "modulation-dark" : "modulation-light", 2, mod_editor);
+        }
+        theme.apply(dark);
+        close_fx_editor();
+        state.commit({RemoveInsert{track.value, modulation}, AddInsert{track.value, "kj.eq", 0}});
+        ready();
+
         // MIX-008 (#192): the distortion panel, with a drive that follows the sound.
-        state.commit({RemoveInsert{track.value, eq}, AddInsert{track.value, "kj.distortion", 0}});
+        state.commit({RemoveInsert{track.value, state.view.project->tracks.front().inserts.back().id}, AddInsert{track.value, "kj.distortion", 0}});
         const auto distortion = state.view.project->tracks.front().inserts.back().id;
         ready();
         show_fx_editor(track.value, distortion);

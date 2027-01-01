@@ -58,6 +58,7 @@ constexpr std::array queries{
     ProjectQuery{"instrument_from_item", "region:audioRegionId type:string offset:u32? frames:u32? slices:u32?"},
     ProjectQuery{"device_value_for_text", "channel:channelId slot:slotId parameter:string text:string"},
     ProjectQuery{"notes_outside_key", "track:trackId key:string scale:string offset:u32? limit:u32?"},
+    ProjectQuery{"notes_key", "section:string? start:tick? end:tick? tracks:string?"},
 };
 
 template<class Item>
@@ -871,6 +872,36 @@ Value read_project(std::string_view kind, const Project& project, const DeviceCa
             const auto offset = input.integer_or<std::size_t>(0);
             const auto limit = input.integer_or<std::size_t>(device_page_limit);
             return written([&](std::ostream& out) { write_notes_outside_key(out, project, devices, track, key, scale, offset, limit); });
+        }
+        if (kind == "notes_key") {
+            const auto section = input.given() ? input.name() : std::string{};
+            const bool has_start = input.given();
+            Tick start{};
+            if (has_start) start = Tick{input.integer<std::int64_t>()};
+            const bool has_end = input.given();
+            Tick end{};
+            if (has_end) end = Tick{input.integer<std::int64_t>()};
+            if (has_start != has_end)
+                throw Error(ErrorCode::invalid, "Provide both start and end ticks for an explicit range");
+            const std::optional<NotesTickRange> range = has_start ? std::optional{NotesTickRange{start, end}} : std::nullopt;
+            std::vector<TrackId> tracks;
+            if (input.given()) {
+                const auto list_text = input.word();
+                std::size_t pos = 0;
+                while (pos < list_text.size()) {
+                    const auto comma = list_text.find(',', pos);
+                    const auto token = list_text.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                    if (token.empty()) throw Error(ErrorCode::format, "Tracks must be comma-separated track IDs");
+                    std::uint64_t tid{};
+                    const auto parsed = std::from_chars(token.data(), token.data() + token.size(), tid);
+                    if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size() || tid == 0)
+                        throw Error(ErrorCode::format, "Tracks must be comma-separated track IDs");
+                    tracks.push_back(TrackId{tid});
+                    if (comma == std::string::npos) break;
+                    pos = comma + 1;
+                }
+            }
+            return written([&](std::ostream& out) { write_notes_key(out, project, devices, range, section, tracks); });
         }
         if (kind == "device_type") {
             const auto type = input.word();

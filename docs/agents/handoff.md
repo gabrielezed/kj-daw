@@ -14,6 +14,7 @@ Preserve projects, listening archives and builds.
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)): listening, tempo-following lengths.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 - **MIX-014** [Delay](../engineering/native-delay.md).
+- **MIX-015** [Modulation](../engineering/native-modulation.md).
 
 - **API-004-EXPORT, TIME-003** (#78, #82, #255): check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), [FLAC/OGG/MP3](../decisions/0111-audio-export-formats.md) in independent players.
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133), [listening, saved scripts](../decisions/0132-scripts-that-listen-and-stay.md): agent use.

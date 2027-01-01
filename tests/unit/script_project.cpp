@@ -96,7 +96,8 @@ TEST_CASE("Every project query answers a script", "[scripting]") {
         {"device_type", "type = 'kj.sampler'"}, {"instrument_from_item", "region = " + id("region") + ", type = 'kj.sampler'"}, {"device_operation", "channel = " + id("track") + ", slot = 0, operation = 'count-attacks', arguments = {}"},
         {"device_values", "channel = " + id("track") + ", slot = 0, filter = 'level'"},
         {"device_value_for_text", "channel = " + id("track") + ", slot = 0, parameter = 'level', text = '-6 dB'"},
-        {"notes_outside_key", "track = " + id("track") + ", key = 'A', scale = 'minor'"}};
+        {"notes_outside_key", "track = " + id("track") + ", key = 'A', scale = 'minor'"},
+        {"notes_key", "start = 0, ['end'] = 3840"}};
     fixture.run("sources.set-control {source} \"cc1\" 0:64");
     // The sampler needs audio for its query.
     fixture.run("devices.bind-audio {track} \"sample\" {asset}");
