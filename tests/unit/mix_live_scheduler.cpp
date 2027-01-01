@@ -6,6 +6,7 @@
 #include <kj/playback.hpp>
 
 #include "../../providers/vst3/block_link.hpp"
+#include "mix_test_helpers.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -186,7 +187,10 @@ TEST_CASE("Live scheduler matches the serial reference at an expired and a futur
     prepare_mix_workers(scheduled.mix, 4);
     MixPoolOptions options;
     options.workers = 4;
+    options.active_spin = std::chrono::milliseconds(100);
     MixPool pool(options);
+    REQUIRE(kj::test::warm_mix_helpers(pool));
+    const auto baseline = pool.stats();
 
     std::array<float, playback_block> sl{}, sr{}, rl{}, rr{};
     scheduled.scratch->deadline = std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
@@ -202,25 +206,36 @@ TEST_CASE("Live scheduler matches the serial reference at an expired and a futur
     require_same_block(sl, rl, 64, scheduled.peaks, reference.peaks);
     require_same_block(sr, rr, 64, scheduled.peaks, reference.peaks);
     const auto fallback = pool.stats();
-    CHECK(fallback.scheduledBlocks == 1);
-    CHECK(fallback.deadlineFallbacks == 1);
-    CHECK(fallback.helperNodes == 0);
-    CHECK(fallback.callerNodes > 0);
+    CHECK(fallback.scheduledBlocks - baseline.scheduledBlocks == 1);
+    CHECK(fallback.deadlineFallbacks - baseline.deadlineFallbacks == 1);
+    CHECK(fallback.helperNodes == baseline.helperNodes);
+    CHECK(fallback.callerNodes > baseline.callerNodes);
 
     Rendered live(project, true, rate), live_reference(project, true, rate);
     prepare_mix_workers(live.mix, 4);
-    std::array<float, playback_block> ll{}, lr{}, bl{}, br{};
-    live.scratch->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    const bool live_valid = mix_stereo(live.plan, live.mix, 0, std::span(ll).first(64), std::span(lr).first(64),
-        *live.scratch, live.peaks, {}, nullptr, &pool);
-    const bool live_reference_valid = mix_stereo_reference(live_reference.plan, live_reference.mix, 0,
-        std::span(bl).first(64), std::span(br).first(64), *live_reference.scratch, live_reference.peaks);
-    REQUIRE(live_valid == live_reference_valid);
-    require_same_block(ll, bl, 64, live.peaks, live_reference.peaks);
-    require_same_block(lr, br, 64, live.peaks, live_reference.peaks);
+    const auto live_end = live.plan.frames + live.mix.latency;
+    REQUIRE(live_end == live_reference.plan.frames + live_reference.mix.latency);
+    std::uint64_t frame = 0;
+    std::size_t live_blocks = 0;
+    while (frame < live_end) {
+        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(64, live_end - frame));
+        std::array<float, playback_block> ll{}, lr{}, bl{}, br{};
+        live.scratch->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        const bool live_valid = mix_stereo(live.plan, live.mix, frame, std::span(ll).first(count),
+            std::span(lr).first(count), *live.scratch, live.peaks, {}, nullptr, &pool);
+        const bool live_reference_valid = mix_stereo_reference(live_reference.plan, live_reference.mix, frame,
+            std::span(bl).first(count), std::span(br).first(count), *live_reference.scratch, live_reference.peaks);
+        REQUIRE(live_valid == live_reference_valid);
+        REQUIRE(live_valid);
+        require_same_block(ll, bl, count, live.peaks, live_reference.peaks);
+        require_same_block(lr, br, count, live.peaks, live_reference.peaks);
+        frame += count;
+        ++live_blocks;
+        if (pool.stats().helperNodes > fallback.helperNodes) break;
+    }
     const auto used = pool.stats();
-    CHECK(used.scheduledBlocks == 2);
-    CHECK(used.deadlineFallbacks == 1);
+    CHECK(used.scheduledBlocks - baseline.scheduledBlocks == 1 + live_blocks);
+    CHECK(used.deadlineFallbacks - baseline.deadlineFallbacks == 1);
     CHECK(used.helperNodes > fallback.helperNodes);
     CHECK(used.callerNodes + used.helperNodes > fallback.callerNodes);
 }
@@ -234,7 +249,10 @@ TEST_CASE("Live deadlines expiring in the middle of a block stay bit exact on ev
     prepare_mix_workers(scheduled.mix, 4);
     MixPoolOptions options;
     options.workers = 4;
+    options.active_spin = std::chrono::milliseconds(100);
     MixPool pool(options);
+    REQUIRE(kj::test::warm_mix_helpers(pool));
+    const auto baseline = pool.stats();
     constexpr std::array<double, 8> fractions{0.25, 0.5, 0.75, 0.9, 1.25, 1.5, 2.0, -1.0};
     const auto end = scheduled.plan.frames + scheduled.mix.latency;
     REQUIRE(end == reference.plan.frames + reference.mix.latency);
@@ -244,7 +262,9 @@ TEST_CASE("Live deadlines expiring in the middle of a block stay bit exact on ev
     REQUIRE(until > from + 1024);
     auto previous = std::chrono::microseconds(100);
     std::size_t index = 0;
-    for (auto frame = from; frame < until; ++index) {
+    auto frame = from;
+    int passes = 0;
+    for (;;) {
         const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(64, end - frame));
         std::array<float, playback_block> sl{}, sr{}, rl{}, rr{};
         std::ranges::fill(scheduled.peaks, StereoLevel{});
@@ -275,12 +295,17 @@ TEST_CASE("Live deadlines expiring in the middle of a block stay bit exact on ev
             CHECK(std::memcmp(scheduled.sources[i].right.data(), reference.sources[i].right.data(),
                               playback_block * sizeof(float)) == 0);
         }
+        ++index;
         frame += count;
+        if (frame < until) continue;
+        if (pool.stats().helperNodes > baseline.helperNodes || ++passes >= 32) break;
+        frame = from;
+        std::this_thread::yield();
     }
     const auto stats = pool.stats();
-    CHECK(stats.scheduledBlocks > 0);
-    CHECK(stats.helperNodes > 0);
-    CHECK(stats.deadlineFallbacks > 0);
+    CHECK(stats.scheduledBlocks > baseline.scheduledBlocks);
+    CHECK(stats.helperNodes > baseline.helperNodes);
+    CHECK(stats.deadlineFallbacks > baseline.deadlineFallbacks);
 }
 
 TEST_CASE("Parallel callback with a future deadline allocates nothing on caller or helpers",
@@ -292,7 +317,9 @@ TEST_CASE("Parallel callback with a future deadline allocates nothing on caller 
     prepare_mix_workers(live.mix, 4);
     MixPoolOptions options;
     options.workers = 4;
+    options.active_spin = std::chrono::milliseconds(100);
     MixPool pool(options);
+    REQUIRE(kj::test::warm_mix_helpers(pool));
     std::array<float, playback_block> left{}, right{};
     const auto end = live.plan.frames + live.mix.latency;
     const auto play = [&](std::uint64_t frame) {
@@ -300,18 +327,28 @@ TEST_CASE("Parallel callback with a future deadline allocates nothing on caller 
         REQUIRE(mix_stereo(live.plan, live.mix, frame, std::span(left).first(256), std::span(right).first(256),
             *live.scratch, live.peaks, {}, nullptr, &pool));
     };
-    // Let the helpers wake and join the schedule first, then count allocations over a run where
+    // Let a helper join an actual mix block first, then count allocations over a run where
     // helpers certainly process nodes.
     const auto warm = pool.stats();
     std::uint64_t frame = 0;
-    while (frame < end && pool.stats().helperNodes == warm.helperNodes) {
+    std::size_t played = 0;
+    while (pool.stats().helperNodes == warm.helperNodes && played < 512) {
+        if (frame >= end) frame = 0;
         play(frame);
         frame += 256;
+        ++played;
+        if (pool.stats().helperNodes == warm.helperNodes) std::this_thread::yield();
     }
     REQUIRE(pool.stats().helperNodes > warm.helperNodes);
     const auto before = pool.stats();
     begin_allocation_count();
-    for (int block = 0; block < 16 && frame < end; ++block, frame += 256) play(frame);
+    std::size_t counted = 0;
+    while (counted < 16 || (pool.stats().helperNodes == before.helperNodes && counted < 512)) {
+        if (frame >= end) frame = 0;
+        play(frame);
+        frame += 256;
+        ++counted;
+    }
     const auto allocations = end_allocation_count();
     const auto after = pool.stats();
     CHECK(allocations == 0);
@@ -488,17 +525,28 @@ TEST_CASE("Four almost idle tracks stay serial while three heavy tracks use the 
         prepare_mix_workers(rendered.mix, 4);
         MixPoolOptions options;
         options.workers = 4;
+        options.active_spin = std::chrono::milliseconds(100);
         MixPool pool(options);
+        REQUIRE(kj::test::warm_mix_helpers(pool));
+        const auto baseline = pool.stats();
         std::array<float, playback_block> left{}, right{};
-        for (int block = 0; block < 32; ++block) {
+        const auto end = rendered.plan.frames + rendered.mix.latency;
+        std::uint64_t frame = 0;
+        std::size_t blocks = 0;
+        while (blocks < 1'024) {
+            if (frame >= end) frame = 0;
             rendered.scratch->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-            REQUIRE(mix_stereo(rendered.plan, rendered.mix, static_cast<std::uint64_t>(block * 256),
+            REQUIRE(mix_stereo(rendered.plan, rendered.mix, frame,
                 std::span(left).first(256), std::span(right).first(256), *rendered.scratch, rendered.peaks,
                 {}, nullptr, &pool));
+            frame += 256;
+            ++blocks;
+            if (blocks >= 32 && pool.stats().helperNodes > baseline.helperNodes) break;
+            if (pool.stats().helperNodes == baseline.helperNodes) std::this_thread::yield();
         }
         const auto stats = pool.stats();
-        CHECK(stats.scheduledBlocks > 0);
-        CHECK(stats.helperNodes > 0);
+        CHECK(stats.scheduledBlocks > baseline.scheduledBlocks);
+        CHECK(stats.helperNodes > baseline.helperNodes);
     }
 }
 

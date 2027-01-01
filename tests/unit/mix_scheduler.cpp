@@ -7,6 +7,7 @@
 #include <kj/playback.hpp>
 
 #include "mix_generator.hpp"
+#include "mix_test_helpers.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -389,6 +390,7 @@ ScheduledSide prepare_scheduled(const Project& project, bool offline, unsigned r
     if (workers > 0) {
         MixPoolOptions options;
         options.workers = workers;
+        options.active_spin = std::chrono::milliseconds(100);
         pool = std::make_unique<MixPool>(options);
     }
     ScheduledSide side{prepare_playback(project, rate, make_application_devices(), {}, offline, nullptr, {}, until), {}};
@@ -594,11 +596,16 @@ TEST_CASE("Six-track evening-desktop fixture at 48 kHz runs scheduled with helpe
         auto reference = prepare_reference(project, true, 48'000);
         const auto end = scheduled.plan.frames + scheduled.mix.latency;
         REQUIRE(end == reference.plan.frames + reference.mix.latency);
+        REQUIRE(kj::test::warm_mix_helpers(*scheduled.pool));
+        const auto warm = scheduled.pool->stats();
         // Between tick 3840 and 7680 four of the six tracks carry notes, so the fixture takes
-        // the scheduled path. Compare a short window there bit for bit.
+        // the scheduled path. Compare a short window there bit for bit, repeating it if a busy
+        // runner has not yet scheduled a helper node.
         const auto from = scheduled.plan.timing.frame(Tick{3840}).value;
         const auto until = std::min(end, from + 4096);
-        for (auto frame = from; frame < until;) {
+        auto frame = from;
+        int passes = 0;
+        for (;;) {
             const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(64, end - frame));
             std::array<float, playback_block> a{}, b{}, c{}, d{};
             std::ranges::fill(scheduled.peaks, StereoLevel{});
@@ -630,10 +637,15 @@ TEST_CASE("Six-track evening-desktop fixture at 48 kHz runs scheduled with helpe
                                   playback_block * sizeof(float)) == 0);
             }
             frame += count;
+            if (frame < until) continue;
+            if (workers == 1 || scheduled.pool->stats().helperNodes > warm.helperNodes || ++passes >= 32)
+                break;
+            frame = from;
+            std::this_thread::yield();
         }
         const auto stats = scheduled.pool->stats();
-        CHECK(stats.scheduledBlocks > 0);
-        if (workers > 1) CHECK(stats.helperNodes > 0);
+        CHECK(stats.scheduledBlocks > warm.scheduledBlocks);
+        if (workers > 1) CHECK(stats.helperNodes > warm.helperNodes);
     }
 }
 
