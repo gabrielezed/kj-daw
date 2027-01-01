@@ -138,6 +138,7 @@ class LiveMonitor {
     LivePerformance performance;
     std::uint16_t channel{};
     std::shared_ptr<ProcessorLane> processor;
+    std::vector<ProcessorEvent> event_buffer = std::vector<ProcessorEvent>(MixScratch::event_capacity);
     void play(std::span<const ProcessorEvent>, std::span<float>, std::span<float>) noexcept;
 public:
     bool external_only() const noexcept { return !tail; }

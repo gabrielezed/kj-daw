@@ -1,8 +1,7 @@
 #pragma once
 
+#include "../core/WorkspaceState.hpp"
 #include "../theme/Theme.hpp"
-
-#include <kj/persistence.hpp>
 
 #include <functional>
 
@@ -30,7 +29,7 @@ public:
         list.setRowHeight(40);
         save.setTooltip("Store the current project as a checkpoint of this variant");
         save.onClick = [this] { checkpoint(); };
-        open.setTooltip("Open the selected checkpoint. The current state is kept as a checkpoint first.");
+        open.setTooltip("Open the selected moment. KJ keeps the current state first.");
         open.onClick = [this] { if (const auto* item = selected(); item && open_version) open_version(item->id); };
         branch.setTooltip("Keep the current state as a new variant, starting from the version that is open");
         branch.onClick = [this] {
@@ -49,7 +48,12 @@ public:
     std::function<void(const std::string&)> save_checkpoint, open_version, select_variant, remove_variant;
     std::function<void(const std::string&, const std::string&)> new_variant, rename_variant;
 
-    void show(VersionHistory value) {
+    // The place of a row that is not stored yet, from the ID that the panel gives it.
+    static std::optional<std::size_t> waiting_place(const std::string& id) {
+        if (!id.starts_with("waiting ")) return {};
+        return static_cast<std::size_t>(std::stoul(id.substr(8)));
+    }
+    void show(VersionHistory value, const std::vector<WorkspaceState::WaitingMoment>& waiting = {}) {
         history = std::move(value);
         variant.clear(juce::dontSendNotification);
         int id = 1;
@@ -57,15 +61,10 @@ public:
         const auto current = std::ranges::find(history.variants, history.current, &Variant::name);
         if (current != history.variants.end())
             variant.setSelectedItemIndex(static_cast<int>(current - history.variants.begin()), juce::dontSendNotification);
-        // The current variant's line follows first parents back from its head.
-        line.clear();
-        auto head = current == history.variants.end() ? std::string{} : current->head;
-        while (!head.empty()) {
-            const auto found = std::ranges::find(history.checkpoints, head, &Checkpoint::id);
-            if (found == history.checkpoints.end()) break;
-            line.push_back(*found);
-            head = found->parents.empty() ? std::string{} : found->parents.front();
-        }
+        line = moments_of(history, history.current);
+        for (std::size_t i = 0; i < waiting.size(); ++i)
+            line.insert(line.begin(), Checkpoint{"waiting " + std::to_string(i), {}, {}, waiting[i].name, "KJ", waiting[i].created, waiting[i].why});
+        head = current == history.variants.end() ? std::string{} : current->head;
         list.updateContent();
         list.selectRow(line.empty() ? -1 : 0);
         remove.setEnabled(history.variants.size() > 1);
@@ -116,6 +115,7 @@ private:
     Theme& theme;
     VersionHistory history;
     std::vector<Checkpoint> line;
+    std::string head;
     juce::ComboBox variant;
     juce::TextEditor name;
     juce::ListBox list;
@@ -131,9 +131,10 @@ private:
         if (row < 0 || static_cast<std::size_t>(row) >= line.size()) return;
         const auto& item = line[static_cast<std::size_t>(row)];
         g.fillAll(selected_row ? theme.colors.accent.withAlpha(0.18f) : row % 2 ? theme.colors.alternate : theme.colors.well);
-        text(g, juce::String(item.name) + (row == 0 ? "  (latest)" : ""), {10, 3, width - 20, 18}, theme.colors.ink, 13, true);
+        text(g, juce::String::fromUTF8(item.name.c_str()) + (item.id == head ? "  (latest)" : ""), {10, 3, width - 20, 18}, theme.colors.ink, 13, true);
         const auto when = juce::Time(item.created).formatted("%Y-%m-%d %H:%M");
-        text(g, when + "  /  " + juce::String(item.author) + "  /  " + juce::String(item.id.substr(0, 8)),
+        text(g, item.moment != Moment::none ? when + (waiting_place(item.id) ? "  /  Not saved yet" : "  /  Kept by KJ")
+                                            : when + "  /  " + juce::String::fromUTF8(item.author.c_str()) + "  /  " + juce::String(item.id.substr(0, 8)),
              {10, 21, width - 20, 16}, theme.colors.muted, 11);
         g.setColour(theme.colors.line);
         g.drawHorizontalLine(height - 1, 0, static_cast<float>(width));

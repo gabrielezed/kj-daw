@@ -65,13 +65,13 @@ std::vector<Id> id_list(Input& input) {
     return ids;
 }
 
-// "all" for every channel, which an empty list stands for, or IDs with 0 for the master.
-std::vector<std::uint64_t> channel_list(Input& input) {
-    std::vector<std::uint64_t> ids;
+// "all", which an empty list stands for, or IDs that may be 0. `members` and `zero` name them in an error.
+template<class Id> std::vector<Id> list_or_all(Input& input, const char* members, const char* zero) {
+    std::vector<Id> ids;
     const auto add = [&](std::optional<std::uint64_t> id) {
         if (!id || *id > max_entity_id) return false;
-        if (ids.size() == max_batch) throw Error(ErrorCode::limit, "Too many IDs. Use all for every channel");
-        ids.push_back(*id);
+        if (ids.size() == max_batch) throw Error(ErrorCode::limit, "Too many IDs. Use all instead");
+        ids.push_back(Id{*id});
         return true;
     };
     if (!input.record()) {
@@ -79,7 +79,7 @@ std::vector<std::uint64_t> channel_list(Input& input) {
         if (const auto* text = std::get_if<std::string>(&value.data); text && *text == "all") return ids;
         for (const auto& item : rows(name, value, 1, max_batch))
             if (!add(exact_integer<std::uint64_t>(item)))
-                reject_field(name, "\"all\" or a list of channel IDs, 0 for the master", shown(item) + " at position " + std::to_string(ids.size() + 1));
+                reject_field(name, "\"all\" or a list of " + std::string(members) + " IDs, 0 for " + zero, shown(item) + " at position " + std::to_string(ids.size() + 1));
         return ids;
     }
     const auto token = input.word();
@@ -90,11 +90,13 @@ std::vector<std::uint64_t> channel_list(Input& input) {
         std::uint64_t id{};
         const auto parsed = std::from_chars(value.data(), value.data() + value.size(), id);
         if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || !add(id))
-            throw Error(ErrorCode::format, "Expected all or comma-separated channel IDs, 0 for the master");
+            throw Error(ErrorCode::format, "Expected all or comma-separated " + std::string(members) + " IDs, 0 for " + zero);
         if (delimiter == std::string_view::npos) return ids;
         remaining.remove_prefix(delimiter + 1);
     }
 }
+std::vector<std::uint64_t> channel_list(Input& input) { return list_or_all<std::uint64_t>(input, "channel", "the master"); }
+std::vector<TrackId> row_list(Input& input) { return list_or_all<TrackId>(input, "track", "the row of patterns"); }
 
 // Names with a space between them.
 std::vector<std::string> setting_names(const std::string& text) {
@@ -598,9 +600,9 @@ constexpr std::array operations{
         return SetScriptResults{script, {first, end, first_source, end_source}};
     }>("scripts.set-results", "script:scriptId first:u64 end:u64 firstSource:u64 endSource:u64"),
     operation<[](Input& r) { return RemoveScript{entity<ScriptId>(r)}; }>("scripts.remove", "script:scriptId"),
-    operation<[](Input& r) { return TryVariant{id_list<TrackId>(r), tick(r), tick(r), r.name()}; }>(
+    operation<[](Input& r) { return TryVariant{row_list(r), tick(r), tick(r), r.name()}; }>(
         "variants.try", "tracks:trackIds start:tick length:tick name:string", "variant"),
-    operation<[](Input& r) { return SelectVariant{id_list<TrackId>(r), tick(r), tick(r), {r.integer<std::uint64_t>()}}; }>(
+    operation<[](Input& r) { return SelectVariant{row_list(r), tick(r), tick(r), {r.integer<std::uint64_t>()}}; }>(
         "variants.select", "tracks:trackIds start:tick length:tick variant:variantId"),
     operation<[](Input& r) { return TrySound{channel_list(r), r.name()}; }>("variants.try-sound", "channels:channelIds name:string", "variant"),
     operation<[](Input& r) { return SelectSound{channel_list(r), {r.integer<std::uint64_t>()}}; }>(
@@ -741,8 +743,11 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_notes
                 << ",\"maxTransactionNotes\":" << max_bulk_notes << ",\"unit\":\"" << unit << "\""
                 << ",\"example\":\"0,480,60,100;480,480,64,90\"";
-        } else if (type == "noteIds" || type == "audioRegionIds" || type == "trackIds") {
+        } else if (type == "noteIds" || type == "audioRegionIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
+        } else if (type == "trackIds") {
+            out << ",\"encoding\":\"all, or comma-separated track IDs with 0 for the row of patterns\",\"minItems\":1,\"maxItems\":" << max_batch
+                << ",\"meaning\":\"all is every track and the patterns, which is how to try or choose a variant of a section\"";
         } else if (type == "channelIds") {
             out << ",\"encoding\":\"all, or comma-separated track and group IDs with 0 for the master\",\"minItems\":1,\"maxItems\":" << max_batch
                 << ",\"meaning\":\"the sound of these channels: instrument, effects, sends, output, fader, pan, polarity and automation of effects and mixer\"";

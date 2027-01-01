@@ -4,6 +4,8 @@
 #include <kj/project_diff.hpp>
 #include <kj/session.hpp>
 
+#include "combine_versions.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <map>
@@ -95,15 +97,86 @@ std::vector<AudioTake> all_takes(const AudioRegion& item) {
     return all;
 }
 
+// Device states as their providers read them: a sparse or older stored state and its expanded defaults are
+// the same music, so they must not differ in the three-way comparison.
+Project effective(Project project, const DeviceCatalog& devices) {
+    upgrade_effects(project, devices);
+    const auto normalize = [&](DeviceState& state, DeviceTags& tags, bool effect) {
+        try {
+            if (effect ? devices.processor_effect(state.type) != nullptr : devices.resolve(state) != nullptr) {
+                auto next = effect ? devices.effective_effect(state) : devices.effective(state);
+                if (!tags.empty()) carry_tags(tags, settings_mark(state), settings_mark(next));
+                state = std::move(next);
+            }
+        } catch (const Error&) {
+            // An invalid or unavailable state stays as stored; the comparison then reports it as it is.
+        }
+    };
+    const auto chain = [&](std::vector<Insert>& inserts) {
+        for (auto& insert : inserts) {
+            if (insert.state == DeviceState{} && devices.processor_effect(insert.type))
+                insert.state = devices.effect_defaults(insert.type);
+            else normalize(insert.state, insert.tags, true);
+        }
+    };
+    for (auto& track : project.tracks) {
+        normalize(track.instrument, track.instrument_tags, false);
+        chain(track.inserts);
+    }
+    for (auto& group : project.groups) chain(group.inserts);
+    chain(project.master_inserts);
+    return project;
+}
+
 class Planner {
 public:
     // `stored` is ours as committed; the scratch session applies the plan to it.
-    Planner(const Project& base, const Project& ours, const Project& theirs, const Project& stored,
+    Planner(const Project& base, const Project& stored, const Project& theirs,
             std::span<const std::string> take, const DeviceCatalog& devices, const MediaServices& media)
-        : base_(index(base)), ours_(index(ours)), theirs_(index(theirs)), theirs_project_(theirs),
+        : base_raw_(base), ours_raw_(stored), theirs_raw_(theirs), devices_(devices),
+          versions_(has_versions(base) || has_versions(stored) || has_versions(theirs)),
           take_(take.begin(), take.end()), scratch_(stored, devices, media) {}
 
     CombinePlan run() && {
+        // ADR-137: the same version plays in the projects that are compared, first Original everywhere.
+        const auto base = version_of(base_raw_, {}), theirs = version_of(theirs_raw_, {});
+        set(base, own_version(ours_raw_, {}), theirs);
+        pass();
+        if (versions_) versions(base, theirs);
+        for (const auto& key : take_)
+            if (!used_.contains(key) && std::ranges::find(plan_.conflicts, key, &CombineConflict::entity) == plan_.conflicts.end())
+                plan_.unused_take.push_back(key);
+        return std::move(plan_);
+    }
+
+private:
+    // Entities keep the ID that they have in their version, so that base and theirs agree about them.
+    Project version_of(const Project& project, VariantId variant) const {
+        auto playing = playing_version(project, variant, devices_);
+        if (const auto changed = renamed(project, playing); !changed.empty()) restore_ids(playing, changed);
+        return effective(std::move(playing), devices_);
+    }
+    // The same for ours, whose steps name entities by the ID that they have while the version plays.
+    Project own_version(const Project& project, VariantId variant) {
+        auto playing = playing_version(project, variant, devices_);
+        const auto changed = renamed(project, playing);
+        for (const auto& item : changed) {
+            created_[item.kind + ':' + std::to_string(item.waited)] = item.now;
+            created_[item.kind + ':' + std::to_string(elsewhere_id + item.waited)] = item.waited;
+        }
+        restore_ids(playing, changed);
+        return effective(std::move(playing), devices_);
+    }
+
+    void set(const Project& base, const Project& ours, const Project& theirs) {
+        base_ = index(base);
+        ours_ = index(ours);
+        theirs_ = index(theirs);
+        theirs_project_ = &theirs;
+        handled_.clear();
+    }
+
+    void pass() {
         // Phase 1: additions and modifications, containers before contents, so created IDs and rebindings
         // exist before dependent steps or removals run. Patterns run before sources so patterns.resize
         // updates lane-owned sources before source diffs are evaluated.
@@ -119,26 +192,385 @@ public:
             "insert", "send", "track", "group", "source", "marker", "meter", "tempo", "asset", "project"};
         for (const auto* kind : reverse_kinds)
             for (const auto& key : keys(kind)) entity(kind, key, true);
+        for (const auto& [source, change] : std::exchange(shorter_, {}))
+            step(change.first, "sources.resize", {number("source", source), number("length", change.second)});
         reordered();
+        // Versions have rules of their own, and a lane that sleeps wakes with the sound it belongs to.
+        const auto apart = [&](const std::string& key) {
+            return key.starts_with("variant") || (key.find("/sleeping:") != std::string::npos && !places_only_); };
         for (const auto& [key, fields] : theirs_)
-            if (!handled_.contains(key)) {
+            if (!handled_.contains(key) && !apart(key)) {
                 const auto base = base_.find(key);
-                if (base == base_.end() || base->second != fields) issue(key, "", "Unrecognized entity kind");
+                if (base == base_.end() || base->second != fields) issue(key, "", unrecognized(key));
             }
         for (const auto& [key, fields] : base_)
-            if (!handled_.contains(key) && !theirs_.contains(key)) issue(key, "", "Unrecognized entity kind");
-        for (const auto& key : take_)
-            if (!used_.contains(key) && std::ranges::find(plan_.conflicts, key, &CombineConflict::entity) == plan_.conflicts.end())
-                plan_.unused_take.push_back(key);
-        return std::move(plan_);
+            if (!handled_.contains(key) && !apart(key) && !theirs_.contains(key)) issue(key, "", unrecognized(key));
     }
 
-private:
+    static const char* unrecognized(const std::string& key) {
+        return key.find("/sleeping:") == std::string::npos ? "Unrecognized entity kind"
+                                                           : "Automation of an instrument that belongs to another version of the sound is not combined";
+    }
+
+    const Project& scratch() const { return *scratch_.snapshot().project; }
+
+    static std::string list(const std::vector<std::uint64_t>& ids) {
+        std::string out;
+        for (const auto id : ids) out += (out.empty() ? "" : ",") + std::to_string(id);
+        return out;
+    }
+    static std::pair<CombineField, std::string> ids_field(std::string name, const std::vector<std::uint64_t>& ids) {
+        if (ids.empty()) return {{std::move(name), "\"all\""}, "all"};
+        return {{std::move(name), '[' + list(ids) + ']'}, list(ids)};
+    }
+    void choose(const VersionChoice& choice) {
+        if (choice.sound) {
+            write("variants", "variants.select-sound", {ids_field("channels", choice.ids), number("variant", choice.variant.value)});
+            return;
+        }
+        write("variants", "variants.select", {ids_field("tracks", choice.ids), number("start", static_cast<std::uint64_t>(choice.start.value)),
+                                              number("length", static_cast<std::uint64_t>(choice.length.value)), number("variant", choice.variant.value)});
+    }
+
+    // Edits reach what plays, so the version of this pass plays before its first step.
+    void enter() {
+        if (!world_ || !versions_) return;
+        const auto prefix = std::exchange(prefix_, {});
+        for (const auto& choice : choices_for(scratch(), *world_)) choose(choice);
+        prefix_ = prefix;
+    }
+
+    // Whether a version that does not play uses it, which keeps it in the project for now.
+    bool waits(const std::string& kind, std::uint64_t id) {
+        if (kind != "source" && kind != "pattern" && kind != "asset") return false;
+        enter();
+        const auto& now = scratch();
+        if (kind == "source") return source_uses(now, SourceId{id}) > 0;
+        if (kind == "asset") return true;
+        return std::ranges::any_of(now.parts, [&](const Part& part) {
+            return std::ranges::any_of(part.versions, [&](const PartVersion& version) {
+                return std::ranges::find(version.content.placements, PatternId{id}, &PatternPlacement::pattern) != version.content.placements.end(); }); });
+    }
+
+    static Entities sleeping(const Entities& entities) {
+        Entities result;
+        for (const auto& [key, fields] : entities)
+            if (key.find("/sleeping:") != std::string::npos) result.emplace(key, fields);
+        return result;
+    }
+
+    // The variant of ours that one of theirs or base is. Original is the same everywhere.
+    std::optional<VariantId> own_variant(VariantId variant) const {
+        if (!variant.value) return variant;
+        if (const auto id = mapped("variant:" + std::to_string(variant.value));
+            id && std::ranges::find(scratch().part_variants, VariantId{*id}, &PartVariant::id) != scratch().part_variants.end()) return VariantId{*id};
+        return std::nullopt;
+    }
+
+    // Combines what one version holds. Base is theirs with the content of base in the places of the version, so nothing
+    // else can differ.
+    // `old` is the version in base, and null for a new one.
+    void inside_version(VariantId variant, VariantId own, Project before, const Project& after, const Project* old, bool places) {
+        const auto frame = std::tuple(std::move(base_), std::move(ours_), std::move(theirs_), std::move(handled_), created_, foreign_, theirs_project_);
+        // Here an ID names what it named in this version of base, even if theirs put that into Original too.
+        if (old)
+            for (const auto& [key, fields] : index(*old)) {
+                created_.erase(key);
+                foreign_.erase(key);
+            }
+        const auto ours = own_version(scratch(), own);
+        const auto playing = playing_version(scratch(), own, devices_);
+        // A source that only another version of ours plays waits with it, so this one needs a copy.
+        for (const auto& place : places_of(after, variant)) {
+            const auto track = std::ranges::find(after.tracks, place.track, &Track::id);
+            if (track == after.tracks.end()) continue;
+            for (const auto& clip : track->clips) {
+                const auto key = "source:" + std::to_string(clip.source.value);
+                const auto id = created_.find(key);
+                if (id == created_.end() || find_source(playing, SourceId{id->second})) continue;
+                std::erase_if(before.sources, [&](const MidiSource& source) { return source.id == clip.source; });
+                created_.erase(id);
+            }
+        }
+        set(before, ours, after);
+        original_.reset();
+        prefix_ = "variant:" + std::to_string(variant.value) + '/';
+        world_ = own;
+        fresh_ = !old;
+        places_only_ = places;
+        pass();
+        places_only_ = fresh_ = false;
+        world_ = VariantId{};
+        prefix_.clear();
+        std::tie(base_, ours_, theirs_, handled_, created_, foreign_, theirs_project_) = frame;
+    }
+
+    void add_version(const PartVariant& variant, const Project& theirs) {
+        const auto key = "variant:" + std::to_string(variant.id.value);
+        const auto places = places_of(theirs, variant.id);
+        const auto channels = channels_of(theirs, variant.id);
+        const auto name = text("name", json_quote(variant.name));
+        std::vector<std::uint64_t> ids;
+        const auto want = [&](std::uint64_t id, const char* kind) {
+            const auto own = mapped(kind, std::to_string(id));
+            if (own) ids.push_back(*own);
+            else issue(key, std::string(kind) + ':' + std::to_string(id), "This is not in ours, so the version comes without it");
+        };
+        if (!places.empty() && !channels.empty()) return issue(key, "", "The version holds music and sound together");
+        enter();
+        std::set<SourceId> sources;
+        std::set<PatternId> patterns;
+        for (const auto& source : scratch().sources) sources.insert(source.id);
+        for (const auto& pattern : scratch().patterns) patterns.insert(pattern.id);
+        std::optional<EditResult> tried;
+        if (!places.empty()) {
+            for (const auto& place : places) {
+                if (place.start != places.front().start || place.end != places.front().end)
+                    return issue(key, "", "The version covers another range on each track");
+                want(place.track.value, "track");
+            }
+            if (ids.empty()) return;
+            tried = step(key, "variants.try", {ids_field("tracks", ids), number("start", static_cast<std::uint64_t>(places.front().start.value)),
+                                               number("length", static_cast<std::uint64_t>(places.front().end.value - places.front().start.value)), name});
+        } else {
+            for (const auto channel : channels)
+                want(channel, std::ranges::find(theirs.groups, GroupId{channel}, &Group::id) != theirs.groups.end() ? "group" : "track");
+            if (ids.empty()) return;
+            tried = step(key, "variants.try-sound", {ids_field("channels", ids), name});
+        }
+        if (!tried) return;
+        const auto own = scratch().part_variants.back().id;
+        created(key, "variant", own.value);
+        std::vector<SourceId> copied_sources;
+        std::vector<PatternId> copied_patterns;
+        for (const auto& source : scratch().sources)
+            if (!sources.contains(source.id)) copied_sources.push_back(source.id);
+        for (const auto& pattern : scratch().patterns)
+            if (!patterns.contains(pattern.id)) copied_patterns.push_back(pattern.id);
+        // It is a copy of Original in ours. What theirs did to its own copy of Original makes the version.
+        inside_version(variant.id, own, theirs, version_of(theirs_raw_, variant.id), nullptr, !places.empty());
+        world_ = own;
+        for (const auto id : copied_patterns)
+            if (std::ranges::find(scratch().pattern_placements, id, &PatternPlacement::pattern) == scratch().pattern_placements.end())
+                step(key, "patterns.remove", {number("pattern", id.value)});
+        for (const auto id : copied_sources)
+            if (find_source(scratch(), id) && !source_uses(scratch(), id)) step(key, "sources.remove", {number("source", id.value)});
+        world_ = VariantId{};
+        if (variant.colour) step(key, "variants.set-colour", {number("variant", own.value), number("colour", std::uint64_t{variant.colour})});
+        if (variant.away) step(key, "variants.put-away", {number("variant", own.value), flag("away", "true")});
+    }
+
+    void versions(const Project& base, const Project& theirs) {
+        for (const auto& [key, fields] : theirs_)
+            if (!base_.contains(key)) foreign_.insert(key);
+        const auto key_of = [](VariantId id) { return "variant:" + std::to_string(id.value); };
+        // With Original playing, so that every version waits.
+        const auto waiting_base = playing_version(base_raw_, {}, devices_), waiting_ours = playing_version(ours_raw_, {}, devices_),
+                   waiting_theirs = playing_version(theirs_raw_, {}, devices_);
+        const auto differs = [&](const Project& a, const Project& b, VariantId id) {
+            const auto x = std::ranges::find(a.part_variants, id, &PartVariant::id), y = std::ranges::find(b.part_variants, id, &PartVariant::id);
+            return x == a.part_variants.end() || y == b.part_variants.end() || *x != *y || !same_content(a, b, id);
+        };
+        const auto gone = [&](const std::string& key) { conflict({key, "", std::nullopt, std::nullopt, std::nullopt}); };
+        for (const auto& variant : base.part_variants) {
+            const auto key = key_of(variant.id);
+            const bool in_ours = ours_.contains(key), in_theirs = theirs_.contains(key);
+            if (!in_theirs) {
+                if (!in_ours) continue;
+                if (differs(waiting_base, waiting_ours, variant.id) && !taken(key)) gone(key);
+                else later_.push_back({"", key, "variants.remove", "variant", std::to_string(variant.id.value)});
+                continue;
+            }
+            const auto& now = *std::ranges::find(theirs.part_variants, variant.id, &PartVariant::id);
+            if (!in_ours) {
+                if (!differs(waiting_base, waiting_theirs, variant.id)) continue;
+                if (taken(key)) add_version(now, theirs);
+                else gone(key);
+                continue;
+            }
+            const auto places = places_of(theirs, variant.id);
+            const auto channels = channels_of(theirs, variant.id);
+            if (!same_content(waiting_base, waiting_theirs, variant.id) || (!channels.empty() && sleeping(base_) != sleeping(theirs_))) {
+                const auto after = version_of(theirs_raw_, variant.id), old = version_of(base_raw_, variant.id);
+                auto before = after;
+                auto all = places_of(base, variant.id);
+                all.insert(all.end(), places.begin(), places.end());
+                take_places(before, old, theirs, base, all);
+                take_sounds(before, old, base, channels);
+                inside_version(variant.id, variant.id, before, after, &old, channels.empty());
+            }
+            if (const auto fields = merged("variant", key)) {
+                const auto id = number("variant", variant.id.value);
+                if (fields->contains("name")) step(key, "variants.rename", {id, text("name", fields->at("name"))});
+                if (fields->contains("colour")) step(key, "variants.set-colour", {id, number("colour", fields->at("colour"))});
+                if (fields->contains("away")) step(key, "variants.put-away", {id, flag("away", fields->at("away"))});
+            }
+        }
+        for (const auto& variant : theirs.part_variants) {
+            const auto key = key_of(variant.id);
+            if (base_.contains(key)) continue;
+            if (ours_.contains(key) && !differs(waiting_ours, waiting_theirs, variant.id)) created_[key] = variant.id.value; // Added identically on both sides.
+            else add_version(variant, theirs);
+        }
+        kept_audio();
+        for (const auto& removal : std::exchange(later_, {})) {
+            // Patterns and sources of a version are free once it is gone.
+            if (removal.operation != "variants.remove") later_.push_back(removal);
+            else step(removal.key, removal.operation, {number(removal.field, removal.id)});
+        }
+        for (const auto* kind : {"pattern", "source", "asset"})
+            for (const auto& removal : later_) {
+                if (kind_of(removal.key) != kind) continue;
+                const auto id = parse<std::uint64_t>(removal.id);
+                const auto& now = scratch();
+                const bool there = kind_of(removal.key) == "pattern" ? find_pattern(now, PatternId{id}) != nullptr
+                                 : kind_of(removal.key) == "source"  ? find_source(now, SourceId{id}) != nullptr
+                                                                     : find_asset(now, AudioAssetId{id}) != nullptr;
+                // A source that only a waiting version of theirs still plays has left its list of sources, but not the song.
+                const auto from = std::pair(kind_of(removal.key), id_of(removal.key) % elsewhere_id);
+                if (from.first == "source" && source_uses(now, SourceId{id}) &&
+                    (find_source(theirs_raw_, SourceId{from.second}) || std::ranges::any_of(theirs_raw_.parts, [&](const Part& part) {
+                        return std::ranges::any_of(part.versions, [&](const PartVersion& version) {
+                            return std::ranges::binary_search(version.content.sources, SourceId{from.second}, {}, &MidiSource::id); }); })))
+                    continue;
+                prefix_ = removal.prefix;
+                if (there) step(removal.key, removal.operation, {number(removal.field, removal.id)});
+                prefix_.clear();
+            }
+        playing();
+    }
+
+    // ADR-134: the audio itself comes only when ours has the recording.
+    void kept_audio() {
+        for (const auto& key : keys("variantAudio")) {
+            const auto own = own_variant({id_of(key)});
+            const bool in_theirs = theirs_.contains(key), in_base = base_.contains(key);
+            if (!own || (in_base && in_theirs && base_.at(key) == theirs_.at(key))) continue;
+            const auto held = ours_.find("variantAudio:" + std::to_string(own->value));
+            const bool in_ours = held != ours_.end();
+            if (in_ours && in_theirs && held->second == theirs_.at(key)) continue;
+            if (!in_ours && !in_theirs) continue;
+            if ((in_ours != in_base || (in_ours && held->second != base_.at(key))) && !taken(key)) {
+                conflict({key, "", std::nullopt, std::nullopt, std::nullopt});
+                continue;
+            }
+            const auto variant = number("variant", own->value);
+            if (!in_theirs) {
+                step(key, "variants.forget-audio", {variant});
+            } else if (const auto asset = mapped("asset", theirs_.at(key).at("asset"))) {
+                step(key, "variants.keep-audio", {variant, number("asset", *asset), number("time", theirs_.at(key).at("time"))});
+            } else {
+                issue(key, "asset", "The recording of the kept audio is not in ours");
+            }
+        }
+    }
+
+    template<class Items, class Match> static VariantId active_in(const Items& items, Match match) {
+        const auto found = std::ranges::find_if(items, match);
+        return found == items.end() ? VariantId{} : found->active;
+    }
+    // What plays in the end: the choice of ours, or the one of theirs where only theirs chose again.
+    VariantId wanted(const std::string& key, VariantId base, VariantId ours, VariantId theirs) {
+        const auto t = own_variant(theirs);
+        if (!t || *t == ours || theirs == base) return ours;
+        if (ours == base || taken(key)) return *t;
+        conflict({key, "active", std::to_string(base.value), std::to_string(ours.value), std::to_string(t->value)});
+        return ours;
+    }
+    void playing() {
+        std::map<std::uint64_t, std::uint64_t> origin{{0, 0}}; // From rows and channels of ours to those of theirs.
+        for (const auto& track : theirs_raw_.tracks)
+            if (const auto own = mapped("track", std::to_string(track.id.value))) origin[*own] = track.id.value;
+        for (const auto& group : theirs_raw_.groups)
+            if (const auto own = mapped("group", std::to_string(group.id.value))) origin[*own] = group.id.value;
+        const auto now = scratch_.snapshot().project;
+        std::vector<VersionChoice> choices;
+        const auto choose_later = [&](VersionChoice choice) {
+            for (auto& other : choices)
+                if (other.sound == choice.sound && other.start == choice.start && other.length == choice.length && other.variant == choice.variant &&
+                    other.ids.size() < max_batch) {
+                    other.ids.push_back(choice.ids.front());
+                    return;
+                }
+            choices.push_back(std::move(choice));
+        };
+        for (const auto& sound : now->sounds) {
+            const auto from = origin.find(sound.channel);
+            const auto active = [&](const Project& project, std::uint64_t channel) {
+                return active_in(project.sounds, [&](const SoundPart& item) { return item.channel == channel; }); };
+            auto want = active(ours_raw_, sound.channel);
+            if (from != origin.end()) {
+                const auto theirs = std::ranges::find(theirs_raw_.sounds, from->second, &SoundPart::channel);
+                want = wanted("variantSound:" + std::to_string(theirs == theirs_raw_.sounds.end() ? sound.id.value : theirs->id.value),
+                              active(base_raw_, from->second), want, active(theirs_raw_, from->second));
+            }
+            if (!holds(sound, want)) want = {};
+            if (want != sound.active) choose_later({true, {sound.channel}, {}, {}, want});
+        }
+        for (const auto& part : now->parts) {
+            const auto from = origin.find(part.track.value);
+            std::set<Tick> edges{part.start};
+            const auto cut = [&](const Project& project, std::uint64_t row) {
+                for (const auto& other : project.parts)
+                    if (other.track.value == row)
+                        for (const auto at : {other.start, other.end()})
+                            if (at > part.start && at < part.end()) edges.insert(at);
+            };
+            cut(ours_raw_, part.track.value);
+            if (from != origin.end()) cut(theirs_raw_, from->second);
+            const auto at_place = [&](const Project& project, std::uint64_t row, Tick at) {
+                return active_in(project.parts, [&](const Part& item) { return item.track.value == row && at >= item.start && at < item.end(); }); };
+            std::vector<std::pair<Tick, VariantId>> wants;
+            for (const auto at : edges) {
+                auto want = at_place(ours_raw_, part.track.value, at);
+                if (from != origin.end()) {
+                    const auto theirs = std::ranges::find_if(theirs_raw_.parts, [&](const Part& item) {
+                        return item.track.value == from->second && at >= item.start && at < item.end(); });
+                    want = wanted("variantPart:" + std::to_string(theirs == theirs_raw_.parts.end() ? part.id.value : theirs->id.value),
+                                  at_place(base_raw_, from->second, at), want, at_place(theirs_raw_, from->second, at));
+                }
+                if (!holds(part, want)) want = {};
+                if (wants.empty() || wants.back().second != want) wants.emplace_back(at, want);
+            }
+            for (std::size_t i = 0; i < wants.size(); ++i) {
+                const auto end = i + 1 < wants.size() ? wants[i + 1].first : part.end();
+                if (wants[i].second != part.active)
+                    choose_later({false, {part.track.value}, wants[i].first, {end.value - wants[i].first.value}, wants[i].second});
+            }
+        }
+        for (const auto& choice : choices) choose(choice);
+        // Changes that no operation can write leave nothing but a round of choices.
+        const auto active = [](const Project& project) {
+            std::vector<std::pair<std::uint64_t, VariantId>> all;
+            for (const auto& part : project.parts) all.emplace_back(part.id.value, part.active);
+            for (const auto& sound : project.sounds) all.emplace_back(sound.id.value, sound.active);
+            return all;
+        };
+        if (std::ranges::all_of(plan_.steps, [](const CombineStep& step) { return step.from == "variants"; }) && active(scratch()) == active(ours_raw_))
+            plan_.steps.clear();
+    }
+
+    // The key as callers know it: inside a version, and with the ID that the project shows.
+    std::string full(const std::string& key) const {
+        const auto colon = key.rfind(':');
+        if (colon != std::string::npos && key.find('/') == std::string::npos) {
+            const auto id = parse<std::uint64_t>(std::string_view(key).substr(colon + 1));
+            if (id >= elsewhere_id) return prefix_ + key.substr(0, colon + 1) + std::to_string(id - elsewhere_id);
+        }
+        return prefix_ + key;
+    }
+
     // Whether the caller resolved this conflict in favor of theirs. Ask only where there is one.
     bool taken(const std::string& key) {
-        if (!take_.contains(key)) return false;
-        used_.insert(key);
+        if (fresh_) return true;
+        if (!take_.contains(full(key))) return false;
+        used_.insert(full(key));
         return true;
+    }
+
+    void conflict(CombineConflict found) {
+        found.entity = full(found.entity);
+        plan_.conflicts.push_back(std::move(found));
     }
 
     static std::string kind_of(const std::string& key) {
@@ -176,12 +608,13 @@ private:
     }
 
     void issue(const std::string& key, const std::string& field, std::string reason) {
-        plan_.unsupported.push_back({key, field, std::move(reason)});
+        plan_.unsupported.push_back({full(key), field, std::move(reason)});
     }
 
     // The ID in ours of an entity of theirs, following entities this plan creates.
     std::optional<std::uint64_t> mapped(const std::string& key) const {
         if (const auto created = created_.find(key); created != created_.end()) return created->second;
+        if (foreign_.contains(key)) return std::nullopt; // Ours can have another entity with the same ID.
         if (ours_.contains(key) && (base_.contains(key) || !theirs_.contains(key))) return id_of(key);
         return std::nullopt;
     }
@@ -191,11 +624,39 @@ private:
         return mapped(kind + ':' + id);
     }
 
+    // The key in ours of an entity that base and theirs have. In a new version, base is Original of theirs.
+    std::optional<std::string> mine(const std::string& key) const {
+        if (!fresh_) return key;
+        const auto slash = key.find('/');
+        if (slash == std::string::npos) {
+            if (key.find(':') == std::string::npos) return key;
+            const auto id = mapped(key);
+            return id ? std::optional(kind_of(key) + ':' + std::to_string(*id)) : std::nullopt;
+        }
+        const auto owner = mine(key.substr(0, slash));
+        if (!owner) return std::nullopt;
+        const auto colon = key.find(':', slash);
+        const auto name = key.substr(slash, colon - slash + 1), rest = key.substr(colon + 1);
+        const auto with = [&](std::optional<std::uint64_t> id) { return id ? std::optional(*owner + name + std::to_string(*id)) : std::nullopt; };
+        if (name == "/slot:") return with(mapped(key));
+        if (name == "/send:") return with(mapped("group", rest));
+        if (name != "/automation:") return *owner + name + rest;
+        const auto end = rest.find(':');
+        const auto slot = rest.substr(0, end);
+        const auto id = slot == "0" ? std::optional<std::uint64_t>{0} : mapped(key.substr(0, slash) + "/slot:" + slot);
+        return id ? std::optional(*owner + name + std::to_string(*id) + rest.substr(end)) : std::nullopt;
+    }
+
     // Applies one operation to the scratch project; returns IDs it created, or nothing when it was refused.
     std::optional<EditResult> step(const std::string& from, std::string operation,
                                    std::vector<std::pair<CombineField, std::string>> fields) {
+        enter();
+        return write(from, std::move(operation), std::move(fields));
+    }
+
+    std::optional<EditResult> write(const std::string& from, std::string operation, std::vector<std::pair<CombineField, std::string>> fields) {
         std::string record = operation;
-        CombineStep step{std::move(operation), {}, {}, from};
+        CombineStep step{std::move(operation), {}, {}, full(from)};
         for (auto& [field, text] : fields) {
             record += ' ' + text;
             step.fields.push_back(std::move(field));
@@ -234,12 +695,12 @@ private:
 
     void created(const std::string& from, const std::string& kind, std::uint64_t id) {
         created_[from] = id;
-        plan_.created.push_back({from, kind + ':' + std::to_string(id)});
+        plan_.created.push_back({full(from), kind + ':' + std::to_string(id)});
     }
 
     void created_insert(const std::string& from, const std::string& mapped_owner, std::uint64_t slot_id) {
         created_[from] = slot_id;
-        plan_.created.push_back({from, mapped_owner + "/slot:" + std::to_string(slot_id)});
+        plan_.created.push_back({full(from), mapped_owner + "/slot:" + std::to_string(slot_id)});
     }
 
     // Reorder elements in `current` so that the subsequence `desired` appears in `desired` order,
@@ -320,7 +781,7 @@ private:
                 };
                 const auto ob = order_in(base_), oo = order_in(ours_), ot = order_in(theirs_);
                 if (ot != ob && ot != oo && oo != ob && !taken(conflict_key)) {
-                    plan_.conflicts.push_back({conflict_key, "position", json_list(ob), json_list(oo), json_list(ot)});
+                    conflict({conflict_key, "position", json_list(ob), json_list(oo), json_list(ot)});
                     continue;
                 }
                 const bool theirs_changed_shared = (ot != ob && ot != oo);
@@ -385,7 +846,7 @@ private:
                 };
                 const auto ob = order_in(base_), oo = order_in(ours_), ot = order_in(theirs_);
                 if (ot != ob && ot != oo && oo != ob && !taken(owner)) {
-                    plan_.conflicts.push_back({owner, "position", json_list(ob), json_list(oo), json_list(ot)});
+                    conflict({owner, "position", json_list(ob), json_list(oo), json_list(ot)});
                     continue;
                 }
                 const bool theirs_changed_shared = (ot != ob && ot != oo);
@@ -439,7 +900,7 @@ private:
                 };
                 const auto ob = order_in(base_), oo = order_in(ours_), ot = order_in(theirs_);
                 if (ot != ob && ot != oo && oo != ob && !taken(conflict_key)) {
-                    plan_.conflicts.push_back({conflict_key, "position", json_list(ob), json_list(oo), json_list(ot)});
+                    conflict({conflict_key, "position", json_list(ob), json_list(oo), json_list(ot)});
                     continue;
                 }
                 const bool theirs_changed_shared = (ot != ob && ot != oo);
@@ -475,19 +936,20 @@ private:
     std::optional<Fields> merged(const std::string& kind, const std::string& key) {
         const bool instrument_switched =
             kind == "track" && at(theirs_, key, "instrument.type") != at(base_, key, "instrument.type");
+        const auto own = mine(key).value_or(key);
         Fields result;
         std::set<std::string> names;
         for (const auto* entities : {&base_, &ours_, &theirs_})
-            if (const auto e = entities->find(key); e != entities->end())
+            if (const auto e = entities->find(entities == &ours_ ? own : key); e != entities->end())
                 for (const auto& [name, value] : e->second) names.insert(name);
-        bool conflict = false;
+        bool disputed = false;
         for (const auto& name : names) {
             if (name == "position") continue; // Order follows from additions, removals and reordered().
-            const auto b = at(base_, key, name), o = at(ours_, key, name), t = at(theirs_, key, name);
-            if (t == b || t == o) continue;
+            const auto b = at(base_, key, name), o = at(ours_, own, name), t = at(theirs_, key, name);
+            if (t == b || (t == o && !fresh_)) continue;
             if (o != b && !taken(key)) {
-                plan_.conflicts.push_back({key, name, b, o, t});
-                conflict = true;
+                conflict({key, name, b, o, t});
+                disputed = true;
                 continue;
             }
             if (t) {
@@ -508,12 +970,13 @@ private:
                 issue(key, name, "Field cannot be cleared by public operations");
             }
         }
-        if (conflict) return std::nullopt;
+        if (disputed) return std::nullopt;
         return result;
     }
 
     void entity(const std::string& kind, const std::string& key, bool removals_phase) {
-        const bool in_base = base_.contains(key), in_ours = ours_.contains(key), in_theirs = theirs_.contains(key);
+        const auto own = base_.contains(key) ? mine(key) : key;
+        const bool in_base = base_.contains(key), in_ours = own && ours_.contains(*own), in_theirs = theirs_.contains(key);
         const bool is_removal = in_base && !in_theirs;
         if (is_removal != removals_phase) return;
         handled_.insert(key);
@@ -522,28 +985,54 @@ private:
             // Added identically on both sides. A send also needs its group to be the same one, not two that share an ID.
             const auto group = kind == "send" ? key.substr(key.rfind(':') + 1) : std::string{};
             const bool same_target = group.empty() || mapped("group", group) == parse<std::uint64_t>(group);
-            if (in_ours && same_target && ours_.at(key) == theirs_.at(key)) return;
+            if (in_ours && !fresh_ && same_target && !made_here(key) && ours_.at(key) == theirs_.at(key)) {
+                if (kind == "insert" || key.find('/') == std::string::npos) created_.emplace(key, id_of(key)); // One entity, with one ID.
+                return;
+            }
+            // A lane has no ID: both sides wrote points of the same one.
+            if (const auto lane = mine(key); (kind == "automation" || kind == "control") && lane && ours_.contains(*lane) && owned(key)) {
+                if (const auto fields = merged(kind, key); fields && !fields->empty()) change(kind, key, *fields);
+                return;
+            }
             return add(kind, key);
         }
         if (!in_theirs || theirs_.at(key) == base_.at(key)) return;
         if (!in_ours) {
-            if (!taken(key)) plan_.conflicts.push_back({key, "", std::nullopt, std::nullopt, std::nullopt});
+            if (!taken(key)) conflict({key, "", std::nullopt, std::nullopt, std::nullopt});
             else add(kind, key); // Restore theirs' entity when explicitly taken.
             return;
         }
-        if (const auto fields = merged(kind, key); fields && !fields->empty()) change(kind, key, *fields);
+        if (const auto fields = merged(kind, key); fields && !fields->empty()) change(kind, key, *fields, fresh_);
+    }
+
+    // Whether a step of this plan made the entity of ours with this ID, so that one of theirs with it is another.
+    bool made_here(const std::string& key) {
+        if (!world_ || !world_->value) return false; // Original is compared as ours had it.
+        if (!original_) original_ = index(version_of(ours_raw_, *world_));
+        return !original_->contains(key);
+    }
+
+    // Whether the channel, insert or source of a lane is the same one in ours.
+    bool owned(const std::string& key) const {
+        const auto owner = key.substr(0, key.find('/'));
+        if (owner != "master" && !mapped(owner)) return false;
+        const auto automation = key.find("/automation:");
+        if (automation == std::string::npos) return true;
+        const auto rest = key.substr(automation + 12);
+        const auto slot = rest.substr(0, rest.find(':'));
+        return slot == "0" || mapped(owner + "/slot:" + slot).has_value();
     }
 
     void remove(const std::string& kind, const std::string& key, bool in_ours) {
         if (!in_ours) return; // Removed on both sides.
         if (removed_with_owner(kind, key)) return; // Owner removal handles both deletion and child-edit conflicts.
-        if (ours_.at(key) != base_.at(key) && !taken(key)) {
-            plan_.conflicts.push_back({key, "", std::nullopt, std::nullopt, std::nullopt});
+        if (!fresh_ && ours_.at(*mine(key)) != base_.at(key) && !taken(key)) {
+            conflict({key, "", std::nullopt, std::nullopt, std::nullopt});
             return;
         }
         // Removing a container also removes what ours added to or changed in it: that is a conflict too.
-        if (const auto content = changed_content(key); content && !taken(key)) {
-            plan_.conflicts.push_back({key, *content, std::nullopt, json_quote("changed in ours"), std::nullopt});
+        if (const auto content = fresh_ ? std::nullopt : changed_content(key); content && !taken(key)) {
+            conflict({key, *content, std::nullopt, json_quote("changed in ours"), std::nullopt});
             return;
         }
         if (kind == "automation") return automation(key);
@@ -566,7 +1055,7 @@ private:
             step(key, "pattern-lanes.remove", {number("pattern", *pat), number("lane", *lane)});
             return;
         }
-        const auto id = std::to_string(id_of(key));
+        const auto id = std::to_string(*mapped(key));
         static const std::map<std::string, std::pair<std::string, std::string>> removals{
             {"asset", {"assets.remove", "asset"}},
             {"tempo", {"tempo.remove-point", "point"}}, {"meter", {"meter.remove-point", "point"}},
@@ -579,6 +1068,10 @@ private:
             {"patternPlacement", {"pattern-placements.remove", "placement"}}};
         const auto removal = removals.find(kind);
         if (removal == removals.end()) return issue(key, "", "Entity cannot be removed by public operations");
+        if (versions_ && waits(kind, *mapped(key))) {
+            later_.push_back({prefix_, key, removal->second.first, removal->second.second, id});
+            return;
+        }
         step(key, removal->second.first, {number(removal->second.second, id)});
     }
 
@@ -615,8 +1108,8 @@ private:
 
     // Theirs added something inside a container that ours removed: a conflict, not a silent drop.
     bool owner_removed_by_ours(const std::string& key, const std::string& owner) {
-        if (!base_.contains(owner) || ours_.contains(owner)) return false;
-        plan_.conflicts.push_back({key, owner, std::nullopt, std::nullopt, json_quote("added in theirs")});
+        if (!base_.contains(owner) || mapped(owner)) return false;
+        conflict({key, owner, std::nullopt, std::nullopt, json_quote("added in theirs")});
         return true;
     }
 
@@ -738,7 +1231,7 @@ private:
             if (!track || !destination) return issue(key, "", "The send's track or group is not in ours");
             // Two versions can both add it, with settings that differ.
             if (send_of(key)) {
-                if (!taken(key)) plan_.conflicts.push_back({key, "", std::nullopt, std::nullopt, std::nullopt});
+                if (!taken(key)) conflict({key, "", std::nullopt, std::nullopt, std::nullopt});
                 else change(kind, key, f, true);
                 return;
             }
@@ -767,7 +1260,7 @@ private:
             created(key, "clip", r->created.front());
             const auto placed = std::ranges::find_if(r->state.project->tracks, [&](const Track& t) { return t.id.value == *track; });
             const auto clip = std::ranges::find(placed->clips, ClipId{r->created.front()}, &MidiClip::id);
-            if (std::to_string(clip->length.value) != get("length"))
+            if (!shorter_.contains(*source) && std::to_string(clip->length.value) != get("length"))
                 step(key, "clips.resize", {number("clip", r->created.front()), number("length", get("length"))});
         } else if (kind == "audioItem") {
             const auto track = mapped("track", get("track")), asset = mapped("asset", get("asset"));
@@ -837,7 +1330,21 @@ private:
         return result;
     }
 
-    void automation(const std::string& key) {
+    // The lane of theirs, or the lane of ours with what theirs changed in it.
+    std::vector<std::string> lane_points(const std::string& key, const Fields* changed) const {
+        if (!changed) {
+            const auto lane = theirs_.find(key);
+            return lane == theirs_.end() ? std::vector<std::string>{"none"} : sorted_points(lane->second);
+        }
+        auto lane = ours_.at(*mine(key));
+        for (const auto& [name, value] : *changed) {
+            if (!value.empty()) lane[name] = value;
+            else lane.erase(name);
+        }
+        return sorted_points(lane);
+    }
+
+    void automation(const std::string& key, const Fields* changed = nullptr) {
         // key: owner/automation:slot:parameter, where owner is track:N, group:N or master.
         const auto owner = key.substr(0, key.find('/'));
         const auto rest = key.substr(key.find("/automation:") + 12);
@@ -853,23 +1360,21 @@ private:
             if (!resolved) return issue(key, "", "The lane's insert is not in ours");
             mapped_slot = *resolved;
         }
-        const auto lane = theirs_.find(key);
-        const auto lists = lane == theirs_.end() ? std::vector<std::string>{"none"} : sorted_points(lane->second);
+        const auto lists = lane_points(key, changed);
         for (const auto& list : lists)
             step(key, &list == &lists.front() ? "automation.set" : "automation.add-points",
                  {number("channel", *channel), number("slot", mapped_slot), text("parameter", record_text(parameter)),
                   {{"points", '"' + list + '"'}, list}});
     }
 
-    void control(const std::string& key) {
+    void control(const std::string& key, const Fields* changed = nullptr) {
         // key: source:N/control:NAME
         const auto owner = key.substr(0, key.find('/'));
         if (owner_removed_by_ours(key, owner)) return;
         const auto source = mapped(owner);
         if (!source) return issue(key, "", "The lane's source is not in ours");
         const auto name = key.substr(key.find("/control:") + 9);
-        const auto lane = theirs_.find(key);
-        const auto lists = lane == theirs_.end() ? std::vector<std::string>{"none"} : sorted_points(lane->second);
+        const auto lists = lane_points(key, changed);
         for (const auto& list : lists) {
             const std::pair<CombineField, std::string> points{{"points", '"' + list + '"'}, list};
             if (&list == &lists.front()) {
@@ -899,7 +1404,7 @@ private:
     }
     const Insert* theirs_insert(const std::string& key) const {
         const auto owner = key.substr(0, key.find('/'));
-        return insert_in(theirs_project_, owner == "master" ? 0 : id_of(owner), id_of_slot(key));
+        return insert_in(*theirs_project_, owner == "master" ? 0 : id_of(owner), id_of_slot(key));
     }
     // The device state an entity of theirs holds: a track's instrument or an insert's state.
     const DeviceState* theirs_state(const std::string& key) const {
@@ -907,8 +1412,8 @@ private:
             const auto* insert = theirs_insert(key);
             return insert ? &insert->state : nullptr;
         }
-        const auto track = std::ranges::find(theirs_project_.tracks, TrackId{id_of(key)}, &Track::id);
-        return track == theirs_project_.tracks.end() ? nullptr : &track->instrument;
+        const auto track = std::ranges::find(theirs_project_->tracks, TrackId{id_of(key)}, &Track::id);
+        return track == theirs_project_->tracks.end() ? nullptr : &track->instrument;
     }
 
     const AudioRegion* find_region(const Project& project, std::uint64_t id) const {
@@ -920,7 +1425,7 @@ private:
 
     // Synchronize takes, per-take gains and active take of an audio item in scratch_ to match theirs.
     void sync_audio_takes(const std::string& key, std::uint64_t mapped_id) {
-        const auto* target = find_region(theirs_project_, id_of(key));
+        const auto* target = find_region(*theirs_project_, id_of(key));
         const auto* current = find_region(*scratch_.snapshot().project, mapped_id);
         if (!target || !current) return;
         auto target_all = all_takes(*target);
@@ -1044,7 +1549,10 @@ private:
     }
 
     void change(const std::string& kind, const std::string& key, const Fields& fields, bool fresh = false) {
+        enter(); // What follows also reads the project that the steps change.
         if (kind == "send") return change_send(key, fields);
+        if (kind == "automation") return automation(key, &fields);
+        if (kind == "control") return control(key, &fields);
         const auto id = mapped(key);
         if (!id) return issue(key, "", "The entity is not in ours");
         const auto value = [&](const std::string& name) {
@@ -1195,8 +1703,8 @@ private:
             if (use({"instrument.opaque"})) issue(key, "instrument.opaque", "Opaque plug-in state cannot be written by a transaction");
             const auto now = scratch_.snapshot().project;
             const auto live = std::ranges::find(now->tracks, TrackId{*id}, &Track::id);
-            const auto described = std::ranges::find(theirs_project_.tracks, TrackId{id_of(key)}, &Track::id);
-            if (live != now->tracks.end() && described != theirs_project_.tracks.end())
+            const auto described = std::ranges::find(theirs_project_->tracks, TrackId{id_of(key)}, &Track::id);
+            if (live != now->tracks.end() && described != theirs_project_->tracks.end())
                 set_label(key, fields, "instrument.", live->instrument_tags, settings_mark(live->instrument), described->instrument_tags,
                           settings_mark(described->instrument), "devices.set-label", {number("track", *id)});
         } else if (kind == "insert") {
@@ -1242,10 +1750,20 @@ private:
             if (use({"name"})) step(key, "sources.rename", {number("source", *id), text("name", value("name"))});
             if (use({"length"})) {
                 const auto* cur = find_source(*scratch_.snapshot().project, SourceId{*id});
-                if (!cur || std::to_string(cur->length.value) != value("length"))
+                if (cur && cur->length.value > parse<std::int64_t>(value("length")) && !cur->notes.empty()) shorter_[*id] = {key, value("length")};
+                else if (!cur || std::to_string(cur->length.value) != value("length"))
                     step(key, "sources.resize", {number("source", *id), number("length", value("length"))});
             }
         } else if (kind == "note") {
+            if (use({"source"})) {
+                use({"start", "duration", "pitch", "velocity"});
+                const auto source = mapped("source", value("source"));
+                if (!source) return issue(key, "source", "The note's source is not in ours");
+                if (!step(key, "midi.remove-note", {number("note", *id)})) return;
+                if (const auto r = step(key, "sources.add-note", {number("source", *source), number("start", value("start")), number("duration", value("duration")),
+                                                                   number("pitch", value("pitch")), number("velocity", value("velocity"))});
+                    r && !r->created.empty()) created(key, "note", r->created.front());
+            }
             if (use({"start", "duration", "pitch", "velocity"}))
                 step(key, "midi.edit-note", {number("note", *id), number("start", value("start")), number("duration", value("duration")),
                                              number("pitch", value("pitch")), number("velocity", value("velocity"))});
@@ -1255,13 +1773,19 @@ private:
                 if (track) step(key, "clips.move", {number("clip", *id), number("track", *track), number("start", value("start"))});
                 else issue(key, "track", "The clip's track is not in ours");
             }
-            if (use({"length"})) step(key, "clips.resize", {number("clip", *id), number("length", value("length"))});
-            if (use({"name"})) step(key, "clips.rename", {number("clip", *id), text("name", value("name"))});
+            // The length is that of the source, and a clip that shares one cannot change it alone.
+            const bool resized = use({"length"});
             if (use({"source"})) {
                 const auto source = mapped("source", value("source"));
                 if (source) step(key, "clips.rebind-source", {number("clip", *id), number("source", *source)});
                 else issue(key, "source", "The clip's source is not in ours");
             }
+            const auto live = scratch_.snapshot().project;
+            for (const auto& track : live->tracks)
+                if (const auto clip = std::ranges::find(track.clips, ClipId{*id}, &MidiClip::id);
+                    resized && clip != track.clips.end() && !shorter_.contains(clip->source.value) && std::to_string(clip->length.value) != value("length"))
+                    step(key, "clips.resize", {number("clip", *id), number("length", value("length"))});
+            if (use({"name"})) step(key, "clips.rename", {number("clip", *id), text("name", value("name"))});
         } else if (kind == "audioItem") {
             bool any_takes = false;
             for (auto it = left.begin(); it != left.end();) {
@@ -1346,19 +1870,33 @@ private:
             }
             if (use({"source"})) issue(key, "source", "Pattern lane source cannot be rebound by a public operation");
         } else if (kind == "patternPlacement") {
+            if (use({"pattern"})) {
+                use({"start"});
+                const auto pattern = mapped("pattern", value("pattern"));
+                if (!pattern) return issue(key, "pattern", "The placement's pattern is not in ours");
+                if (!step(key, "pattern-placements.remove", {number("placement", *id)})) return;
+                if (const auto r = step(key, "pattern-placements.add", {number("pattern", *pattern), number("start", value("start"))});
+                    r && !r->created.empty()) created(key, "patternPlacement", r->created.front());
+            }
             if (use({"start"})) step(key, "pattern-placements.move", {number("placement", *id), number("start", value("start"))});
-        } else if (kind == "automation") {
-            left.clear();
-            automation(key);
-        } else if (kind == "control") {
-            left.clear();
-            control(key);
         }
         for (const auto& name : left) issue(key, name, "Field has no public mutation operation");
     }
 
     Entities base_, ours_, theirs_;
-    const Project& theirs_project_;
+    const Project &base_raw_, &ours_raw_, &theirs_raw_;
+    const DeviceCatalog& devices_;
+    const Project* theirs_project_{};
+    bool versions_{};
+    std::optional<VariantId> world_{VariantId{}}; // The version that plays where the project has it when steps run.
+    bool fresh_{};                                // Ours has nothing of its own in the version, so theirs decides.
+    bool places_only_{};
+    std::string prefix_;                          // Of the version, for the entities inside it.
+    std::set<std::string> foreign_;               // What theirs added to Original.
+    struct Removal { std::string prefix, key, operation, field, id; };
+    std::optional<Entities> original_;            // Of the version, before any step.
+    std::map<std::uint64_t, std::pair<std::string, std::string>> shorter_; // Sources to shorten once their notes have left.
+    std::vector<Removal> later_;                  // Of what other versions can still use.
     std::set<std::string> take_, used_, handled_;
     std::map<std::string, std::uint64_t> created_;
     Session scratch_;
@@ -1367,44 +1905,12 @@ private:
 
 void write_optional(std::ostream& out, const std::optional<std::string>& value) { out << value.value_or("null"); }
 
-// Device states as their providers read them: a sparse or older stored state and its expanded defaults are
-// the same music, so they must not differ in the three-way comparison.
-Project effective(Project project, const DeviceCatalog& devices) {
-    upgrade_effects(project, devices);
-    const auto normalize = [&](DeviceState& state, DeviceTags& tags, bool effect) {
-        try {
-            if (effect ? devices.processor_effect(state.type) != nullptr : devices.resolve(state) != nullptr) {
-                auto next = effect ? devices.effective_effect(state) : devices.effective(state);
-                if (!tags.empty()) carry_tags(tags, settings_mark(state), settings_mark(next));
-                state = std::move(next);
-            }
-        } catch (const Error&) {
-            // An invalid or unavailable state stays as stored; the comparison then reports it as it is.
-        }
-    };
-    const auto chain = [&](std::vector<Insert>& inserts) {
-        for (auto& insert : inserts) {
-            if (insert.state == DeviceState{} && devices.processor_effect(insert.type))
-                insert.state = devices.effect_defaults(insert.type);
-            else normalize(insert.state, insert.tags, true);
-        }
-    };
-    for (auto& track : project.tracks) {
-        normalize(track.instrument, track.instrument_tags, false);
-        chain(track.inserts);
-    }
-    for (auto& group : project.groups) chain(group.inserts);
-    chain(project.master_inserts);
-    return project;
-}
-
 } // namespace
 
 CombinePlan combine_projects(const Project& base, const Project& ours, const Project& theirs,
                              std::span<const std::string> take, const DeviceCatalog& devices, const MediaServices& media) {
     if (take.size() > combine_max_take) throw Error(ErrorCode::limit, "Too many entities to take");
-    const auto b = effective(base, devices), t = effective(theirs, devices);
-    return Planner(b, effective(ours, devices), t, ours, take, devices, media).run();
+    return Planner(base, ours, theirs, take, devices, media).run();
 }
 
 void write_combine_plan(std::ostream& out, const CombinePlan& plan) {

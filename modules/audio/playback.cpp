@@ -1,11 +1,14 @@
-#include <kj/live_monitor.hpp>
+﻿#include <kj/live_monitor.hpp>
 #include <kj/playback.hpp>
 #include <kj/mix_graph.hpp>
+#include <kj/mix_pool.hpp>
 #include <kj/render.hpp>
 #include "stretch.hpp"
 #include "expression.hpp"
+#include "mix_worker.hpp"
 #include "occurrences.hpp"
 #include "processor_track.hpp"
+#include "subnormal.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -21,6 +24,23 @@
 #endif
 
 namespace kj {
+
+struct MixWorkspace {
+    std::vector<std::uint16_t> first, active, next;
+    std::vector<std::uint32_t> voice;
+    std::vector<StereoBlock> buses;
+    // One block per output port: each summing input has its own storage.
+    std::vector<StereoBlock> contributions;
+    std::vector<std::uint8_t> port_active;
+    std::vector<std::uint8_t> node_active;
+    std::vector<std::uint8_t> node_valid;
+    std::vector<MixNodeScratch> workers;
+    std::size_t event_capacity{};
+    std::size_t parameter_capacity{};
+    std::size_t active_count{};
+    std::uint64_t monitored{}, watched{};
+};
+
 namespace {
 
 PreparedInstrument prepare_instrument(const InstrumentProvider& provider, const DeviceState& state,
@@ -557,13 +577,13 @@ void LiveMonitor::render(LiveInputs& inputs, std::uint64_t us, MixScratch& work,
         const auto n = std::min(playback_block, left.size()-at);
         std::size_t used{};
         while (!pending.empty() && pending.front().offset < at+n) {
-            work.events[used] = pending.front();
-            work.events[used++].offset -= static_cast<unsigned>(at);
+            event_buffer[used] = pending.front();
+            event_buffer[used++].offset -= static_cast<unsigned>(at);
             pending = pending.subspan(1);
         }
         StereoBlock dry{}, wet{};
         auto l = std::span(dry.left).first(n), r = std::span(dry.right).first(n);
-        const auto block = std::span(work.events).first(used);
+        const auto block = std::span(event_buffer).first(used);
         if (processor) {
             if (processor->instance && !processor->block_muted)
                 processor->instance->process({frame, plan.timing.tick({frame}), plan.timing.tempo_at(plan.timing.tick({frame})),
@@ -953,6 +973,173 @@ CompensationPool& live_compensation_pool() noexcept {
     return pool;
 }
 
+namespace {
+
+std::shared_ptr<MixExecution> compile_mix_execution(const MixPlan& mix) {
+    auto execution = std::make_shared<MixExecution>();
+    const auto tracks = static_cast<std::uint32_t>(mix.routes.size());
+    const auto groups = static_cast<std::uint32_t>(mix.groups.size());
+    const auto master = tracks + groups;
+    execution->track_count = tracks;
+    execution->group_count = groups;
+    execution->master_node = master;
+    execution->nodes.resize(static_cast<std::size_t>(master) + 1);
+    std::uint32_t port = 0;
+    for (std::uint32_t i = 0; i < tracks; ++i) {
+        auto& node = execution->nodes[i];
+        node.kind = MixNodeKind::track;
+        node.index = i;
+        node.first_port = port;
+        node.port_count = static_cast<std::uint16_t>(1 + mix.routes[i].sends.size());
+        port += node.port_count;
+    }
+    for (std::uint32_t g = 0; g < groups; ++g) {
+        auto& node = execution->nodes[tracks + g];
+        node.kind = MixNodeKind::group;
+        node.index = g;
+        node.first_port = port;
+        node.port_count = 1;
+        ++port;
+    }
+    execution->nodes[master].kind = MixNodeKind::master;
+    execution->nodes[master].index = 0;
+    execution->nodes[master].first_port = port;
+    execution->nodes[master].port_count = 0;
+    execution->port_count = port;
+
+    if (mix.order.empty()) {
+        for (std::uint32_t i = 0; i < tracks; ++i) execution->serial_order.push_back(i);
+        for (std::uint32_t g = 0; g < groups; ++g) {
+            execution->serial_order.push_back(tracks + g);
+            execution->group_order.push_back(g);
+        }
+    } else {
+        std::vector<std::uint8_t> seen(execution->nodes.size(), 0);
+        for (const auto raw : mix.order) {
+            if (raw >= execution->nodes.size() || raw == master) continue;
+            const auto node = static_cast<std::uint32_t>(raw);
+            if (seen[node]) continue;
+            seen[node] = 1;
+            execution->serial_order.push_back(node);
+            if (node >= tracks) execution->group_order.push_back(node - tracks);
+        }
+        for (std::uint32_t i = 0; i < master; ++i)
+            if (!seen[i]) throw Error(ErrorCode::invalid, "Mix order does not cover every channel");
+    }
+    execution->serial_order.push_back(master);
+
+    const auto add_edge = [&](std::uint32_t from, std::uint32_t to) {
+        if (from == to || from >= execution->nodes.size() || to >= execution->nodes.size()) return;
+        auto& successors = execution->nodes[from].successors;
+        if (std::ranges::find(successors, to) == successors.end()) successors.push_back(to);
+    };
+    for (std::uint32_t i = 0; i < tracks; ++i) {
+        const auto& route = mix.routes[i];
+        if (route.parent != no_channel)
+            add_edge(i, static_cast<std::uint32_t>(route.parent));
+        else if (route.output != max_groups)
+            add_edge(i, tracks + static_cast<std::uint32_t>(route.output));
+        else
+            add_edge(i, master);
+        for (const auto& send : route.sends)
+            add_edge(i, tracks + static_cast<std::uint32_t>(send.group));
+    }
+    for (std::uint32_t g = 0; g < groups; ++g) add_edge(tracks + g, master);
+    const auto link_keys = [&](const std::vector<EffectStage>& chain, std::uint32_t consumer) {
+        for (const auto& stage : chain) {
+            if (stage.key >= mix.keys.size()) continue;
+            const auto source = mix.keys[stage.key].source;
+            if (source >= static_cast<std::size_t>(tracks + groups)) continue;
+            const auto producer = source < tracks ? static_cast<std::uint32_t>(source)
+                                                  : tracks + static_cast<std::uint32_t>(source - tracks);
+            add_edge(producer, consumer);
+        }
+    };
+    for (std::uint32_t i = 0; i < tracks; ++i) link_keys(mix.routes[i].chain, i);
+    for (std::uint32_t g = 0; g < groups; ++g) link_keys(mix.groups[g].chain, tracks + g);
+    link_keys(mix.master_chain, master);
+    for (std::uint32_t from = 0; from < execution->nodes.size(); ++from) {
+        auto& successors = execution->nodes[from].successors;
+        std::ranges::sort(successors);
+        for (const auto to : successors) execution->nodes[to].predecessors.push_back(from);
+    }
+    for (auto& node : execution->nodes) {
+        std::ranges::sort(node.predecessors);
+        node.predecessor_count = static_cast<std::uint32_t>(node.predecessors.size());
+    }
+
+    const auto add_input = [&](std::uint32_t target, std::uint32_t producer, std::uint16_t local) {
+        const auto slot = execution->nodes[producer].first_port + local;
+        execution->nodes[target].inputs.push_back({producer, local, slot});
+    };
+    for (const auto node_index : execution->serial_order) {
+        if (node_index == master) break;
+        const auto& node = execution->nodes[node_index];
+        if (node.kind == MixNodeKind::track) {
+            const auto& route = mix.routes[node.index];
+            const auto add_main = [&] {
+                if (route.parent != no_channel)
+                    add_input(static_cast<std::uint32_t>(route.parent), node_index, 0);
+                else if (route.output != max_groups)
+                    add_input(tracks + static_cast<std::uint32_t>(route.output), node_index, 0);
+                else
+                    add_input(master, node_index, 0);
+            };
+            const auto add_sends = [&] {
+                for (std::size_t k = 0; k < route.sends.size(); ++k)
+                    add_input(tracks + static_cast<std::uint32_t>(route.sends[k].group), node_index,
+                              static_cast<std::uint16_t>(1 + k));
+            };
+            if (route.delayed()) {
+                add_sends();
+                add_main();
+            } else {
+                add_main();
+                add_sends();
+            }
+        } else if (node.kind == MixNodeKind::group) {
+            add_input(master, node_index, 0);
+        }
+    }
+    return execution;
+}
+
+void size_worker_scratch(MixWorkspace& workspace, MixNodeScratch& scratch) {
+    scratch.events.resize(workspace.event_capacity);
+    scratch.parameters.resize(workspace.parameter_capacity);
+    scratch.deadline = {};
+}
+
+std::shared_ptr<MixWorkspace> make_mix_workspace(const MixPlan& mix, const PlaybackPlan& plan) {
+    auto workspace = std::make_shared<MixWorkspace>();
+    const auto execution = mix.execution;
+    workspace->first.assign(mix.routes.size(), 0);
+    const auto active_capacity = mix.routes.size() * 3 + plan.processors.size() + plan.inputs.size() +
+        plan.effect_channels.size() + mix.compensated_channels.size() + mix.folders.size() + 1;
+    workspace->active.assign(std::max<std::size_t>(1, active_capacity), 0);
+    const auto entries = std::min<std::size_t>(plan.voices.size(), MixScratch::block_occurrences);
+    workspace->next.assign(entries, 0);
+    workspace->voice.assign(entries, 0);
+    workspace->buses.assign(mix.groups.size(), {});
+    workspace->contributions.assign(execution ? execution->port_count : 0, {});
+    workspace->port_active.assign(execution ? execution->port_count : 0, 0);
+    workspace->node_active.assign(execution ? execution->nodes.size() : 0, 0);
+    workspace->node_valid.assign(execution ? execution->nodes.size() : 0, 1);
+    workspace->event_capacity = MixScratch::event_capacity;
+    std::map<const ProcessorLane*, std::size_t> lane_points;
+    std::size_t max_lanes = 0;
+    for (const auto& lane : mix.points) {
+        const auto count = ++lane_points[lane.lane];
+        max_lanes = std::max(max_lanes, count);
+    }
+    workspace->parameter_capacity = std::max<std::size_t>(1, max_lanes) * (playback_block / parameter_point_frames + 1);
+    workspace->workers.resize(1);
+    size_worker_scratch(*workspace, workspace->workers.front());
+    return workspace;
+}
+
+} // namespace
+
 MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force_production, CompensationPool* pool) {
     MixPlan mix{{}, linear_gain(project.master_gain)};
     const auto chain = [&](std::uint64_t owner, const std::vector<Insert>& slots, bool bypass) {
@@ -1138,7 +1325,41 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     for (std::size_t i = 0; i < project.groups.size() && i < mix.groups.size(); ++i)
         parameters(project.groups[i].id.value, project.groups[i].automation, project.groups[i].inserts, mix.groups[i].chain);
     parameters(0, project.master_automation, project.master_inserts, mix.master_chain);
+    mix.execution = compile_mix_execution(mix);
+    mix.workspace = make_mix_workspace(mix, plan);
     return mix;
+}
+
+void prepare_mix_workers(MixPlan& mix, unsigned workers) {
+    if (!mix.workspace) return;
+    auto& workspace = *mix.workspace;
+    const auto count = std::max(1u, workers);
+    if (workspace.workers.size() < count) {
+        const auto old = workspace.workers.size();
+        workspace.workers.resize(count);
+        for (std::size_t i = old; i < count; ++i) size_worker_scratch(workspace, workspace.workers[i]);
+    }
+}
+
+std::size_t mix_workspace_bytes(const MixPlan& mix) noexcept {
+    if (!mix.workspace) return 0;
+    const auto& workspace = *mix.workspace;
+    auto bytes = sizeof(MixWorkspace);
+    bytes += workspace.first.capacity() * sizeof(std::uint16_t);
+    bytes += workspace.active.capacity() * sizeof(std::uint16_t);
+    bytes += workspace.next.capacity() * sizeof(std::uint16_t);
+    bytes += workspace.voice.capacity() * sizeof(std::uint32_t);
+    bytes += workspace.buses.capacity() * sizeof(StereoBlock);
+    bytes += workspace.contributions.capacity() * sizeof(StereoBlock);
+    bytes += workspace.port_active.capacity();
+    bytes += workspace.node_active.capacity();
+    bytes += workspace.node_valid.capacity();
+    for (const auto& worker : workspace.workers) {
+        bytes += sizeof(MixNodeScratch);
+        bytes += worker.events.capacity() * sizeof(ProcessorEvent);
+        bytes += worker.parameters.capacity() * sizeof(ProcessorParameter);
+    }
+    return bytes;
 }
 
 namespace {
@@ -1201,24 +1422,9 @@ std::size_t AudioTap::read(std::span<float> l, std::span<float> r) noexcept {
 
 namespace {
 
-// H1: disable x64 subnormal floats (FTZ + DAZ) across the audio mix call and restore MXCSR on exit.
-struct ScopedSubnormalGuard {
-#if defined(__x86_64__) || defined(_M_X64)
-    static constexpr unsigned ftz_daz_mask = 0x8040u; // FTZ (bit 15) | DAZ (bit 6)
-    unsigned previous_;
-    ScopedSubnormalGuard() noexcept : previous_(_mm_getcsr()) { _mm_setcsr(previous_ | ftz_daz_mask); }
-    ~ScopedSubnormalGuard() noexcept { _mm_setcsr(previous_); }
-#else
-    ScopedSubnormalGuard() noexcept = default;
-    ~ScopedSubnormalGuard() noexcept = default;
-#endif
-    ScopedSubnormalGuard(const ScopedSubnormalGuard&) = delete;
-    ScopedSubnormalGuard& operator=(const ScopedSubnormalGuard&) = delete;
-};
-
-template<bool Profiled>
-bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
-                     std::span<float> right, MixScratch& work, std::span<StereoLevel> peaks, const MixRamp& ramp,
+template<bool Profiled, class Work>
+bool mix_stereo_reference_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
+                     std::span<float> right, Work& work, std::span<StereoLevel> peaks, const MixRamp& ramp,
                      EffectTap* tap, MixProfile* profile) noexcept {
     const ScopedSubnormalGuard subnormal_guard;
     using Clock = std::chrono::steady_clock;
@@ -1347,7 +1553,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             }
             if (monitored && stage.lane->slot.value == monitored) tap->write(a, b);
             const auto* notes = stage.notes < plan.note_feeds.size() ? &plan.note_feeds[stage.notes] : nullptr;
-            if (!process_effect(plan, *stage.lane, mix.points, first, stage.upstream, a, b, work, notes, key_left, key_right))
+            if (!process_effect(plan, *stage.lane, mix.points, first, stage.upstream, a, b, work.node, notes, key_left, key_right))
                 timing_valid = false;
         }
         else stage.kernel.process(stage.kernel.coefficient, a, b);
@@ -1471,7 +1677,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         if (plugin) {
             std::ranges::fill(other, 0.0f);
             const auto count = static_cast<std::size_t>(last - first);
-            if (!process_track(plan, *processor, mix.points, first, mono.first(count), other.first(count), work))
+            if (!process_track(plan, *processor, mix.points, first, mono.first(count), other.first(count), work.node))
                 timing_valid = false;
         }
         load_end(route.load, instrument_start);
@@ -1721,19 +1927,699 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
     return timing_valid;
 }
 
+// Compiled execution path: one method per node, driven by the immutable MixExecution plan.
+template<bool Parallel>
+struct CompiledMix {
+    using Clock = std::chrono::steady_clock;
+    static constexpr auto none = std::numeric_limits<std::uint16_t>::max();
+
+    const PlaybackPlan& plan;
+    const MixPlan& mix;
+    MixScratch& context;
+    MixWorkspace& workspace;
+    MixNodeScratch& node;
+    std::uint64_t first, last;
+    std::span<float> left, right;
+    std::span<StereoLevel> peaks;
+    const MixRamp& ramp;
+    EffectTap* tap;
+    std::uint32_t node_index{};
+    bool timing_valid{true};
+    bool smoothing{};
+    float span{};
+    DelayLine* lines{};
+
+    CompiledMix(const PlaybackPlan& schedule, const MixPlan& prepared, MixScratch& call,
+                MixWorkspace& space, MixNodeScratch& scratch, std::uint64_t first_frame,
+                std::uint64_t last_frame, std::span<float> output_left, std::span<float> output_right,
+                std::span<StereoLevel> channel_peaks, const MixRamp& smoothing_ramp, EffectTap* effect_tap,
+                std::uint32_t current_node = 0) noexcept
+        : plan(schedule), mix(prepared), context(call), workspace(space), node(scratch),
+          first(first_frame), last(last_frame), left(output_left), right(output_right), peaks(channel_peaks),
+          ramp(smoothing_ramp), tap(effect_tap), node_index(current_node),
+          smoothing(smoothing_ramp.elapsed < smoothing_ramp.duration), span(static_cast<float>(output_left.size())),
+          lines(prepared.compensation ? prepared.compensation->lines.data() : nullptr) {
+        scratch.deadline = call.deadline;
+    }
+
+    Clock::time_point load_start(const LoadMeter* load) const {
+        return load && context.available_nanos ? Clock::now() : Clock::time_point{};
+    }
+    void load_end(LoadMeter* load, Clock::time_point started) {
+        if (load && context.available_nanos)
+            load->add(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count()));
+    }
+    float position(std::size_t sample) const {
+        return static_cast<float>(std::min<std::size_t>(ramp.elapsed + sample, ramp.duration)) /
+               static_cast<float>(ramp.duration);
+    }
+
+    void apply(const EffectStage& stage, std::span<float> a, std::span<float> b) {
+        const auto started = load_start(stage.load);
+        if (stage.lane) {
+            std::span<float> key_left, key_right;
+            if (stage.key < mix.keys.size()) {
+                auto& key = mix.keys[stage.key];
+                key_left = std::span(key.audio.left).first(a.size());
+                key_right = std::span(key.audio.right).first(b.size());
+                if (key.delay_line != no_delay_line) lines[key.delay_line].process(key_left, key_right);
+                if (key.wait_line != no_delay_line) lines[key.wait_line].process(a, b);
+            }
+            if (workspace.monitored && stage.lane->slot.value == workspace.monitored) tap->write(a, b);
+            const auto* notes = stage.notes < plan.note_feeds.size() ? &plan.note_feeds[stage.notes] : nullptr;
+            if (!process_effect(plan, *stage.lane, mix.points, first, stage.upstream, a, b, node, notes, key_left, key_right))
+                timing_valid = false;
+        } else {
+            stage.kernel.process(stage.kernel.coefficient, a, b);
+        }
+        load_end(stage.load, started);
+    }
+
+    static void capture(std::span<StereoBlock> into, std::size_t index, std::span<const float> a, std::span<const float> b) {
+        if (index >= into.size()) return;
+        std::ranges::copy(a, into[index].left.begin());
+        std::ranges::copy(b, into[index].right.begin());
+    }
+
+    template<class Level>
+    void feed_keys(std::size_t owner, std::span<const float> a, std::span<const float> b, const Level& level) {
+        for (auto& key : mix.keys) {
+            if (key.source != owner) continue;
+            for (std::size_t j = 0; j < a.size(); ++j) {
+                const auto gain = key.pre ? StereoLevel{1, 1} : level(j);
+                key.audio.left[j] = a[j] * gain.left;
+                key.audio.right[j] = b[j] * gain.right;
+            }
+        }
+    }
+
+    void run_chain(const std::vector<EffectStage>& chain, const ChainSwitch& effects, std::size_t owner,
+                   std::span<float> a, std::span<float> b) {
+        const auto to = effects_level(effects);
+        const auto from = smoothing && owner < ramp.effects_from.size() ? ramp.effects_from[owner] : to;
+        const bool blended = to != 1.0f || from != 1.0f, waits = effects.line != no_delay_line;
+        auto dry_left = std::span(node.dry_left).first(a.size());
+        auto dry_right = std::span(node.dry_right).first(b.size());
+        if (!chain.empty() && (blended || waits)) {
+            std::ranges::copy(a, dry_left.begin());
+            std::ranges::copy(b, dry_right.begin());
+            if (waits) lines[effects.line].process(dry_left, dry_right);
+        }
+        for (const auto& stage : chain) apply(stage, a, b);
+        if (chain.empty() || !blended) return;
+        for (std::size_t j = 0; j < a.size(); ++j) {
+            const auto level = smoothing ? std::lerp(from, to, position(j)) : to;
+            a[j] = level == 0.0f ? dry_left[j] : std::lerp(dry_left[j], a[j], level);
+            b[j] = level == 0.0f ? dry_right[j] : std::lerp(dry_right[j], b[j], level);
+        }
+    }
+
+    void prepare() {
+        static_assert(MixScratch::block_occurrences < none && playback_max_tracks < none);
+        static_assert(playback_max_occurrences <= std::numeric_limits<std::uint32_t>::max());
+        std::fill_n(workspace.first.begin(), plan.tracks.size(), none);
+        std::size_t channels = 0, entries = 0;
+        visit_voices(plan, first, last, true, [&](std::size_t index) {
+            const auto channel = plan.voices[index].channel;
+            if (workspace.first[channel] == none) workspace.active[channels++] = channel;
+            workspace.voice[entries] = static_cast<std::uint32_t>(index);
+            workspace.next[entries] = workspace.first[channel];
+            workspace.first[channel] = static_cast<std::uint16_t>(entries++);
+        });
+        for (std::size_t i = 0; i < mix.groups.size(); ++i) {
+            std::fill_n(workspace.buses[i].left.begin(), left.size(), 0.0f);
+            std::fill_n(workspace.buses[i].right.begin(), right.size(), 0.0f);
+        }
+        for (const auto& track : plan.processors) workspace.active[channels++] = track.channel;
+        auto admitted = none;
+        for (const auto& item : plan.regions) {
+            if (item.begin >= last || item.end <= first || workspace.first[item.channel] != none || item.channel == admitted) continue;
+            if (!std::ranges::any_of(plan.processors, [&](const auto& p) { return p.channel == item.channel; }))
+                workspace.active[channels++] = item.channel;
+            admitted = item.channel;
+        }
+        if (!context.live_left.empty() && channels < workspace.active.size()) workspace.active[channels++] = context.live_channel;
+        for (const auto& input : plan.inputs)
+            if (channels < workspace.active.size()) workspace.active[channels++] = input.channel;
+        for (const auto channel : plan.effect_channels)
+            if (channels < workspace.active.size()) workspace.active[channels++] = channel;
+        for (const auto channel : mix.compensated_channels)
+            if (channels < workspace.active.size()) workspace.active[channels++] = channel;
+        for (auto& folder : mix.folders) {
+            std::fill_n(folder.audio.left.begin(), left.size(), 0.0f);
+            std::fill_n(folder.audio.right.begin(), right.size(), 0.0f);
+            if (channels < workspace.active.size()) workspace.active[channels++] = folder.channel;
+        }
+        for (const auto& automation : mix.parameters) {
+            const auto value = std::clamp(automation.curve.at(behind(first, automation.upstream) + automation.ahead), 0.0f, 1.0f);
+            if (automation.lane->block_muted) continue;
+            const auto version = automation.lane->version.load();
+            if ((value != automation.delivered || version != automation.version) && automation.lane->instance &&
+                automation.lane->instance->deliver(automation.parameter,
+                    std::clamp(scale_value(automation.scale, automation.minimum, automation.maximum, value),
+                               automation.minimum, automation.maximum))) {
+                automation.delivered = value;
+                automation.version = version;
+            }
+        }
+        std::sort(workspace.active.begin(), workspace.active.begin() + channels);
+        channels = static_cast<std::size_t>(std::unique(workspace.active.begin(), workspace.active.begin() + channels) - workspace.active.begin());
+        workspace.active_count = channels;
+        workspace.monitored = tap ? tap->slot.load(std::memory_order_relaxed) : 0;
+        workspace.watched = tap ? tap->channel.load(std::memory_order_relaxed) : 0;
+        for (auto& key : mix.keys) {
+            std::ranges::fill(key.audio.left, 0.0f);
+            std::ranges::fill(key.audio.right, 0.0f);
+        }
+        for (const auto captured : {context.outputs, context.sources})
+            for (auto& signal : captured) {
+                std::ranges::fill(signal.left, 0.0f);
+                std::ranges::fill(signal.right, 0.0f);
+            }
+        if constexpr (Parallel) {
+            std::ranges::fill(workspace.port_active, 0);
+            std::ranges::fill(workspace.node_valid, 1);
+            std::ranges::fill(workspace.node_active, 0);
+            const auto& execution = *mix.execution;
+            for (std::size_t i = 0; i < channels; ++i) {
+                const auto channel = workspace.active[i];
+                if (channel < execution.nodes.size()) workspace.node_active[channel] = 1;
+            }
+            for (std::uint32_t g = 0; g < execution.group_count; ++g)
+                workspace.node_active[execution.track_count + g] = 1;
+            workspace.node_active[execution.master_node] = 1;
+        }
+    }
+
+    void sum_inputs(std::uint32_t target, std::span<float> out_left, std::span<float> out_right) {
+        const auto& execution = *mix.execution;
+        std::ranges::fill(out_left, 0.0f);
+        std::ranges::fill(out_right, 0.0f);
+        for (const auto& input : execution.nodes[target].inputs) {
+            if (input.slot >= workspace.port_active.size() || !workspace.port_active[input.slot]) continue;
+            const auto& contribution = workspace.contributions[input.slot];
+            for (std::size_t j = 0; j < out_left.size(); ++j) {
+                out_left[j] += contribution.left[j];
+                out_right[j] += contribution.right[j];
+            }
+        }
+    }
+
+    void store_port(std::uint16_t local, std::span<const float> a, std::span<const float> b) {
+        const auto slot = mix.execution->nodes[node_index].first_port + local;
+        auto& destination = workspace.contributions[slot];
+        std::ranges::copy(a, destination.left.begin());
+        std::ranges::copy(b, destination.right.begin());
+        workspace.port_active[slot] = 1;
+    }
+
+    void track(std::uint16_t channel) {
+        const auto& route = mix.routes[channel];
+        const auto gain = track_level(mix, channel, ramp.preview);
+        const auto initial = smoothing ? ramp.from[channel] : gain;
+        const auto sweep = route.automated();
+        const auto lane_from = sweep ? automation_level(route, behind(first, route.chain_latency)) : StereoLevel{1, 1};
+        const auto lane_to = sweep ? automation_level(route, behind(first + left.size(), route.chain_latency)) : StereoLevel{1, 1};
+        const auto lane_at = [&](std::size_t j) {
+            const auto at = static_cast<float>(j) / span;
+            return StereoLevel{std::lerp(lane_from.left, lane_to.left, at), std::lerp(lane_from.right, lane_to.right, at)};
+        };
+        const auto fader_at = [&](std::size_t j) {
+            const auto fraction = smoothing ? position(j) : 1.0f;
+            StereoLevel value{std::lerp(initial.left, gain.left, fraction), std::lerp(initial.right, gain.right, fraction)};
+            if (sweep) {
+                const auto lane = lane_at(j);
+                value.left *= lane.left;
+                value.right *= lane.right;
+            }
+            return value;
+        };
+        struct SendRamp { SendLevel from, to; };
+        std::array<SendRamp, max_sends> sends;
+        bool pre_fader = false;
+        for (std::size_t k = 0; k < route.sends.size(); ++k) {
+            const auto to = send_level(mix, channel, k, ramp.preview);
+            sends[k] = {smoothing && !ramp.sends_from.empty() ? ramp.sends_from[send_index(channel, k)] : to, to};
+            pre_fader |= sends[k].from.pre != 0 || to.pre != 0;
+        }
+        const auto processor = std::ranges::lower_bound(plan.processors, channel, {}, &ProcessorTrack::channel);
+        const bool plugin = processor != plan.processors.end() && processor->channel == channel;
+        auto region = static_cast<std::size_t>(
+            std::ranges::lower_bound(plan.regions, channel, {}, &PreparedRegion::channel) - plan.regions.begin());
+        auto last_region = region;
+        while (last_region < plan.regions.size() && plan.regions[last_region].channel == channel) ++last_region;
+        const bool audio = last_region != region;
+        const bool wide = !plugin && std::ranges::binary_search(plan.stereo_channels, channel);
+        const bool stereo = plugin || audio || wide;
+        const bool delayed = route.delayed();
+        const bool folder = route.folder != no_channel;
+        if (!folder && !stereo && !delayed && !route.tapped && !pre_fader && context.sources.empty() && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) {
+            if (route.effects.line != no_delay_line) lines[route.effects.line].reset();
+            return;
+        }
+        auto mono = std::span(node.mono).first(left.size());
+        std::ranges::fill(mono, 0.0f);
+        auto other = stereo || folder ? std::span(node.right).first(left.size()) : mono;
+        if (wide) std::ranges::fill(other, 0.0f);
+        if (const auto input = std::ranges::lower_bound(plan.inputs, channel, {}, &LiveInput::channel);
+            input != plan.inputs.end() && input->channel == channel)
+            for (unsigned side = 0; side < 2; ++side) {
+                const auto at = input->first + std::min(side, input->channels - 1);
+                if (at >= context.inputs.size() || !context.inputs[at]) continue;
+                std::copy_n(context.inputs[at] + context.input_offset, left.size(), (side ? other : mono).begin());
+            }
+        const auto instrument_start = load_start(route.load);
+        for (auto index = workspace.first[channel]; index != none; index = workspace.next[index]) {
+            const auto& voice = plan.voices[workspace.voice[index]];
+            const auto start = std::max(first, voice.begin);
+            const auto finish = std::min(last, voice.tail_end);
+            const auto at = static_cast<std::size_t>(start - first), count = static_cast<std::size_t>(finish - start);
+            if (wide) voice.note.add(start - voice.begin, mono.subspan(at, count), other.subspan(at, count));
+            else voice.note.add(start - voice.begin, mono.subspan(at, count));
+        }
+        if (plugin) {
+            std::ranges::fill(other, 0.0f);
+            const auto count = static_cast<std::size_t>(last - first);
+            if (!process_track(plan, *processor, mix.points, first, mono.first(count), other.first(count), node))
+                timing_valid = false;
+        }
+        load_end(route.load, instrument_start);
+        if (audio) {
+            if (!plugin && !wide) std::ranges::copy(mono, other.begin());
+            for (; region < last_region; ++region) {
+                const auto& item = plan.regions[region];
+                const bool moves = region == ramp.item.index;
+                if (item.gain == 0.0f && !moves) continue;
+                const auto& meta = item.content->metadata();
+                const auto stop = item.offset + item.frames;
+                const auto play_item = [&](auto&& sample_at) {
+                    for (auto frame = std::max(first, item.begin); frame < std::min(last, item.end); ++frame) {
+                        const auto position_numerator = (frame - item.origin) * meta.rate;
+                        const auto at = position_numerator / plan.rate;
+                        if (at >= item.frames) break;
+                        const auto source = item.reversed ? stop - 1 - at : item.offset + at;
+                        const auto next = item.reversed ? (source > item.offset ? source - 1 : source) : std::min(source + 1, stop - 1);
+                        const auto fraction = static_cast<float>(position_numerator % plan.rate) / static_cast<float>(plan.rate);
+                        const auto sample = [&](unsigned side) {
+                            return std::lerp(sample_at(source, side), sample_at(next, side), fraction);
+                        };
+                        auto level = !moves ? item.gain : !smoothing ? ramp.item.target
+                            : std::lerp(ramp.item.from, ramp.item.target, position(static_cast<std::size_t>(frame - first)));
+                        const auto from_start = at, to_end = item.frames - at;
+                        if (from_start < item.fade_in)
+                            level *= std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(from_start) + fraction) /
+                                             static_cast<float>(item.fade_in));
+                        if (to_end <= item.fade_out)
+                            level *= std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(to_end) - fraction) /
+                                              static_cast<float>(item.fade_out));
+                        mono[frame - first] += sample(0) * level;
+                        other[frame - first] += sample(meta.channels - 1) * level;
+                    }
+                };
+                if (context.realtime && item.stream) play_item(DiskSamples(*item.stream));
+                else {
+                    const auto samples = item.prepared ? std::span<const float>(*item.prepared) : item.content->samples();
+                    play_item([&](std::uint64_t frame, unsigned side) { return samples[frame * meta.channels + side]; });
+                }
+            }
+        }
+        if (!context.live_left.empty() && channel == context.live_channel) {
+            for (std::size_t i = 0; i < mono.size(); ++i) {
+                mono[i] += context.live_left[i];
+                if (stereo) other[i] += context.live_right[i];
+            }
+        }
+        if (folder) {
+            if (!stereo) {
+                const auto centre = channel_level(1.0f, 0, false).left;
+                for (std::size_t j = 0; j < mono.size(); ++j) other[j] = mono[j] *= centre;
+            }
+            if (route.passes) {
+                std::ranges::fill(mono, 0.0f);
+                std::ranges::fill(other, 0.0f);
+            }
+            if (route.own_line != no_delay_line) lines[route.own_line].process(mono, other);
+            if constexpr (Parallel) {
+                auto& children = mix.folders[route.folder].audio;
+                sum_inputs(node_index, std::span(children.left).first(mono.size()),
+                           std::span(children.right).first(other.size()));
+            }
+            const auto& children = mix.folders[route.folder].audio;
+            for (std::size_t j = 0; j < mono.size(); ++j) {
+                mono[j] += children.left[j];
+                other[j] += children.right[j];
+            }
+        } else if (!stereo && (!route.chain.empty() || delayed)) {
+            other = std::span(node.right).first(left.size());
+            std::ranges::copy(mono, other.begin());
+        }
+        const auto polarity = polarity_level(route);
+        const auto polarity_from = smoothing && !ramp.polarity_from.empty() ? ramp.polarity_from[channel] : polarity;
+        if (polarity != 1.0f || polarity_from != 1.0f) {
+            const bool split = other.data() != mono.data();
+            for (std::size_t j = 0; j < mono.size(); ++j) {
+                const auto sign = smoothing ? std::lerp(polarity_from, polarity, position(j)) : polarity;
+                mono[j] *= sign;
+                if (split) other[j] *= sign;
+            }
+        }
+        capture(context.sources, channel, mono, other);
+        run_chain(route.chain, route.effects, channel, mono, other);
+        if (route.tapped) {
+            const bool soloed_out = route.silent && !route.muted;
+            const auto level = soloed_out ? open_level(mix, channel, ramp.preview) : StereoLevel{};
+            feed_keys(channel, mono, other, [&](std::size_t j) {
+                if (!soloed_out) return fader_at(j);
+                const auto lane = lane_at(j);
+                return StereoLevel{level.left * lane.left, level.right * lane.right};
+            });
+        }
+        if (workspace.watched && plan.tracks[channel].value == workspace.watched) {
+            auto shown_left = std::span(node.edge_left).first(mono.size()), shown_right = std::span(node.edge_right).first(mono.size());
+            for (std::size_t j = 0; j < mono.size(); ++j) {
+                const auto fader = fader_at(j);
+                shown_left[j] = mono[j] * fader.left;
+                shown_right[j] = other[j] * fader.right;
+            }
+            tap->other.write(shown_left, shown_right);
+        }
+        if (channel < context.outputs.size())
+            for (std::size_t j = 0; j < mono.size(); ++j) {
+                const auto fader = fader_at(j);
+                context.outputs[channel].left[j] = mono[j] * fader.left;
+                context.outputs[channel].right[j] = other[j] * fader.right;
+            }
+        StereoLevel peak;
+        auto el = std::span(node.edge_left).first(mono.size());
+        auto er = std::span(node.edge_right).first(mono.size());
+        for (std::size_t j = 0; j < mono.size(); ++j) {
+            const auto fader = fader_at(j);
+            el[j] = mono[j] * fader.left;
+            er[j] = other[j] * fader.right;
+            peak.left = std::max(peak.left, std::abs(el[j]));
+            peak.right = std::max(peak.right, std::abs(er[j]));
+        }
+        const auto add = [](std::span<const float> a, std::span<const float> b, float* l, float* r) {
+            for (std::size_t j = 0; j < a.size(); ++j) {
+                l[j] += a[j];
+                r[j] += b[j];
+            }
+        };
+        const auto send_block = [&](std::size_t k, auto&& use) {
+            const auto [from, to] = sends[k];
+            const auto& send = route.sends[k];
+            const bool silent = from.post == 0 && from.pre == 0 && to.post == 0 && to.pre == 0;
+            if (silent && send.line == no_delay_line) return;
+            auto a = std::span(node.send_left).first(mono.size());
+            auto b = std::span(node.send_right).first(mono.size());
+            for (std::size_t j = 0; j < mono.size(); ++j) {
+                const auto at = smoothing ? position(j) : 1.0f;
+                const auto post = smoothing ? std::lerp(from.post, to.post, at) : to.post;
+                a[j] = el[j] * post;
+                b[j] = er[j] * post;
+                if (!pre_fader) continue;
+                const auto pre = smoothing ? std::lerp(from.pre, to.pre, at) : to.pre;
+                a[j] += mono[j] * pre;
+                b[j] += other[j] * pre;
+            }
+            if (send.line != no_delay_line) lines[send.line].process(a, b);
+            use(a, b, send);
+        };
+        if constexpr (Parallel) {
+            if (!delayed) store_port(0, el, er);
+            for (std::size_t k = 0; k < route.sends.size(); ++k)
+                send_block(k, [&](std::span<const float> a, std::span<const float> b, const SendRoute&) {
+                    store_port(static_cast<std::uint16_t>(1 + k), a, b);
+                });
+            if (delayed) {
+                if (route.output_line != no_delay_line) lines[route.output_line].process(el, er);
+                store_port(0, el, er);
+            }
+        } else {
+            auto* bus = route.parent != no_channel ? &mix.folders[mix.routes[route.parent].folder].audio
+                : route.output != max_groups ? &workspace.buses[route.output] : nullptr;
+            auto* out_l = bus ? bus->left.data() : left.data();
+            auto* out_r = bus ? bus->right.data() : right.data();
+            if (!delayed) add(el, er, out_l, out_r);
+            for (std::size_t k = 0; k < route.sends.size(); ++k)
+                send_block(k, [&](std::span<const float> a, std::span<const float> b, const SendRoute& send) {
+                    add(a, b, workspace.buses[send.group].left.data(), workspace.buses[send.group].right.data());
+                });
+            if (delayed) {
+                if (route.output_line != no_delay_line) lines[route.output_line].process(el, er);
+                add(el, er, out_l, out_r);
+            }
+        }
+        if (!peaks.empty()) {
+            peaks[channel].left = std::max(peaks[channel].left, peak.left);
+            peaks[channel].right = std::max(peaks[channel].right, peak.right);
+        }
+    }
+
+    void group(std::size_t index) {
+        const auto& group = mix.groups[index];
+        if constexpr (Parallel) {
+            sum_inputs(node_index, std::span(workspace.buses[index].left).first(left.size()),
+                       std::span(workspace.buses[index].right).first(right.size()));
+        }
+        auto a = std::span(workspace.buses[index].left).first(left.size());
+        auto b = std::span(workspace.buses[index].right).first(right.size());
+        capture(context.sources, mix.routes.size() + index, a, b);
+        run_chain(group.chain, group.effects, mix.routes.size() + index, a, b);
+        StereoLevel peak;
+        const auto lag = group.input_latency + group.chain_latency;
+        const auto lane_from = group.gain_curve.empty() ? 1.0f : curve_gain(group.gain_curve.at(behind(first, lag)));
+        const auto lane_to = group.gain_curve.empty() ? 1.0f : curve_gain(group.gain_curve.at(behind(first + left.size(), lag)));
+        const auto to = group_level(mix, index, ramp.preview);
+        const auto from = smoothing && !ramp.groups_from.empty() ? ramp.groups_from[index] : to;
+        const auto level_at = [&](std::size_t j) {
+            return (smoothing ? std::lerp(from, to, position(j)) : to) * std::lerp(lane_from, lane_to, static_cast<float>(j) / span);
+        };
+        if (group.tapped)
+            feed_keys(mix.routes.size() + index, a, b, [&](std::size_t j) {
+                const auto level = level_at(j);
+                return StereoLevel{level, level};
+            });
+        for (std::size_t j = 0; j < left.size(); ++j) {
+            const auto level = level_at(j);
+            a[j] *= level;
+            b[j] *= level;
+            peak.left = std::max(peak.left, std::abs(a[j]));
+            peak.right = std::max(peak.right, std::abs(b[j]));
+        }
+        capture(context.outputs, mix.routes.size() + index, a, b);
+        if (workspace.watched && group.id.value == workspace.watched) tap->other.write(a, b);
+        if (group.output_line != no_delay_line) lines[group.output_line].process(a, b);
+        if constexpr (Parallel) {
+            store_port(0, a, b);
+        } else {
+            for (std::size_t j = 0; j < left.size(); ++j) {
+                left[j] += a[j];
+                right[j] += b[j];
+            }
+        }
+        if (peaks.size() > plan.tracks.size() + index) {
+            auto& level = peaks[plan.tracks.size() + index];
+            level.left = std::max(level.left, peak.left);
+            level.right = std::max(level.right, peak.right);
+        }
+    }
+
+    void master() {
+        if constexpr (Parallel) sum_inputs(node_index, left, right);
+        capture(context.sources, mix.routes.size() + mix.groups.size(), left, right);
+        run_chain(mix.master_chain, mix.master_effects, mix.routes.size() + mix.groups.size(), left, right);
+        const auto master_gain = master_level(mix, ramp.preview);
+        const auto master_from = mix.master_curve.empty() ? 1.0f : curve_gain(mix.master_curve.at(behind(first, mix.latency)));
+        const auto master_to = mix.master_curve.empty() ? 1.0f : curve_gain(mix.master_curve.at(behind(first + left.size(), mix.latency)));
+        for (std::size_t i = 0; i < left.size(); ++i) {
+            const auto gain = (smoothing ? std::lerp(ramp.master_from, master_gain, position(i)) : master_gain) *
+                              std::lerp(master_from, master_to, static_cast<float>(i) / span);
+            left[i] *= gain;
+            right[i] *= gain;
+        }
+        capture(context.outputs, mix.routes.size() + mix.groups.size(), left, right);
+    }
+
+    bool run_serial() {
+        const auto& execution = *mix.execution;
+        if (mix.order.empty()) {
+            for (std::size_t i = 0; i < workspace.active_count; ++i) track(workspace.active[i]);
+            for (std::size_t index = 0; index < execution.group_order.size(); ++index)
+                group(execution.group_order[index]);
+        } else {
+            const auto active = std::span(workspace.active).first(workspace.active_count);
+            for (const auto entry : execution.serial_order) {
+                if (entry == execution.master_node) continue;
+                if (entry >= mix.routes.size()) group(entry - mix.routes.size());
+                else if (std::ranges::binary_search(active, static_cast<std::uint16_t>(entry)))
+                    track(static_cast<std::uint16_t>(entry));
+            }
+        }
+        master();
+        if (!timing_valid) {
+            // ADR-031: a processor whose latency changed misaligns every compensated edge. Suppress the block.
+            std::ranges::fill(left, 0.0f);
+            std::ranges::fill(right, 0.0f);
+        }
+        return timing_valid;
+    }
+
+    void execute_node(std::uint32_t node_id) {
+        node_index = node_id;
+        const auto& entry = mix.execution->nodes[node_id];
+        if (entry.kind == MixNodeKind::track) track(static_cast<std::uint16_t>(entry.index));
+        else if (entry.kind == MixNodeKind::group) group(entry.index);
+        else master();
+    }
+};
+
+struct ReferenceWork {
+    MixNodeScratch& node;
+    bool realtime;
+    std::uint64_t callback, available_nanos;
+    std::span<const float> live_left, live_right;
+    std::uint16_t live_channel;
+    std::span<const float* const> inputs;
+    std::size_t input_offset;
+    std::span<StereoBlock> outputs, sources;
+    std::vector<std::uint16_t>& first;
+    std::vector<std::uint16_t>& active;
+    std::vector<std::uint16_t>& next;
+    std::vector<std::uint32_t>& voice;
+    std::vector<StereoBlock>& buses;
+    std::array<float, playback_block>& mono;
+    std::array<float, playback_block>& right;
+    std::array<float, playback_block>& edge_left;
+    std::array<float, playback_block>& edge_right;
+    std::array<float, playback_block>& send_left;
+    std::array<float, playback_block>& send_right;
+    std::array<float, playback_block>& dry_left;
+    std::array<float, playback_block>& dry_right;
+
+    ReferenceWork(MixScratch& context, MixWorkspace& workspace)
+        : node(workspace.workers[0]), realtime(context.realtime), callback(context.callback),
+          available_nanos(context.available_nanos), live_left(context.live_left), live_right(context.live_right),
+          live_channel(context.live_channel), inputs(context.inputs), input_offset(context.input_offset),
+          outputs(context.outputs), sources(context.sources), first(workspace.first), active(workspace.active),
+          next(workspace.next), voice(workspace.voice), buses(workspace.buses), mono(node.mono), right(node.right),
+          edge_left(node.edge_left), edge_right(node.edge_right), send_left(node.send_left), send_right(node.send_right),
+          dry_left(node.dry_left), dry_right(node.dry_right) {
+        node.deadline = context.deadline;
+    }
+};
+
+struct ParallelMixContext {
+    const PlaybackPlan* plan;
+    const MixPlan* mix;
+    MixScratch* scratch;
+    MixWorkspace* workspace;
+    std::uint64_t first, last;
+    std::span<float> left, right;
+    std::span<StereoLevel> peaks;
+    const MixRamp* ramp;
+    EffectTap* tap;
+};
+
+void run_parallel_node(void* raw, unsigned worker, std::uint32_t index) noexcept {
+    auto& context = *static_cast<ParallelMixContext*>(raw);
+    auto& workspace = *context.workspace;
+    const auto scratch = worker < workspace.workers.size() ? worker : 0;
+    CompiledMix<true> executor(*context.plan, *context.mix, *context.scratch, workspace,
+        workspace.workers[scratch], context.first, context.last, context.left, context.right,
+        context.peaks, *context.ramp, context.tap, index);
+    executor.execute_node(index);
+    workspace.node_valid[index] = executor.timing_valid ? 1 : 0;
+}
+
+// Stage 2 threshold from measured crossover: one to three active tracks stay serial, four or more
+// active track nodes use the scheduler. The pool still participates when its worker slot is the
+// calling thread alone, so the contribution/sum path is exercised for every worker count.
+bool should_schedule_parallel(const MixWorkspace& workspace, const MixPool& pool) noexcept {
+    (void)pool;
+    return workspace.active_count >= 4;
+}
+
+bool mix_stereo_compiled(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
+                         std::span<float> right, MixScratch& workspace_context, std::span<StereoLevel> peaks,
+                         const MixRamp& ramp, EffectTap* tap, MixPool* pool) noexcept {
+    const ScopedSubnormalGuard subnormal_guard;
+    std::ranges::fill(left, 0.0f);
+    std::ranges::fill(right, 0.0f);
+    const auto end = plan.frames + mix.latency;
+    if (first >= end) return true;
+    if (!mix.workspace) return true;
+    auto& workspace = *mix.workspace;
+    struct ProcessorBlock {
+        const PlaybackPlan& source;
+        explicit ProcessorBlock(const PlaybackPlan& schedule) noexcept : source(schedule) {
+            for (const auto& track : source.processors) track.lane->begin_block();
+            for (const auto& lane : source.effect_lanes) lane->begin_block();
+        }
+        ~ProcessorBlock() {
+            for (const auto& track : source.processors) track.lane->end_block();
+            for (const auto& lane : source.effect_lanes) lane->end_block();
+        }
+    } processor_block(plan);
+    if (workspace_context.available_nanos)
+        for (const auto& load : mix.loads) load->begin(workspace_context.callback, workspace_context.available_nanos);
+    const auto last = first + std::min<std::uint64_t>(left.size(), end - first);
+    if (pool && pool->workers() <= workspace.workers.size()) {
+        CompiledMix<true> preparation{plan, mix, workspace_context, workspace, workspace.workers[0], first, last,
+                                      left, right, peaks, ramp, tap};
+        preparation.prepare();
+        if (should_schedule_parallel(workspace, *pool)) {
+            ParallelMixContext context{&plan, &mix, &workspace_context, &workspace, first, last, left, right,
+                                       peaks, &ramp, tap};
+            if (pool->run(*mix.execution, workspace.node_active, &context, run_parallel_node)) {
+                bool valid = true;
+                for (std::size_t i = 0; i < workspace.node_valid.size(); ++i)
+                    if (workspace.node_active[i] && !workspace.node_valid[i]) {
+                        valid = false;
+                        break;
+                    }
+                if (!valid) {
+                    std::ranges::fill(left, 0.0f);
+                    std::ranges::fill(right, 0.0f);
+                }
+                return valid;
+            }
+        } else {
+            CompiledMix<false> serial{plan, mix, workspace_context, workspace, workspace.workers[0], first, last,
+                                      left, right, peaks, ramp, tap};
+            return serial.run_serial();
+        }
+    }
+    CompiledMix<false> run{plan, mix, workspace_context, workspace, workspace.workers[0], first, last,
+                           left, right, peaks, ramp, tap};
+    run.prepare();
+    return run.run_serial();
+}
+
 } // namespace
 
 bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
                 std::span<float> right, MixScratch& work, std::span<StereoLevel> peaks, const MixRamp& ramp,
-                EffectTap* tap) noexcept {
-    return mix_stereo_impl<false>(plan, mix, first, left, right, work, peaks, ramp, tap, nullptr);
+                EffectTap* tap, MixPool* pool) noexcept {
+    return mix_stereo_compiled(plan, mix, first, left, right, work, peaks, ramp, tap, pool);
+}
+
+bool mix_stereo_reference(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
+                          std::span<float> right, MixScratch& work, std::span<StereoLevel> peaks, const MixRamp& ramp,
+                          EffectTap* tap) noexcept {
+    if (!mix.workspace) return false;
+    ReferenceWork legacy(work, *mix.workspace);
+    return mix_stereo_reference_impl<false>(plan, mix, first, left, right, legacy, peaks, ramp, tap, nullptr);
 }
 
 bool mix_stereo_profiled(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
                          std::span<float> right, MixScratch& work, MixProfile& profile,
                          std::span<StereoLevel> peaks, const MixRamp& ramp, EffectTap* tap) noexcept {
-    return mix_stereo_impl<true>(plan, mix, first, left, right, work, peaks, ramp, tap, &profile);
+    if (!mix.workspace) return false;
+    ReferenceWork legacy(work, *mix.workspace);
+    return mix_stereo_reference_impl<true>(plan, mix, first, left, right, legacy, peaks, ramp, tap, &profile);
 }
+
 
 Tick playback_tick(const PlaybackPlan& plan, std::uint64_t frame) noexcept {
     if (frame >= plan.frames) return plan.length;
