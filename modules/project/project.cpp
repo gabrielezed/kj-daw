@@ -171,6 +171,11 @@ const Send* find_send(const Track& track, GroupId destination) noexcept {
     return found == track.sends.end() ? nullptr : &*found;
 }
 
+const KeptAudio* find_kept_audio(const Project& project, VariantId variant) noexcept {
+    const auto found = std::ranges::find(project.kept_audio, variant, &KeptAudio::variant);
+    return found == project.kept_audio.end() ? nullptr : &*found;
+}
+
 bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
     const auto bound = [id](const DeviceState& state) {
         return std::ranges::find(state.audio_bindings, id, &DeviceAudioBinding::asset) != state.audio_bindings.end();
@@ -178,7 +183,8 @@ bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
     const auto chain = [&](const std::vector<Insert>& inserts) {
         return std::ranges::any_of(inserts, [&](const Insert& insert) { return bound(insert.state); });
     };
-    return std::ranges::any_of(project.sounds, [&](const SoundPart& sound) {
+    return std::ranges::find(project.kept_audio, id, &KeptAudio::asset) != project.kept_audio.end() ||
+           std::ranges::any_of(project.sounds, [&](const SoundPart& sound) {
                return std::ranges::any_of(sound.versions, [&](const SoundVersion& version) {
                    return std::ranges::binary_search(version.content.facts().assets, id.value); });
            }) || std::ranges::any_of(project.parts, [&](const Part& part) {
@@ -869,6 +875,14 @@ void validate(const Project& project) {
         require(valid_name(variant.name) && variant.colour <= 0xffffff, "Invalid variant name or colour");
         variants.emplace(variant.id, false);
     }
+    const KeptAudio* prior_kept{};
+    for (const auto& kept : project.kept_audio) {
+        require(!prior_kept || prior_kept->variant < kept.variant, "A variant keeps one audio, in the order of the variants");
+        require(!kept.variant.value || variants.contains(kept.variant), "Audio is kept for a variant that does not exist");
+        require(find_asset(project, kept.asset) != nullptr, "The kept audio of a variant is an asset of the project. variants.forget-audio lets it go");
+        require(kept.time <= max_entity_id, "Invalid time of kept audio");
+        prior_kept = &kept;
+    }
     const auto known = [&](VariantId id) {
         if (!id.value) return true;
         const auto found = variants.find(id);
@@ -891,13 +905,13 @@ void validate(const Project& project) {
     std::size_t waiting{};
     for (const auto& part : project.parts) {
         check_id(part.id);
-        require(track_ids.contains(part.track.value), "A part needs a track of the project");
+        const bool row = part.track == pattern_row;
+        require(row || track_ids.contains(part.track.value), "A part needs a track of the project");
         require(valid_range(part.start, part.length, max_tick), "Invalid part range");
         require(!prior_part || prior_part->track < part.track || (prior_part->track == part.track && prior_part->end() <= part.start),
                 "Parts must be ordered and must not overlap");
         prior_part = &part;
         check_versions(part.active, part.versions);
-        const auto& owner = *std::ranges::find(project.tracks, part.track, &Track::id);
         for (const auto& version : part.versions) {
             ++waiting;
             std::unordered_set<std::uint64_t> own;
@@ -908,6 +922,17 @@ void validate(const Project& project) {
                 require(own.insert(id.value).second, "Duplicate entity ID in a version");
             };
             const auto inside = [&](Tick start) { return start >= part.start && start < part.end(); };
+            for (const auto& placement : version.content.placements) {
+                check_own(placement.id);
+                const auto* pattern = find_pattern(project, placement.pattern);
+                require(row && pattern && valid_range(placement.start, pattern->length, max_tick) && inside(placement.start),
+                        "A version of the pattern row places patterns of the project inside its part");
+            }
+            if (row) {
+                require(version.content == PartContent{{}, {}, {}, {}, version.content.placements}, "The pattern row holds only patterns");
+                continue;
+            }
+            const auto& owner = *std::ranges::find(project.tracks, part.track, &Track::id);
             SourceId prior_source{};
             for (const auto& source : version.content.sources) check_source(source, prior_source, check_own);
             for (const auto& clip : version.content.clips) {

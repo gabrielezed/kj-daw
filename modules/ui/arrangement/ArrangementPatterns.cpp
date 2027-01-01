@@ -26,6 +26,9 @@ void Arrangement::paint_patterns(juce::Graphics& g, const Palette& palette) cons
         if (uses[pattern->id] > 1) label += "  [Linked]";
         text(g, label, area.toNearestInt().reduced(6, 2), palette.ink, 12, true);
     }
+    for (const auto& part : project.parts)
+        if (part.track == pattern_row && stands_alone(project, part))
+            paint_part(g, palette, part, static_cast<float>(y + pattern_height) - 2.0f, row_switch(part));
     if (project.pattern_placements.empty())
         text(g, "Double-click to place the selected pattern", {10, y, 300, pattern_height}, palette.muted, 11);
 }

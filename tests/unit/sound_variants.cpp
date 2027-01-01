@@ -198,7 +198,7 @@ TEST_CASE("Sounds that wait survive a save and share what is equal", "[unit][var
     song.run("variants.try-sound " + song.track + " \"Third\"");
     song.run("automation.set " + song.track + " " + song.delay + " \"mix\" 0:10%,960:50%");
     const auto text = saved(song.project());
-    CHECK(text.starts_with("KJ-PROJECT 38\n"));
+    CHECK(text.starts_with("KJ-PROJECT 40\n"));
     const auto again = loaded(text);
     CHECK(again == song.project());
     CHECK(saved(again) == text);
@@ -210,7 +210,7 @@ TEST_CASE("Sounds that wait survive a save and share what is equal", "[unit][var
         copy.replace(at, from.size(), to);
         return copy;
     };
-    CHECK_THROWS_AS(loaded(damaged("KJ-PROJECT 38", "KJ-PROJECT 36")), Error);
+    CHECK_THROWS_AS(loaded(damaged("KJ-PROJECT 40", "KJ-PROJECT 36")), Error);
     CHECK_THROWS_AS(loaded(damaged("\nsound-version 0\n", "\nsound-version 9999\n")), Error);
     CHECK_THROWS_AS(loaded(damaged("\nsound-version 0\n", "\nsound-version 0\nsame-insert 9999 0\n")), Error);
     CHECK_THROWS_AS(loaded(damaged("\nsound-mixer ", "\nsound-mixer 0 0 0 0\nsound-mixer ")), Error);

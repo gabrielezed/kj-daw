@@ -1,4 +1,5 @@
 #include <kj/rendered_audio.hpp>
+#include <kj/song_versions.hpp>
 
 #include <algorithm>
 
@@ -14,8 +15,7 @@ const std::string* channel_name(const Project& project, std::uint64_t channel) {
     return group != project.groups.end() ? &group->name : nullptr;
 }
 
-std::string rendered_name(std::string name) {
-    constexpr std::string_view suffix = " (rendered)";
+std::string rendered_name(std::string name, std::string_view suffix = " (rendered)") {
     if (valid_name(name + std::string(suffix))) return name + std::string(suffix);
     // Shortens a long name to whole characters.
     do {
@@ -31,9 +31,31 @@ RenderPlacement checked_placement(const Project& project, RenderPlacement placem
     const auto* name = channel_name(project, placement.channel);
     if (!name) throw Error(ErrorCode::missing, "The track or group does not exist");
     if (placement.mute_original && !placement.channel) throw Error(ErrorCode::invalid, "The master cannot be muted by its own render");
+    if (placement.keep) {
+        if (placement.channel || placement.before_effects || placement.mute_original)
+            throw Error(ErrorCode::invalid, "The kept audio of a version is the whole song, after the master");
+        placement.place = false;
+        const auto variant = std::ranges::find(project.part_variants, *placement.keep, &PartVariant::id);
+        if (placement.keep->value && variant == project.part_variants.end()) throw Error(ErrorCode::missing, "Unknown variant " + std::to_string(placement.keep->value));
+        if (placement.name.empty()) placement.name = rendered_name(placement.keep->value ? variant->name : "Original", " (kept)");
+    }
     if (placement.name.empty()) placement.name = rendered_name(*name);
     if (!valid_name(placement.name)) throw Error(ErrorCode::invalid, "Invalid audio asset name");
     return placement;
+}
+
+Project song_to_keep(const Project& project, VariantId variant, const DeviceCatalog& devices) {
+    return !variant.value && song_versions(project).empty() ? project : song_with_version(project, variant, devices);
+}
+
+std::vector<Command> forget_commands(const Project& project, VariantId variant) {
+    const auto* kept = find_kept_audio(project, variant);
+    if (!kept) throw Error(ErrorCode::missing, "This variant keeps no audio");
+    std::vector<Command> commands{ForgetAudio{variant}};
+    auto rest = project;
+    std::erase_if(rest.kept_audio, [&](const KeptAudio& each) { return each.variant == variant; });
+    if (!uses_audio_asset(rest, kept->asset)) commands.emplace_back(RemoveAudioAsset{kept->asset});
+    return commands;
 }
 
 std::vector<Command> placement_commands(const Project& current, const Project& rendered, const RenderPlacement& placement,
@@ -47,6 +69,13 @@ std::vector<Command> placement_commands(const Project& current, const Project& r
     const bool track = placement.channel && original != current.tracks.end();
     const auto frames = content->metadata().frames;
     std::vector<Command> commands{AdmitAudioAsset{placement.name, std::move(content)}};
+    if (placement.keep) {
+        if (placement.keep->value && std::ranges::find(current.part_variants, *placement.keep, &PartVariant::id) == current.part_variants.end())
+            throw Error(ErrorCode::conflict, "The variant was removed during the render, so nothing was kept");
+        if (find_kept_audio(current, *placement.keep)) std::ranges::move(forget_commands(current, *placement.keep), std::back_inserter(commands));
+        commands.emplace_back(KeepAudio{*placement.keep, {current.next_asset_id}, placement.time});
+        return commands;
+    }
     if (placement.place) {
         const TrackId added{current.next_id};
         commands.emplace_back(AddTrack{placement.name});

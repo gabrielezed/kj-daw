@@ -422,6 +422,7 @@ struct PartContent {
     std::vector<MidiClip> clips{};
     std::vector<AudioRegion> regions{};
     std::vector<Automation> automation{};
+    std::vector<PatternPlacement> placements{}; // Only in the pattern row, where nothing else is.
     bool operator==(const PartContent&) const = default;
 };
 struct PartVersion {
@@ -429,7 +430,9 @@ struct PartVersion {
     PartContent content{};
     bool operator==(const PartVersion&) const = default;
 };
-// One track over [start, start + length). The parts of a track never overlap.
+// The pattern placements of the song are a row of their own, because a pattern plays several tracks (ADR-135).
+inline constexpr TrackId pattern_row{};
+// One track, or the pattern row, over [start, start + length). The parts of a track never overlap.
 struct Part {
     PartId id;
     TrackId track;
@@ -491,6 +494,13 @@ struct SoundPart {
     std::vector<SoundVersion> versions{}; // The others, ordered by variant. Original is one of them or active.
     bool operator==(const SoundPart&) const = default;
 };
+// ADR-134: a render of the whole song in one version, kept to hear it when its plug-ins are gone.
+struct KeptAudio {
+    VariantId variant; // Zero is Original.
+    AudioAssetId asset;
+    std::uint64_t time{}; // When it was rendered, in seconds since 1970. Zero when unknown.
+    bool operator==(const KeptAudio&) const = default;
+};
 inline constexpr std::size_t max_waiting_sound_records = 1'000'000;
 inline constexpr std::size_t max_waiting_sound_bytes = 64 * 1024 * 1024; // Opaque plug-in state, equal states once.
 
@@ -521,6 +531,7 @@ struct Project {
     std::vector<Part> parts{};                // Ordered by track, then start.
     std::vector<SoundPart> sounds{};          // Ordered by channel, the master first.
     std::vector<SavedScript> scripts{};       // Ordered by ID.
+    std::vector<KeptAudio> kept_audio{};      // Ordered by variant, one for each.
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
@@ -589,6 +600,7 @@ struct TrackAudibility {
 std::vector<TrackAudibility> track_audibility(const Project&); // In the order of the tracks.
 // The track's send to this group, or null.
 const Send* find_send(const Track&, GroupId) noexcept;
+const KeptAudio* find_kept_audio(const Project&, VariantId) noexcept;
 bool uses_audio_asset(const Project&, AudioAssetId) noexcept;
 // The sound that a channel has now. Throws for a channel that does not exist.
 SoundContent sound_of(const Project&, std::uint64_t channel);
