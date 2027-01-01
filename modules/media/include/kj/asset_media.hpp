@@ -47,8 +47,11 @@ public:
                                                         const AudioAssetMetadata&);
     // Loads distinct recordings from the first folder that has them, a few at a time. Leaves the failures in the entries.
     static void load_all(std::span<AssetLoad>, std::span<const std::filesystem::path> folders);
-    // Encodes rendered interleaved samples as a 32-bit float WAV asset, for example glued items.
-    static std::shared_ptr<const AudioAssetContent> create(unsigned rate, unsigned channels, std::span<const float> interleaved);
+    // Encodes rendered interleaved samples as a WAV asset, for example glued items. 24 bits take a quarter less space and
+    // hold nothing above full scale.
+    enum class Encoding { float32, pcm24 };
+    static std::shared_ptr<const AudioAssetContent> create(unsigned rate, unsigned channels, std::span<const float> interleaved,
+                                                           Encoding encoding = Encoding::float32);
 private:
     friend class StagedAudioImport;
     static std::shared_ptr<const AudioAssetContent> admit(std::vector<std::uint8_t> bytes, const AudioAssetMetadata*, std::optional<bool> to_disk = {});

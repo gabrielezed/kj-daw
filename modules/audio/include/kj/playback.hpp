@@ -3,6 +3,7 @@
 #include <kj/disk_playback.hpp>
 #include <kj/device_load.hpp>
 #include <kj/frame_range.hpp>
+#include <kj/mix_execution.hpp>
 #include <kj/project.hpp>
 #include <kj/processor_domain.hpp>
 #include <kj/render_limits.hpp>
@@ -56,6 +57,7 @@ struct LiveHealth {
 };
 
 struct ProcessorLane;
+struct MixWorkspace;
 
 // A live slot keeps its terminal state across schedule replacement. Offline and
 // audition plans do not borrow live health or influence its counters.
@@ -424,6 +426,10 @@ struct MixPlan {
     // Empty without keys and folders: channels then run in order, followed by the groups.
     std::vector<std::size_t> order{};
     std::vector<std::shared_ptr<LoadMeter>> loads{}; // ADR-103: only of a live mix.
+    // Compiled with the mix off the callback: dependencies, predecessor counts and ordered sums.
+    std::shared_ptr<const MixExecution> execution{};
+    // Plan-sized runtime arrays, sum blocks and per-worker scratch allocated in prepare_mix.
+    std::shared_ptr<MixWorkspace> workspace{};
 };
 
 // True when both mixes delay the same edges by the same amounts, so delay state can carry over.
@@ -437,18 +443,8 @@ struct MixScratch {
     std::uint64_t callback{}, available_nanos{};
     // Every overlapping occurrence occupies at least one frame in this block.
     static constexpr auto block_occurrences = playback_max_simultaneous * playback_block;
-    std::array<std::uint16_t, playback_max_tracks> first, active;
-    std::array<std::uint16_t, block_occurrences> next;
-    std::array<std::uint32_t, block_occurrences> voice;
-    std::array<float, playback_block> mono, right;
-    std::array<float, playback_block> edge_left, edge_right, send_left, send_right, dry_left, dry_right;
     // Besides the events of the block: one value per control and one end per held note when a schedule takes over.
     static constexpr std::size_t event_capacity = 576, control_capacity = 128, held_capacity = playback_max_simultaneous;
-    std::array<ProcessorEvent, event_capacity> events;
-    // One point per grid frame of a block, and one where a device starts, for as many lanes as an instrument has parameters.
-    std::array<ProcessorParameter, device_max_parameters * (playback_block / parameter_point_frames + 1)> parameters;
-    using Bus = StereoBlock;
-    std::array<Bus, max_groups> buses;
     // Offline capture: when set, they receive every channel and then every group, numbered as in KeyFeed::source, and
     // the master in an optional last entry. Both are read before delay compensation. Live playback leaves them empty.
     // Monitor calls only. Supplied before inserts and the track fader.
@@ -572,9 +568,19 @@ void process_playback(const PlaybackPlan&, std::uint64_t first, std::span<float>
 // continues until plan.frames + D. Callers that want the arrangement at T start from T and
 // discard the first D frames. Returns false, with a silent block, when a processor reports a
 // latency change; the plan's compensation is then invalid and the caller must stop or abort.
+class MixPool;
 bool mix_stereo(const PlaybackPlan&, const MixPlan&, std::uint64_t first, std::span<float> left,
                 std::span<float> right, MixScratch&, std::span<StereoLevel> peaks = {},
-                const MixRamp& ramp = {}, EffectTap* tap = nullptr) noexcept;
+                const MixRamp& ramp = {}, EffectTap* tap = nullptr, MixPool* pool = nullptr) noexcept;
+// The original serial mix, kept in the build as the bit-exact reference for ENGINE-001 tests.
+bool mix_stereo_reference(const PlaybackPlan&, const MixPlan&, std::uint64_t first, std::span<float> left,
+                          std::span<float> right, MixScratch&, std::span<StereoLevel> peaks = {},
+                          const MixRamp& ramp = {}, EffectTap* tap = nullptr) noexcept;
+// Worker scratch in the workspace is sized for this many participants (calling thread included).
+// Call off the audio callback before publishing or scheduling the mix.
+void prepare_mix_workers(MixPlan&, unsigned workers);
+// Bytes allocated by the plan's workspace and its current worker scratches.
+std::size_t mix_workspace_bytes(const MixPlan&) noexcept;
 Tick playback_tick(const PlaybackPlan&, std::uint64_t frame) noexcept;
 
 } // namespace kj

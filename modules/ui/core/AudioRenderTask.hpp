@@ -52,7 +52,9 @@ struct AudioRenderTask {
                 total.store(progress.total, std::memory_order_relaxed);
                 completed.store(progress.completed, std::memory_order_relaxed);
             });
-            outcome.content = AssetMedia::create(outcome.audio.sample_rate, outcome.audio.channels, outcome.audio.samples);
+            outcome.content = AssetMedia::create(outcome.audio.sample_rate, outcome.audio.channels, outcome.audio.samples,
+                // A kept mix is for listening, so it takes less space when that loses nothing above full scale.
+                placement.keep && outcome.audio.peak <= 1.0 ? AssetMedia::Encoding::pcm24 : AssetMedia::Encoding::float32);
             outcome.audio.samples = {};
         } catch (const AudioCancelled&) {
             outcome.state = State::cancelled;

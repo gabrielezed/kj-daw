@@ -1822,6 +1822,32 @@ bool Workspace::verify_production(const juce::File& folder) {
                     roll.show_control({});
                     while (state.view.revision > revision && !state.selection.editing(*state.view.project).source->notes.empty()) dispatch(undo);
                 }
+                {
+                    // #224: Piano Roll key check marks notes sounding outside the chosen key in both themes.
+                    const bool was_dark = dark;
+                    state.commit({AddNote{focus, {{0}, {ticks_per_quarter}, 69, 100}},
+                                  AddNote{focus, {{ticks_per_quarter}, {ticks_per_quarter}, 66, 100}},
+                                  AddNote{focus, {{2 * ticks_per_quarter}, {ticks_per_quarter / 4}, 61, 100}}});
+                    key_tonic.setSelectedId(11, juce::sendNotificationSync); // Key A
+                    key_scale.setSelectedId(2, juce::sendNotificationSync);  // Minor
+                    require(roll.key_check.active(), "Piano Roll key check did not activate");
+                    const auto check_a4 = roll.key_check.check(69);
+                    const auto check_fs4 = roll.key_check.check(66);
+                    require(check_a4.has_value() && check_a4->in_key, "A4 should be inside A minor");
+                    require(check_fs4.has_value() && !check_fs4->in_key, "F#4 should be marked outside A minor");
+                    dark = true;
+                    change_theme();
+                    require(image(*this, run.getChildFile("piano-key-check-dark.png"), 2), "Piano Roll key check dark capture failed");
+                    dark = false;
+                    change_theme();
+                    require(image(*this, run.getChildFile("piano-key-check-light.png"), 2), "Piano Roll key check light capture failed");
+                    dark = was_dark;
+                    change_theme();
+                    key_tonic.setSelectedId(1, juce::sendNotificationSync); // Off
+                    require(!roll.key_check.active(), "Piano Roll key check did not turn off");
+                    dispatch(undo);
+                    require(state.selection.editing(*state.view.project).source->notes.empty(), "Piano Roll key check undo did not remove test notes");
+                }
                 dispatch(piano_view);
                 require(!roll.isVisible() && mixer.isVisible(), "Closing the Piano Roll did not restore the mixer");
                 state.selection.choose(drums, {}, false);
@@ -3317,12 +3343,26 @@ bool Workspace::verify(const juce::File& folder) {
             // as unsaved changes and a new variant starts from it.
             require(keyPressed(juce::KeyPress('v', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&
                     versions_window && versions_panel, "Ctrl+Alt+V did not open Versions");
+            const auto before_names = versions_panel->visible_checkpoints(); // What KJ kept by itself.
             versions_panel->type("Arranged");
             versions_panel->save_checkpoint("Arranged");
-            require(versions_panel->visible_checkpoints() == 1, "Saving a checkpoint did not list it");
+            require(before_names >= 1 && versions_panel->selected()->name == "Arranged", "Saving a checkpoint did not list it");
+            auto named = versions_panel->visible_checkpoints();
             state.commit({AddTrack{"Version extra"}});
             require(keyPressed(juce::KeyPress('s', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&
-                    versions_panel->visible_checkpoints() == 2, "Ctrl+Alt+S did not add a checkpoint");
+                    versions_panel->visible_checkpoints() == named + 1, "Ctrl+Alt+S did not add a checkpoint");
+            // A moment of work that is not saved is listed, and opening it stores it.
+            state.commit({AddTrack{"Held"}});
+            state.hold_moment(Moment::interval, "While working");
+            state.commit({AddTrack{"After"}});
+            require(versions_panel->visible_checkpoints() == named + 2, "A moment that waits is not listed");
+            versions_panel->select(0);
+            versions_panel->open_version(versions_panel->selected()->id);
+            require(state.view.project->tracks.back().name == "Held" && state.waiting_moments().empty(), "A moment that waits did not open");
+            for (int edit = 0; edit < 3; ++edit) dispatch(undo);
+            require(state.view.project->tracks.back().name == "Version extra", "Undo did not return from a moment");
+            versions_panel->save_checkpoint("Back");
+            named += 3;
             // #280: a panel of the workspace, so that closing it can never minimise KJ.
             require(versions_window->getParentComponent() == this && !versions_window->isOnDesktop(), "Versions is a window of the system");
             auto* list = control<juce::ListBox>(*versions_window, "Checkpoints of this variant, newest first");
@@ -3335,12 +3375,13 @@ bool Workspace::verify(const juce::File& folder) {
             // The ID counters stay raised, so that new entities never reuse an ID of the version that was open.
             require(state.writer()->holds(older, *state.view.project) && state.dirty() && state.writer(),
                     "Opening a version did not restore it as unsaved changes");
-            require(versions_panel->visible_checkpoints() == 2, "Opening an unchanged state added a checkpoint");
+            require(versions_panel->visible_checkpoints() == named + 1, "Opening an unchanged state added a checkpoint");
             const auto opened = older;
+            const auto total = state.writer()->versions().checkpoints.size();
             versions_panel->type("Sparse");
             versions_panel->new_variant("Sparse", {});
             const auto stored = state.writer()->versions();
-            require(stored.current == "Sparse" && stored.variants.size() == 2 && stored.checkpoints.size() == 2 &&
+            require(stored.current == "Sparse" && stored.variants.size() == 2 && stored.checkpoints.size() == total &&
                     stored.variants.back().head == opened, "A new variant did not start from the open version");
             require(image(*versions_window, run.getChildFile("versions.png"), 1.0f), "Cannot capture Versions");
             // HISTORY-006: the switch is one undo step in the same session.
@@ -3499,6 +3540,94 @@ bool Workspace::verify(const juce::File& folder) {
             arrangement.automation = automation;
         }
         {
+            // VARIANT-002 (ADR-135): a section of the SECTIONS lane has the switch for every track and the pattern row.
+            const auto before = state.view.project;
+            const auto view = std::exchange(arrangement.timeline, Timeline{});
+            const TrackId bass{state.commit({AddTrack{"Bass line"}}).front()}, drums{state.commit({AddTrack{"Drum line"}}).front()},
+                empty{state.commit({AddTrack{"Empty"}}).front()};
+            state.commit({AddClip{bass, "Bass", {0}, {15360}}, AddClip{drums, "Fill", {7680}, {7680}}});
+            const PatternId beat{state.commit({AddPattern{"Beat", {3840}}}).front()};
+            state.commit({AddPatternLane{beat, drums, "Kick"}, PlacePattern{beat, {7680}}});
+            const MarkerId drop{state.commit({AddMarker{"Drop", {7680}, {7680}}}).front()};
+            const auto marker = [&]() -> const Marker& { return *std::ranges::find(state.view.project->markers, drop, &Marker::id); };
+            const auto choice = [&] { return section_choice(*state.view.project, place_of(marker())); };
+            const auto key = [&](char value, int modifiers = 0) { return keyPressed(juce::KeyPress(value, modifiers, 0)); };
+            const auto press = [&](juce::Point<int> at) {
+                arrangement.mouseDown(mouse(arrangement, at));
+                arrangement.mouseUp(mouse(arrangement, at));
+            };
+            arrangement.time_selection.reset();
+            state.selection.pattern = beat;
+            state.publish();
+            const auto plus = arrangement.section_plus(marker());
+            require(plus && !arrangement.section_switch(marker()), "A section with one version does not show only a plus");
+            press(plus->getCentre());
+            const auto place = arrangement.section_switch(marker());
+            require(place && state.view.project->part_variants.back().name == "Drop 2" && choice().active == state.view.project->part_variants.back().id,
+                    "The plus did not try a variant of the section");
+            require(marker().start == Tick{7680} && state.view.project->parts.size() == state.view.project->tracks.size() + 1,
+                    "The variant of the section does not cover every track and the pattern row");
+            const auto variant = *choice().active;
+            require(state.selection.pattern != beat && state.view.project->pattern_placements.back().pattern == state.selection.pattern,
+                    "The Channel Rack still shows the pattern of Original");
+            const auto shown = [&](TrackId id) {
+                return std::ranges::count_if(state.view.project->parts, [&](const Part& part) { return part.track == id && stands_alone(*state.view.project, part); });
+            };
+            require(!shown(bass) && !shown(drums) && !shown(pattern_row), "The tracks repeat the switch of the section");
+            const auto fill = std::ranges::find(state.view.project->tracks, drums, &Track::id)->clips.front().id;
+            state.commit({RemoveClip{fill}});
+            require(image(*this, run.getChildFile("section-variant.png"), 1.0f), "Cannot capture a section with a variant");
+            press({place->getX() + 4, place->getCentreY()});
+            require(choice().active == VariantId{} && state.selection.pattern == beat &&
+                        std::ranges::find(state.view.project->tracks, drums, &Track::id)->clips.size() == 1, "The arrow did not choose Original for the section");
+            require(key('t') && choice().active == variant && key('t', juce::ModifierKeys::shiftModifier) && !choice().active->value,
+                    "T and Shift+T did not switch the section");
+            // One track goes its own way.
+            arrangement.choose_variant({{drums}, marker().start, marker().length}, variant);
+            require(!choice().active && shown(drums) && shown(bass) && !shown(empty), "The section does not show a mix with a switch on each track that plays");
+            require(image(*this, run.getChildFile("section-mix.png"), 1.0f), "Cannot capture a section that plays a mix");
+            const auto now = arrangement.section_switch(marker());
+            require(now.has_value(), "A section that plays a mix has no switch");
+            press({now->getX() + 4, now->getCentreY()});
+            press({now->getX() + 4, now->getCentreY()});
+            require(choice().active.has_value(), "The arrows do not leave the mix");
+            // A click on the section selects it, and V tries another variant of it.
+            press({arrangement.section_switch(marker())->getX() - 12, now->getCentreY()});
+            require(arrangement.time_selection && key('v') && choice().offered.size() == 3 && state.view.project->part_variants.back().name == "Drop 3",
+                    "V did not try a variant of the section that was clicked");
+            require(arrangement.variant_menu(place_of(marker())).getNumItems() >= 5, "The list of a section misses a variant or an action");
+            // The tray (ADR-136): the name opens a card for each version, and every button is an operation.
+            const auto middle = *arrangement.section_switch(marker());
+            press(middle.getCentre());
+            require(tray->isVisible() && tray->place() == place_of(marker()) && tray->versions().size() == 3, "The name of a variant did not open the versions");
+            const auto card = [&](std::size_t i) -> VariantTray::Card& { return *tray->versions()[i]; };
+            require(card(0).name == "Original" && card(1).name == "Drop 2" && card(2).heard && !card(0).heard, "The cards do not show what plays");
+            require(card(1).words.contains("-1 ") || card(1).words == "Same as Original", "A card does not tell the difference from Original");
+            card(1).mouseMove(mouse(card(1), {60, 30}));
+            require(card(1).rename.isVisible() && card(1).away.isVisible() && card(1).compare.isVisible() && !card(2).rename.isVisible(),
+                    "The buttons do not come up on the card that is pointed at");
+            require(image(*this, run.getChildFile("versions-tray.png"), 1.0f), "Cannot capture the versions");
+            card(1).mouseUp(mouse(card(1), {60, 30}));
+            require(choice().active == variant && card(1).heard, "A click on a card did not choose the version");
+            require(card(1).colours().getNumItems() == static_cast<int>(ItemProperties::colours.size()), "A version has no choice of colour");
+            state.commit({SetVariantColour{variant, 0xd9534f}});
+            require(card(1).colour == juce::Colour(0xffd9534f), "The card does not show the colour of its version");
+            card(2).away.onClick();
+            require(tray->versions().size() == 2 && choice().active == variant && choice().away.size() == 1, "Put Away changed what plays or kept the card");
+            state.selection.choose(drums, {}, false);
+            const auto on_track = tray->place_in(VariantTray::Scope::track);
+            require(on_track && *on_track == whole_track(drums) && tray->place_in(VariantTray::Scope::part), "The section offers no track and no part");
+            hear_original('o');
+            require(heard_original && card(0).heard && !card(1).heard, "The lamp does not follow Original while it is heard");
+            stop_original();
+            press(middle.getCentre());
+            require(!tray->isVisible(), "A second click on the name did not close the versions");
+            state.selection.pattern = {};
+            arrangement.time_selection.reset();
+            while (state.view.project->tracks != before->tracks || !state.view.project->parts.empty() || state.view.project->markers != before->markers) dispatch(undo);
+            arrangement.timeline = view;
+        }
+        {
             // VARIANT-002 (ADR-128): each strip, the master and the whole mix have the switch for their sound.
             const auto before = state.view.project;
             if (!show_mixer) dispatch(mixer_view);
@@ -3577,8 +3706,38 @@ bool Workspace::verify(const juce::File& folder) {
             require(track().mix.gain == -900 && state.view.project->master_gain == -100, "The next arrow did not change the whole mix");
             mixer.choose_sound(voice.value, sound);
             require(!sound_choice(*state.view.project, std::nullopt).active && whole->several(), "A mix of several variants takes the name of one");
-            require(mixer.sound_menu(std::nullopt, sound_choice(*state.view.project, std::nullopt)).getNumItems() == 5, "The list of the mix misses a variant or an action");
+            require(mixer.sound_menu(std::nullopt, sound_choice(*state.view.project, std::nullopt)).getNumItems() == 6, "The list of the mix misses a variant or an action");
             require(image(*this, run.getChildFile("mixer-sounds.png"), 1.0f), "Cannot capture the sounds in the mixer");
+            {
+                // VARIANT-004 (ADR-133): a change goes to the other version, and a value that was chosen there stays until its lamp is lit.
+                const auto start = state.view.project;
+                const auto other = [&] { return *sound_in_version(*state.view.project, voice.value, {}); };
+                state.commit({SelectSound{{voice.value}, {}}}); // A step of its own, so that the undo steps below return to the start.
+                state.commit({SetTrackGain{voice, -700}});
+                mixer.choose_sound(voice.value, sound);
+                state.commit({SetTrackGain{voice, -500}});
+                state.commit({SetTrackPan{voice, 250}});
+                mixer.send_changes(voice.value);
+                require(send_window && send_panel && send_panel->visible_rows().size() == 4, "Send Changes does not list the changes");
+                const auto& rows = send_panel->visible_rows();
+                juce::String shown;
+                for (std::size_t i = 0; i < rows.size(); ++i) shown << "\n" << rows[i].name << " = " << rows[i].value << (send_panel->is_lit(i) ? " lit" : "");
+                require(rows[0].name == "Pan" && rows[0].value == "center  to  R 25.0" && send_panel->is_lit(0), "The last change is not first and lit");
+                require(rows[1].name == "Volume" && rows[1].value == "2.00 dB  to  -5.00 dB" && rows[2].name == "Original" && rows[2].value == "-7.00 dB" && rows[3].value == "-9.00 dB" &&
+                            !send_panel->is_lit(1) && !send_panel->is_lit(2), ("The own value of the other version is not shown:" + shown).toRawUTF8());
+                require(image(*send_window, run.getChildFile("send-changes.png"), 1.0f), "Cannot capture Send Changes");
+                control<juce::Button>(*send_panel, "Send")->onClick();
+                require(other().pan == 250 && other().gain == -700 && track().mix.gain == -500, "The change was not sent alone");
+                require(send_panel->visible_rows().size() == 3, "A change that was sent is still listed");
+                send_panel->toggle(1);
+                send_panel->submit();
+                require(other().gain == -500 && send_panel->visible_rows().size() == 2, "The own value did not give way when it was asked to");
+                dispatch(undo);
+                require(other().gain == -700 && other().pan == 250, "Send Changes is not one undo step");
+                send_window.reset();
+                send_panel = nullptr;
+                while (state.view.project->sounds != start->sounds || state.view.project->tracks != start->tracks) dispatch(undo);
+            }
             {
                 // VARIANT-004: the two mixes are rendered and heard side by side. Nothing in the project changes.
                 const auto revision = state.view.revision;
@@ -3623,6 +3782,34 @@ bool Workspace::verify(const juce::File& folder) {
                 while (state.view.project->tracks != song->tracks || state.view.project->sounds != song->sounds) dispatch(undo);
                 require(state.view.revision != revision, "The comparison test made no edit");
                 arrangement.time_selection = selected;
+            }
+            {
+                // ADR-134: the render of a version stays with the project, is heard alone and then beside what plays now.
+                const auto song = state.view.project;
+                const auto clip = state.commit({AddClip{voice, "Kept", {}, {1920}}}).front();
+                state.commit({AddNote{ClipId{clip}, {{0}, {960}, 60, 100}}});
+                const auto version = mixes.offered[1];
+                mixer.keep_audio(version);
+                require(export_busy && active_render, ("Keep Audio does not render: " + status.getText()).toRawUTF8());
+                export_job.join();
+                finish_audio_render(active_render); // No message loop runs here.
+                const auto* kept = find_kept_audio(*state.view.project, version);
+                require(kept && kept->time && state.view.project->tracks.size() == song->tracks.size(), ("The audio was not kept: " + status.getText()).toRawUTF8());
+                mixer.hear_kept(version);
+                auto* compare_now = control<juce::TextButton>(compare_bar, "Compare With Now");
+                require(comparison && sounding()->tracks.size() == 1 && compare_now && compare_now->isVisible(), "The kept audio does not play alone");
+                require(key('t') && comparison->heard == 1, "T leaves the only mix there is");
+                require(image(*this, run.getChildFile("kept-audio.png"), 1.0f), "Cannot capture the kept audio");
+                compare_now->onClick();
+                require(export_busy && active_compare, "What plays now is not rendered");
+                export_job.join();
+                finish_compare(active_compare);
+                require(comparison && sounding()->tracks.size() == 2 && comparison->task->mixes[1].lufs, ("The kept audio is not compared: " + status.getText()).toRawUTF8());
+                require(image(*this, run.getChildFile("kept-compare.png"), 1.0f), "Cannot capture the kept audio beside the song");
+                compare_bar.finish();
+                state.commit(forget_commands(*state.view.project, version), state.view.revision);
+                require(state.view.project->kept_audio.empty() && state.view.project->assets.size() == song->assets.size(), "The kept audio was not removed");
+                while (state.view.project->tracks != song->tracks || state.view.project->kept_audio != song->kept_audio || state.view.project->assets.size() != song->assets.size()) dispatch(undo);
             }
             {
                 // The smallest docked mixer has no line for it, so the switch takes the place of the output.

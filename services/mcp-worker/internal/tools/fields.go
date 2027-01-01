@@ -314,7 +314,7 @@ func encode(kind string, value any) string {
 			parts = append(parts, start+","+duration+","+pitch+","+velocity)
 		}
 		return strings.Join(parts, ";")
-	case kind == "channelIds" && value == "all":
+	case (kind == "channelIds" || kind == "trackIds") && value == "all":
 		return "all"
 	case kind == "automationPoints" || kind == "csv" || kind == "ids" || kind == "keys" || strings.HasSuffix(kind, "Ids"):
 		items, ok := value.([]any)
@@ -542,6 +542,8 @@ func describeField(f obj) string {
 		return "array of key strings"
 	case kind == "channelIds":
 		return `"all" or array of decimal channelId strings, "0" for the master`
+	case kind == "trackIds":
+		return `"all" or array of decimal trackId strings, "0" for the row of patterns`
 	case strings.HasSuffix(kind, "Ids"):
 		return "array of decimal " + strings.TrimSuffix(kind, "s") + " strings"
 	case kind == "integer" || kind == "tick" || kind == "offset" || kind == "limit" || kind == "u32" || kind == "i32" || kind == "u64":

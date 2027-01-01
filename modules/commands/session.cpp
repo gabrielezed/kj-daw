@@ -1,5 +1,6 @@
 #include <kj/item_instrument.hpp>
 #include <kj/session.hpp>
+#include <kj/sound_settings.hpp>
 #include "curve_cut.hpp"
 #include "part_versions.hpp"
 #include "sound_versions.hpp"
@@ -246,6 +247,10 @@ struct Apply {
         if (std::ranges::find(project.pattern_placements, cmd.pattern, &PatternPlacement::pattern) !=
             project.pattern_placements.end())
             throw Error(ErrorCode::invalid, "Remove the pattern's arrangement placements first");
+        for (const auto& part : project.parts)
+            for (const auto& [variant, content] : part.versions)
+                if (std::ranges::find(content.placements, cmd.pattern, &PatternPlacement::pattern) != content.placements.end())
+                    throw Error(ErrorCode::invalid, "A variant that is not playing uses this pattern. Remove its placements there or the variant first");
         erase(project.patterns, cmd.pattern);
     }
     void operator()(const AddPatternLane& cmd) {
@@ -272,24 +277,32 @@ struct Apply {
         else std::rotate(target, old, old + 1);
     }
     void operator()(const RemovePatternLane& cmd) { erase(get(project.patterns, cmd.pattern).lanes, cmd.lane); }
+    PatternPlacement& placed(PatternPlacementId id) {
+        const auto found = find(project.pattern_placements, id);
+        if (found == project.pattern_placements.end()) refuse_missing(project, id.value, "Entity does not exist");
+        return *found;
+    }
     void operator()(const PlacePattern& cmd) {
         get(project.patterns, cmd.pattern);
         project.pattern_placements.push_back({{allocate()}, cmd.pattern, cmd.start});
     }
     void operator()(const MovePatternPlacement& cmd) {
-        get(project.pattern_placements, cmd.placement).start = cmd.start;
+        placed(cmd.placement).start = cmd.start;
     }
     void operator()(const DuplicatePatternPlacement& cmd) {
-        const auto original = get(project.pattern_placements, cmd.placement).pattern;
+        const auto original = placed(cmd.placement).pattern;
         const PatternPlacementId id{allocate()};
         const auto pattern = cmd.independent ? clone_pattern(original) : original;
         project.pattern_placements.push_back({id, pattern, cmd.start});
     }
     void operator()(const MakePatternUnique& cmd) {
-        auto& placement = get(project.pattern_placements, cmd.placement);
+        auto& placement = placed(cmd.placement);
         placement.pattern = clone_pattern(placement.pattern);
     }
-    void operator()(const RemovePatternPlacement& cmd) { erase(project.pattern_placements, cmd.placement); }
+    void operator()(const RemovePatternPlacement& cmd) {
+        placed(cmd.placement);
+        erase(project.pattern_placements, cmd.placement);
+    }
 
     std::uint64_t allocate_timing(std::size_t size) {
         require_capacity();
@@ -1468,19 +1481,40 @@ struct Apply {
             for (const auto& version : sound.versions) used.insert(version.variant);
         }
         std::erase_if(project.part_variants, [&](const PartVariant& variant) { return !used.contains(variant.id); });
+        std::erase_if(project.kept_audio, [&](const KeptAudio& kept) { return kept.variant.value && !used.contains(kept.variant); });
     }
-    PartEditor part_editor() {
+    // The copy of a pattern for a new variant. Its name says which one it belongs to.
+    PatternId pattern_for(PatternId id, VariantId variant) {
+        auto name = get(project.patterns, id).name;
+        for (const auto& other : project.part_variants)
+            if (const auto mark = " (" + other.name + ")"; name.size() > mark.size() && name.ends_with(mark)) {
+                name.resize(name.size() - mark.size());
+                break;
+            }
+        const auto longer = name + " (" + get(project.part_variants, variant).name + ")";
+        return clone_pattern(id, valid_name(longer) ? &longer : nullptr);
+    }
+    PartEditor part_editor(VariantId variant) {
         return {project, [this] { return allocate(); }, [this] { return hidden(); }, [this] { return next_source(); },
-                [this](MidiSource value) { return add_source(std::move(value)); }};
+                [this](MidiSource value) { return add_source(std::move(value)); },
+                [this, variant](PatternId id) { return pattern_for(id, variant); }};
     }
-    static void check_scope(const std::vector<TrackId>& tracks, Tick start, Tick& length) {
-        if (tracks.empty() || tracks.size() > max_batch) throw Error(ErrorCode::limit, "Choose between 1 and 1024 tracks", {0, {}, "tracks", {}, {}});
+    // No track stands for all of them with the pattern row, which is how a section is chosen.
+    std::vector<TrackId> check_scope(std::vector<TrackId> tracks, Tick start, Tick& length) {
+        if (tracks.size() > max_batch) throw Error(ErrorCode::limit, "Name at most 1024 tracks, or all", {0, {}, "tracks", {}, {}});
         if (std::set(tracks.begin(), tracks.end()).size() != tracks.size())
             throw Error(ErrorCode::invalid, "Duplicate track ID", {0, {}, "tracks", {}, {}});
         if (start.value < 0 || start.value >= max_tick) throw Error(ErrorCode::invalid, "The range starts outside the song", {0, {}, "start", {}, {}});
         if (!length.value) length = {max_tick - start.value};
         if (length.value < 0 || length.value > max_tick - start.value)
             throw Error(ErrorCode::invalid, "The range ends outside the song", {0, {}, "length", {}, {}});
+        for (const auto track : tracks)
+            if (track != pattern_row) get(project.tracks, track);
+        if (tracks.empty()) {
+            tracks.push_back(pattern_row);
+            for (const auto& track : project.tracks) tracks.push_back(track.id);
+        }
+        return tracks;
     }
     VariantId add_variant(std::string name, const std::string& otherwise) {
         if (project.part_variants.size() >= max_part_variants) throw Error(ErrorCode::limit, "Too many variants (1,024)");
@@ -1520,19 +1554,46 @@ struct Apply {
             throw Error(ErrorCode::missing, "The sound of these channels does not have that variant", {0, {}, "variant", {}, {}});
         upgrade_effects(project, devices); // The sound may have waited since an older version of an effect.
     }
+    void operator()(const SendSoundSettings& cmd) {
+        sound_channels({cmd.channel});
+        if (cmd.variant.value) get(project.part_variants, cmd.variant);
+        settle_devices();
+        const auto sound = std::ranges::find(project.sounds, cmd.channel, &SoundPart::channel);
+        if (sound != project.sounds.end() && sound->active == cmd.variant)
+            throw Error(ErrorCode::invalid, "That variant plays now, so it already has these settings", {0, {}, "variant", {}, {}});
+        const auto target = sound == project.sounds.end() ? std::vector<SoundVersion>::iterator{} : std::ranges::find(sound->versions, cmd.variant, &SoundVersion::variant);
+        if (sound == project.sounds.end() || target == sound->versions.end())
+            throw Error(ErrorCode::missing, "The sound of this channel does not have that variant", {0, {}, "variant", {}, {}});
+        auto content = *target->content;
+        copy_settings(content, sound_of(project, cmd.channel), cmd.settings, devices);
+        target->content = StoredSound(std::move(content));
+        // Automation of an instrument that no version has any longer is gone.
+        if (const auto track = std::ranges::find(project.tracks, TrackId{cmd.channel}, &Track::id); track != project.tracks.end())
+            sound_editor().forget_lanes(*track);
+    }
+    void operator()(const KeepAudio& cmd) {
+        if (cmd.variant.value) get(project.part_variants, cmd.variant);
+        get(project.assets, cmd.asset);
+        const auto at = std::ranges::lower_bound(project.kept_audio, cmd.variant, {}, &KeptAudio::variant);
+        const KeptAudio kept{cmd.variant, cmd.asset, cmd.time};
+        if (at != project.kept_audio.end() && at->variant == cmd.variant) *at = kept;
+        else project.kept_audio.insert(at, kept);
+    }
+    void operator()(const ForgetAudio& cmd) {
+        if (!std::erase_if(project.kept_audio, [&](const KeptAudio& kept) { return kept.variant == cmd.variant; }))
+            throw Error(ErrorCode::missing, "This variant keeps no audio", {0, {}, "variant", {}, {}});
+    }
     void operator()(const TryVariant& cmd) {
         auto length = cmd.length;
-        check_scope(cmd.tracks, cmd.start, length);
-        for (const auto track : cmd.tracks) get(project.tracks, track);
+        const auto tracks = check_scope(cmd.tracks, cmd.start, length);
         const auto variant = add_variant(cmd.name, "Variant ");
-        part_editor().try_variant(cmd.tracks, cmd.start, {cmd.start.value + length.value}, variant);
+        part_editor(variant).try_variant(tracks, cmd.start, {cmd.start.value + length.value}, variant);
     }
     void operator()(const SelectVariant& cmd) {
         auto length = cmd.length;
-        check_scope(cmd.tracks, cmd.start, length);
-        for (const auto track : cmd.tracks) get(project.tracks, track);
+        const auto tracks = check_scope(cmd.tracks, cmd.start, length);
         if (cmd.variant.value) get(project.part_variants, cmd.variant);
-        if (!part_editor().select_variant(cmd.tracks, cmd.start, {cmd.start.value + length.value}, cmd.variant))
+        if (!part_editor(cmd.variant).select_variant(tracks, cmd.start, {cmd.start.value + length.value}, cmd.variant))
             throw Error(ErrorCode::missing, "No part of these tracks in this range has that variant", {0, {}, "variant", {}, {}});
     }
     void operator()(const RenameVariant& cmd) { get(project.part_variants, cmd.variant).name = cmd.name; }
@@ -1764,12 +1825,13 @@ std::size_t estimated_bytes(const Project& project) {
     };
     std::size_t bytes = sizeof(Project) + sources(project.sources) + project.part_variants.size() * sizeof(PartVariant) + lanes(project.master_automation) + chain(project.master_inserts) +
         project.assets.size() * sizeof(AudioAsset) + project.pattern_placements.size() * sizeof(PatternPlacement) +
-        project.markers.size() * sizeof(Marker) + project.relations.size() * sizeof(Relation);
+        project.markers.size() * sizeof(Marker) + project.relations.size() * sizeof(Relation) + project.kept_audio.size() * sizeof(KeptAudio);
     for (const auto& script : project.scripts) bytes += sizeof(SavedScript) + script.source.size() + script.arguments.size();
     for (const auto& part : project.parts) {
         bytes += sizeof(Part);
         for (const auto& [variant, content] : part.versions)
-            bytes += sizeof(PartVersion) + sources(content.sources) + content.clips.size() * sizeof(MidiClip) + regions(content.regions) + lanes(content.automation);
+            bytes += sizeof(PartVersion) + sources(content.sources) + content.clips.size() * sizeof(MidiClip) + regions(content.regions) + lanes(content.automation) +
+                content.placements.size() * sizeof(PatternPlacement);
     }
     // Every step shares the content of the sounds that wait.
     for (const auto& sound : project.sounds) bytes += sizeof(SoundPart) + sound.versions.size() * sizeof(SoundVersion);
@@ -1784,29 +1846,31 @@ std::size_t estimated_bytes(const Project& project) {
 
 } // namespace
 
-bool upgrade_effects(Project& project, const DeviceCatalog& devices) {
+bool upgrade_effects(std::vector<Insert>& inserts, std::vector<Automation>& automation, const DeviceCatalog& devices) {
     bool changed = false;
-    const auto upgrade = [&](std::vector<Insert>& inserts, std::vector<Automation>& automation) {
-        for (auto& insert : inserts) {
-            const auto* provider = insert.state.type.empty() ? nullptr : devices.processor_effect(insert.state.type);
-            if (!provider || provider->schema == insert.state.schema || !provider->migrate) continue;
-            DeviceState next;
-            try { next = devices.effective_effect(insert.state); }
-            catch (const Error&) { continue; } // Stays as stored and reports its error where it is used.
-            for (auto& lane : automation)
-                if (lane.slot == insert.id) {
-                    for (auto& point : lane.points)
-                        point.value = devices.effective_automation(insert.state, lane.parameter, point.value);
-                    lane.parameter = devices.effective_parameter(insert.state, lane.parameter);
-                }
-            if (!insert.tags.empty()) carry_tags(insert.tags, settings_mark(insert.state), settings_mark(next));
-            insert.state = std::move(next);
-            changed = true;
-        }
-    };
-    for (auto& track : project.tracks) upgrade(track.inserts, track.automation);
-    for (auto& group : project.groups) upgrade(group.inserts, group.automation);
-    upgrade(project.master_inserts, project.master_automation);
+    for (auto& insert : inserts) {
+        const auto* provider = insert.state.type.empty() ? nullptr : devices.processor_effect(insert.state.type);
+        if (!provider || provider->schema == insert.state.schema || !provider->migrate) continue;
+        DeviceState next;
+        try { next = devices.effective_effect(insert.state); }
+        catch (const Error&) { continue; } // Stays as stored and reports its error where it is used.
+        for (auto& lane : automation)
+            if (lane.slot == insert.id) {
+                for (auto& point : lane.points)
+                    point.value = devices.effective_automation(insert.state, lane.parameter, point.value);
+                lane.parameter = devices.effective_parameter(insert.state, lane.parameter);
+            }
+        if (!insert.tags.empty()) carry_tags(insert.tags, settings_mark(insert.state), settings_mark(next));
+        insert.state = std::move(next);
+        changed = true;
+    }
+    return changed;
+}
+
+bool upgrade_effects(Project& project, const DeviceCatalog& devices) {
+    bool changed = upgrade_effects(project.master_inserts, project.master_automation, devices);
+    for (auto& track : project.tracks) changed |= upgrade_effects(track.inserts, track.automation, devices);
+    for (auto& group : project.groups) changed |= upgrade_effects(group.inserts, group.automation, devices);
     return changed;
 }
 

@@ -4,12 +4,13 @@
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
 #include "ControlLaneEditor.hpp"
+#include "KeyCheck.hpp"
 #include <map>
 #include <optional>
 
 namespace kj::ui {
 
-class PianoRoll final : public juce::Component {
+class PianoRoll final : public juce::Component, public juce::SettableTooltipClient {
 public:
     PianoRoll(WorkspaceState& model, Theme& appearance) : controls(model), state(model), theme(appearance) {
         setTitle("Piano roll, velocity and MIDI control editor");
@@ -46,6 +47,7 @@ public:
         repaint();
     }
     std::int64_t snap{ticks_per_quarter / 4};
+    KeyCheckState key_check;
     ControlLaneEditor controls;
 
     // Shows velocities, or one MIDI control, below the notes.
@@ -390,7 +392,11 @@ public:
             : v.source && !hit && e.x >= keyboard_width && e.y >= ruler_height && e.y < notes_bottom() &&
               timeline.tick_at(e.x - keyboard_width) < static_cast<double>(v.source->length.value) ? juce::MouseCursor::CrosshairCursor
             : juce::MouseCursor::NormalCursor);
+        if (hit && key_check.active()) setTooltip(key_check.tooltip_for_note(hit->data.pitch));
+        else setTooltip({});
     }
+
+    void mouseExit(const juce::MouseEvent&) override { setTooltip({}); }
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
         if (e.mods.isAltDown()) {
@@ -764,15 +770,55 @@ private:
         const auto box = note_box(n);
         if (box.getRight() < 0 || box.getX() >= getWidth() - keyboard_width ||
             box.getBottom() < ruler_height || box.getY() >= notes_bottom()) return;
+        const auto checked = key_check.check(n.pitch);
+        const bool outside = checked.has_value() && !checked->in_key;
         g.setColour((selected ? p.accent : track_colour(state.selection.track.value))
                         .withAlpha((0.55f + static_cast<float>(n.velocity) / 300.0f) * alpha));
         g.fillRoundedRectangle(box, 2.0f);
-        g.setColour((selected ? p.ink : p.accent).withAlpha(alpha * 0.8f));
-        g.drawRoundedRectangle(box, 2.0f, selected ? 1.25f : 0.6f);
+        if (outside) {
+            {
+                juce::Graphics::ScopedSaveState hatch_guard(g);
+                g.reduceClipRegion(box.toNearestInt());
+                g.setColour((selected ? p.well : p.ink).withAlpha(0.24f * alpha));
+                const float h = box.getHeight();
+                for (float hx = box.getX() - h; hx < box.getRight() + h; hx += 6.0f)
+                    g.drawLine(hx, box.getBottom(), hx + h, box.getY(), 1.0f);
+            }
+            juce::Path border, dashed;
+            border.addRoundedRectangle(box, 2.0f);
+            constexpr float dashes[]{3.0f, 2.5f};
+            juce::PathStrokeType(selected ? 1.4f : 1.1f).createDashedStroke(dashed, border, dashes, 2);
+            g.setColour((selected ? p.ink : p.focus).withAlpha(0.95f * alpha));
+            g.fillPath(dashed);
+            const float radius = box.getWidth() >= 10.0f ? std::min(3.0f, box.getHeight() * 0.28f) : 2.5f;
+            const float cx = box.getWidth() >= 10.0f ? box.getX() + 4.5f : box.getCentreX();
+            const float cy = box.getWidth() >= 10.0f ? box.getCentreY() : box.getY() + 1.5f;
+            juce::Path diamond;
+            diamond.startNewSubPath(cx, cy - radius);
+            diamond.lineTo(cx + radius, cy);
+            diamond.lineTo(cx, cy + radius);
+            diamond.lineTo(cx - radius, cy);
+            diamond.closeSubPath();
+            g.setColour(p.focus.withAlpha(alpha));
+            g.fillPath(diamond);
+            g.setColour(p.well.withAlpha(0.9f * alpha));
+            g.strokePath(diamond, juce::PathStrokeType(0.9f));
+        } else {
+            g.setColour((selected ? p.ink : p.accent).withAlpha(alpha * 0.8f));
+            g.drawRoundedRectangle(box, 2.0f, selected ? 1.25f : 0.6f);
+        }
         if (selected && box.getWidth() > 12) g.fillRect(box.getRight() - 3, box.getY() + 2, 1.0f, box.getHeight() - 4);
-        if (box.getWidth() > 46 && pitch_height >= 13)
-            text(g, pitch_name(static_cast<int>(n.pitch)), box.toNearestInt().reduced(5, 0),
-                 juce::Colours::white, 10, true);
+        if (box.getWidth() > 46 && pitch_height >= 13) {
+            juce::String label = pitch_name(static_cast<int>(n.pitch));
+            if (checked && checked->heard_note != static_cast<int>(n.pitch)) {
+                const auto heard = juce::String(midi_note_name(checked->heard_note));
+                if (box.getWidth() > 78) label += " -> " + heard;
+                else label = "-> " + heard;
+            }
+            auto label_box = box.toNearestInt().reduced(5, 0);
+            if (outside) label_box.removeFromLeft(6);
+            text(g, label, label_box, juce::Colours::white, 10, true);
+        }
     }
 
     void draw_velocity(juce::Graphics& g, const Palette& p, const Note& n, bool selected, int offset) const {
