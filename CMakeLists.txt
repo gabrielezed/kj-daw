@@ -60,6 +60,10 @@ function(kj_configure target)
     endif()
     if(KJ_TSAN)
         target_compile_options(${target} PRIVATE -fsanitize=thread -fno-omit-frame-pointer -g1)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            # GCC warns that libstdc++ atomic_thread_fence is not instrumented by TSan.
+            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wno-error=tsan>")
+        endif()
         target_link_options(${target} PRIVATE -fsanitize=thread)
     endif()
     if((KJ_SANITIZERS OR KJ_TSAN) AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND

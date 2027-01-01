@@ -231,7 +231,9 @@ struct StressProbe {
 void stress_node(void* raw, unsigned, std::uint32_t node) noexcept {
     auto& probe = *static_cast<StressProbe*>(raw);
     probe.runs[node].fetch_add(1, std::memory_order_relaxed);
-    for (volatile int k = 0; k < 60; k = k + 1) {}
+    int busy = 0;
+    const volatile int* const delay = &busy;
+    for (int k = 0; k < 60; ++k) (void)*delay;
 }
 
 } // namespace
