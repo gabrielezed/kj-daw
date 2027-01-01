@@ -26,7 +26,7 @@ public:
 
     ItemProperties(WorkspaceState& workspace, Theme& appearance, AudioRegionId id, ItemSound& output)
         : state(workspace), theme(appearance), region(id), sound(output) {
-        setTitle("Item properties");
+        setTitle("Item Properties");
         const auto knob = [this](const ParameterDescriptor& descriptor, auto apply, std::function<void(const ParameterValue*)> hear = {}) {
             auto control = make_device_control(descriptor, theme, 76, [] {}, [apply](const ParameterValue& value, bool) {
                 apply(std::get<double>(value));
@@ -51,7 +51,7 @@ public:
         reverse.onClick = [this] { apply_flags(); };
         for (std::size_t i = 0; i < colours.size(); ++i) {
             auto& swatch = swatches[i];
-            swatch.setTitle(i == 0 ? "Track colour" : "Item colour " + juce::String(static_cast<int>(i)));
+            swatch.setTitle(i == 0 ? "Track Color" : "Item Color " + juce::String(static_cast<int>(i)));
             swatch.setTooltip(swatch.getTitle());
             swatch.setButtonText(i == 0 ? "T" : "");
             if (i) swatch.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff000000u | colours[i]));
@@ -139,7 +139,7 @@ public:
     void paint(juce::Graphics& g) override {
         g.fillAll(theme.colors.panel);
         text(g, title, {12, 8, getWidth() - 396, 20}, theme.colors.ink, 14, true);
-        text(g, "Colour", {12, 238, 60, 22}, theme.colors.muted, 12);
+        text(g, "Color", {12, 238, 60, 22}, theme.colors.muted, 12);
         text(g, "Fade in", {326, 238, 50, 22}, theme.colors.muted, 12);
         text(g, "ms", {438, 238, 24, 22}, theme.colors.muted, 12);
         text(g, "Fade out", {470, 238, 56, 22}, theme.colors.muted, 12);

@@ -348,7 +348,7 @@ private:
         juce::PopupMenu menu;
         menu.addItem(open, "Open", openable(slot));
         menu.addItem(toggle, slot->bypass ? "Enable" : "Bypass");
-        menu.addItem(preset, "Presets...", presets.isEnabled());
+        menu.addItem(preset, "Presets", presets.isEnabled());
         menu.addItem(describe_it, slot->tags.label.text.empty() ? "Add Label..." : "Edit Label...");
         menu.addSeparator();
         menu.addItem(take_out, "Remove");
@@ -391,7 +391,7 @@ private:
         else for (std::size_t i = 0; i < plugins.size(); ++i) menu.addItem(static_cast<int>(1000 + i), plugins[i].second);
         if (scan) {
             menu.addSeparator();
-            menu.addItem(100000, "Rescan plug-ins");
+            menu.addItem(100000, "Rescan Plug-ins");
         }
         juce::Component::SafePointer<FxChain> guard(this);
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&add),

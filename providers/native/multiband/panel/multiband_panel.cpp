@@ -19,7 +19,7 @@ public:
         : host(std::move(owner)), theme(host.theme), frames(theme), display(theme),
           difference(theme, "DIFFERENCE", "Hear only what the bands change"),
           equal(theme, "EQUAL LOUDNESS", "Plays the result as loud as the input, for a fair comparison"),
-          solo(theme, "SOLO", "Hear only the region of this band, after the effect"),
+          solo(theme, "SOLO", "Hear only the frequency range of this band, after the effect"),
           key(theme, "HEAR KEY", "Hear what the detector of this band hears") {
         setTitle("Multiband Dynamics panel");
         addAndMakeVisible(frames);

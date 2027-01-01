@@ -395,7 +395,7 @@ void Arrangement::automation_menu(const AutomationChannel& channel, juce::Point<
     const auto label = [&](const AutomationTarget& target) {
         return automation_label(channel, target) + (has(target) ? "  *" : "");
     };
-    m.addSectionHeader("Show automation for");
+    m.addSectionHeader("Show Automation for");
     m.addItem(1, label(targets[0]), true, current.slot.value == 0 && current.parameter == "gain");
     if (channel.track) m.addItem(2, label(targets[1]), true, current.slot.value == 0 && current.parameter == "pan");
     if (const auto* provider = channel.instrument ? state.devices.resolve(*channel.instrument) : nullptr) {

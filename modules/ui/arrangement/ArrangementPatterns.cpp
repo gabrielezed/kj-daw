@@ -64,9 +64,9 @@ void Arrangement::pattern_mouse(const juce::MouseEvent& e) {
         const bool can_repeat = next.value <= max_tick - pattern->length.value;
         menu.addItem(1, "Open in Channel Rack");
         menu.addItem(2, "Duplicate Linked", can_repeat);
-        menu.addItem(3, "Duplicate Independent", can_repeat);
+        menu.addItem(3, "Duplicate Independently", can_repeat);
         menu.addItem(4, "Make Unique");
-        menu.addItem(5, "Remove Placement");
+        menu.addItem(5, "Delete Placement");
         const SafePointer<Arrangement> arrangement(this);
         const auto base = state.view.revision;
         const auto generation = state.generation;

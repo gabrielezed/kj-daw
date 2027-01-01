@@ -22,7 +22,7 @@ namespace kj::ui {
 class InstrumentEditor final : public juce::Component {
 public:
     InstrumentEditor(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
-        setTitle("Track instrument");
+        setTitle("Track Instrument");
         tools.arrange = [this] { arrange_tools(); };
         tools.addChildComponent(restart_button);
         restart_button.setTitle("Restart instrument");
@@ -389,7 +389,7 @@ private:
     RestartSwitch restart_button;
     EditorSwitch editor_status;
     bool original_available{};
-    juce::TextButton original{"Open plugin editor"};
+    juce::TextButton original{"Open Plug-in Editor"};
     struct Gesture { TrackId target; Revision base; std::uint64_t generation; };
     struct Field {
         explicit Field(const ParameterDescriptor& metadata) : descriptor(metadata) {}
@@ -469,7 +469,7 @@ private:
     std::optional<MidiRoute> shown_route;
     std::vector<MidiRoute> routes, port_list;
     juce::ComboBox type;
-    juce::TextButton reset{"Reset Defaults"}, preview{"Audition"};
+    juce::TextButton reset{"Restore Defaults"}, preview{"Audition"};
     struct Tools final : juce::Component {
         Tools() { setInterceptsMouseClicks(false, true); }
         void resized() override { arrange(); }

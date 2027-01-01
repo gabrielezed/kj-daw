@@ -1374,7 +1374,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(channel_rack, "Channel Rack    Ctrl+R", true, show_rack);
         m.addItem(assets_view, "Audio Assets", true, show_assets);
         if (sounds) m.addItem(library_view, "Sample Library", true, show_library);
-        m.addItem(conductor_view, "Tempo and Meter Lanes", true, arrangement.conductor);
+        m.addItem(conductor_view, "Tempo and Time Signature Lanes", true, arrangement.conductor);
         m.addItem(automation_view, "Automation    A", true, arrangement.automation);
         m.addItem(automation_lanes_view, "Automation Lanes    Alt+A", true, arrangement.automation_lanes);
         m.addItem(mixer_dock, "Mixer (docked)    Ctrl+M", true, dock_mixer && !show_mixer);
@@ -1383,9 +1383,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         layouts.addItem(layout_producer, "Producer", true, layout_choice.getSelectedId() == 1);
         layouts.addItem(layout_engineer, "Sound Engineer", true, layout_choice.getSelectedId() == 2);
         m.addSubMenu("Workspace Layout", layouts);
-        m.addItem(tempo_at_playhead, "Tempo at playhead...    Alt+T");
-        m.addItem(meter_at_playhead, "Meter at playhead...    Alt+M");
-        m.addItem(section_at_playhead, "Add section...    Alt+K");
+        m.addItem(tempo_at_playhead, "Tempo at Playhead...    Alt+T");
+        m.addItem(meter_at_playhead, "Time Signature at Playhead...    Alt+M");
+        m.addItem(section_at_playhead, "Add Section...    Alt+K");
         m.addItem(inspector_view, "Inspector...    I");
         m.addSeparator();
         m.addItem(dark_theme, "Dark Theme", true, dark);
@@ -1398,7 +1398,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(cycle_folder, "Expand, Compact or Collapse Folder    Alt+C", track.value != 0 && arrangement.has_children(track));
         m.addItem(reset_track_layout, "Reset Track Heights and Folders");
     } else if (index == 3) {
-        m.addItem(add_track, "Add Track    Ctrl+T");
+        m.addItem(add_track, "Add Track...    Ctrl+T");
         m.addItem(add_child, "Add Subtrack...    Ctrl+Shift+T", state.selection.track.value != 0);
         m.addItem(instrument_view, "Track Instrument...", state.selection.track.value != 0);
         m.addItem(relations_view, "Roles and Relations...    Ctrl+Alt+K");
@@ -1424,7 +1424,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
             juce::PopupMenu plugins;
             plugins.addItem(plugin_folders, "Plug-in Folders...");
             plugins.addItem(rescan_plugins, "Rescan Plug-ins");
-            plugins.addItem(plugin_report, "Scan Report...");
+            plugins.addItem(plugin_report, "Scan Report");
             m.addSubMenu("Plug-ins", plugins);
         }
         if (sample_host.folders.list) m.addItem(sample_folders, "Sample Folders...");
@@ -1668,7 +1668,7 @@ void Workspace::dispatch(int action) {
                 const auto mode = recovering ? juce::FileBrowserComponent::canSelectDirectories
                                              : juce::FileBrowserComponent::canSelectFiles;
                 file_dialog(juce::FileBrowserComponent::openMode | mode,
-                            recovering ? "Select the project's .kj-recovery folder" : "Open KJ project",
+                            recovering ? "Select the project's .kj-recovery folder" : "Open KJ Project",
                             recovering ? "*" : "*.kj", recent.start(RecentFiles::Kind::projects, state.path), [this, opened_from, generation, recovering](auto file) {
                     if (recovering) {
                         const juce::String suffix = ".kj-recovery";
@@ -2016,14 +2016,14 @@ using FileKind = LiveSession::FileRequest::Kind;
 struct FileTexts { const wchar_t* alert; const char *title, *asks, *button, *chooser, *extension; };
 FileTexts file_texts(FileKind kind) {
     switch (kind) {
-    case FileKind::wave: return {L" asks to export audio from ", "Allow WAV export?", "export audio from ", "Export", "Export stereo PCM16 WAV", "wav"};
-    case FileKind::tracks: return {L" asks to export separate tracks from ", "Allow WAV export?", "export separate tracks from ", "Export", "", ""};
-    case FileKind::versions: return {L" asks to export versions of ", "Allow WAV export?", "export several versions of ", "Export", "", ""};
-    case FileKind::preset_export: return {L" asks to export a preset from ", "Allow preset export?", "export a preset from ", "Export", "Export preset file", ""};
+    case FileKind::wave: return {L" asks to export audio from ", "Allow Audio Export?", "export audio from ", "Export", "Export stereo PCM16 WAV", "wav"};
+    case FileKind::tracks: return {L" asks to export separate tracks from ", "Allow Audio Export?", "export separate tracks from ", "Export", "", ""};
+    case FileKind::versions: return {L" asks to export versions of ", "Allow Audio Export?", "export several versions of ", "Export", "", ""};
+    case FileKind::preset_export: return {L" asks to export a preset from ", "Allow preset export?", "export a preset from ", "Export", "Export Preset File", ""};
     case FileKind::preset_import: return {L" asks to import a preset file into ", "Allow preset import?", "import a preset file into the preset library, from ", "Import", "", ""};
     case FileKind::save: break;
     }
-    return {L" asks to save a new file of ", "Allow Save As?", "save a new project file from ", "Save", "Save KJ project", "kj"};
+    return {L" asks to save a new file of ", "Allow Save As?", "save a new project file from ", "Save", "Save KJ Project", "kj"};
 }
 
 constexpr auto allow_all_note = "\n\nAllow All in This Session also stops KJ from asking about this client's later "
@@ -2545,11 +2545,11 @@ void Workspace::save_action(bool choose, std::function<void()> continuation) {
     }
     const auto generation = state.generation;
     file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
-                juce::FileBrowserComponent::warnAboutOverwriting, "Save KJ project", "*.kj",
+                juce::FileBrowserComponent::warnAboutOverwriting, "Save KJ Project", "*.kj",
                 state.path.empty() ? recent.start(RecentFiles::Kind::projects, {}) : juce_path(state.path),
                 [this, generation, continuation = std::move(continuation)](const auto& f) {
         if (state.generation != generation) {
-            report("Save cancelled because the open project changed.");
+            report("Save canceled because the open project changed. Open Save As again to choose a file.");
             return;
         }
         save_project_to(file_path(output_file(f, "kj")), continuation);
@@ -2714,7 +2714,7 @@ std::shared_ptr<WaveExportTask> Workspace::run_export(const std::filesystem::pat
         });
     });
     active_export = task;
-    begin_export_progress("Cancel export");
+    begin_export_progress("Cancel Export");
     return task;
 }
 
@@ -2748,19 +2748,19 @@ void Workspace::finish_wave_export(std::shared_ptr<WaveExportTask> task) {
     const auto count = task->tracks ? task->tracks->plan.files.size() : task->versions ? task->versions->files.size() : 0;
     const auto frames = task->tracks ? task->tracks->frames : task->result.frames;
     report(failed ? juce::String(task->error) :
-           task->state == WaveExportTask::State::cancelled ? juce::String("Export cancelled") :
+           task->state == WaveExportTask::State::cancelled ? juce::String("Export canceled") :
            "Exported " + (count ? juce::String(static_cast<int>(count)) + " files to " : juce::String()) + juce_path(task->path).getFileName() +
                (task->versions ? juce::String() : "  /  " + juce::String(static_cast<double>(frames) / task->sample_rate, 2) + " s"), failed);
 }
 
 void Workspace::cancel_wave_export() {
     if (active_export && active_export->control.cancel()) {
-        export_status.setText("Cancelling export...", juce::dontSendNotification);
+        export_status.setText("Canceling export...", juce::dontSendNotification);
         export_cancel.setEnabled(false);
     }
     if (active_render) {
         active_render->stop.request_stop();
-        export_status.setText("Cancelling render...", juce::dontSendNotification);
+        export_status.setText("Canceling render...", juce::dontSendNotification);
         export_cancel.setEnabled(false);
     }
     if (active_compare) {
@@ -3154,10 +3154,10 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
         const auto window_id = ++fx_editor_id;
         auto content = !original ? descriptor_editor(*provider, device, channel, slot_id, window_id) : editor_factory(device, [guard, window_id, channel, slot_id](DeviceState next, std::optional<DeviceParameter>) {
             if (!guard || guard->fx_editor_id != window_id)
-                throw Error(ErrorCode::conflict, "This effect editor has expired");
+                throw Error(ErrorCode::conflict, "This effect editor has expired. Close and reopen it to continue editing.");
             const auto* current = guard->find_insert(channel, slot_id);
             if (!current || current->state != guard->fx_base || guard->fx_generation != guard->state.generation)
-                throw Error(ErrorCode::conflict, "The effect editor belongs to an older slot revision");
+                throw Error(ErrorCode::conflict, "The effect editor belongs to an older slot revision. Close and reopen it to continue editing.");
             const juce::ScopedValueSetter flag(guard->applying_fx, true);
             const Command command{CheckpointInsertState{channel, slot_id, std::move(next)}};
             guard->state.commit(std::span(&command, 1), guard->state.view.revision);
@@ -3208,7 +3208,7 @@ void Workspace::show_device_editor(TrackId target) {
         const auto window_id = ++editor_window_id;
         auto content = editor_factory(device, [guard, window_id](DeviceState next, std::optional<DeviceParameter> edit) {
             if (!guard || guard->editor_window_id != window_id)
-                throw Error(ErrorCode::conflict, "This instrument editor has expired");
+                throw Error(ErrorCode::conflict, "This instrument editor has expired. Close and reopen it to continue editing.");
             guard->apply_device_checkpoint(std::move(next), std::move(edit));
         },
             [this, target] { audition_note(60, 100, target); }, [this](juce::String error) { report(error); });
@@ -3224,7 +3224,7 @@ void Workspace::apply_device_checkpoint(DeviceState captured, std::optional<Devi
     const auto track = std::ranges::find(state.view.project->tracks, edited_track, &Track::id);
     if (editor_generation != state.generation || track == state.view.project->tracks.end() ||
         track->instrument != editor_base)
-        throw Error(ErrorCode::conflict, "The instrument editor belongs to an older track revision");
+        throw Error(ErrorCode::conflict, "The instrument editor belongs to an older track revision. Close and reopen it to continue editing.");
     const juce::ScopedValueSetter flag(applying_device, true);
     const auto prior = state.view.project;
     const juce::ScopedValueSetter source(checkpoint_source, prior.get());
@@ -3303,7 +3303,7 @@ void Workspace::request_editor_close(bool effect, bool discard, std::function<vo
     juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,
         effect ? "Discard effect edits?" : "Discard instrument edits?",
         "KJ could not capture this editor. Close it and discard its uncommitted edits?",
-        "Discard edits", "Keep editor open", this,
+        "Discard Edits", "Keep Editor Open", this,
         juce::ModalCallbackFunction::create([guard, effect, id, resume = std::move(resume)](int answer) {
             if (!guard || answer != 1 || id != (effect ? guard->fx_editor_id : guard->editor_window_id)) return;
             if (effect) guard->close_fx_editor();
@@ -3935,7 +3935,7 @@ std::shared_ptr<AudioRenderTask> Workspace::run_audio_render(std::shared_ptr<con
         juce::MessageManager::callAsync([guard, task] { if (guard) guard->finish_audio_render(task); });
     });
     active_render = task;
-    begin_export_progress("Cancel render");
+    begin_export_progress("Cancel Render");
     return task;
 }
 
@@ -3947,7 +3947,7 @@ void Workspace::finish_audio_render(std::shared_ptr<AudioRenderTask> task) {
         return state.commit_result(commands, state.view.revision);
     });
     if (task->state == AudioRenderTask::State::failed) report(juce::String::fromUTF8(task->error.c_str()));
-    else if (task->state == AudioRenderTask::State::cancelled) report("Render cancelled", false);
+    else if (task->state == AudioRenderTask::State::cancelled) report("Render canceled", false);
     else if (task->placement.keep && !task->requested_by_client)
         report("Audio kept  /  " + mixer.sound_name(*task->placement.keep) + "  /  " + juce::File::descriptionOfSizeInBytes(static_cast<juce::int64>(task->media.bytes)), false);
     else {
@@ -4402,7 +4402,7 @@ void Workspace::copy_items(bool cut) {
         copied.regions.push_back({*region, region->start.value, row(owner->id)});
         removal.emplace_back(RemoveAudioRegion{id});
     }
-    if (copied.empty()) { report(cut ? "Select clips or audio regions to cut." : "Select clips or audio regions to copy."); return; }
+    if (copied.empty()) { report(cut ? "Select clips or audio items to cut." : "Select clips or audio items to copy."); return; }
     auto first = std::numeric_limits<std::int64_t>::max();
     auto top = std::numeric_limits<std::size_t>::max();
     for (const auto& clip : copied.clips) { first = std::min(first, clip.offset); top = std::min(top, clip.row); }
@@ -4421,7 +4421,7 @@ void Workspace::copy_items(bool cut) {
 }
 
 void Workspace::paste_items() {
-    if (items.empty()) { report("Copy clips or audio regions first."); return; }
+    if (items.empty()) { report("Copy clips or audio items first."); return; }
     const auto& project = *state.view.project;
     auto base = state.selection.track.value ? std::ranges::find(project.tracks, state.selection.track, &Track::id) :
                                               project.tracks.end();
@@ -4438,7 +4438,7 @@ void Workspace::paste_items() {
     std::vector<Command> commands;
     for (const auto& clip : items.clips) {
         const auto* track = target(clip.row);
-        if (!track) { report("Not enough tracks below the selected track to paste."); return; }
+        if (!track) { report("Not enough tracks below the selected track to paste. Add tracks or select a higher track."); return; }
         const Tick start{at + clip.offset};
         // A live clip is copied independently. A cut clip returns with its own pattern data.
         if (locate(project, clip.id).clip) commands.emplace_back(DuplicateClip{clip.id, track->id, start});
@@ -4446,7 +4446,7 @@ void Workspace::paste_items() {
     }
     for (const auto& region : items.regions) {
         const auto* track = target(region.row);
-        if (!track) { report("Not enough tracks below the selected track to paste."); return; }
+        if (!track) { report("Not enough tracks below the selected track to paste. Add tracks or select a higher track."); return; }
         commands.emplace_back(AddAudioRegion{track->id, region.data.asset, {at + region.at}, region.data.offset, region.data.frames});
     }
     std::set<ClipId> clips_before;

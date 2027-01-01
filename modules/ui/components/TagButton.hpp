@@ -61,7 +61,7 @@ public:
         g.setColour(hasKeyboardFocus(false) ? colors.focus : colors.line);
         g.drawRoundedRectangle(area, 4.0f, hasKeyboardFocus(false) ? 2.0f : 1.0f);
         auto words = tag;
-        if (words.shown.isEmpty()) words.shown = "Add label...";
+        if (words.shown.isEmpty()) words.shown = "Add Label...";
         paint_tag(g, words, getLocalBounds().reduced(8, 2), isEnabled() && tag.shown.isNotEmpty() ? colors.ink : colors.muted, colors,
                   juce::Justification::centredLeft);
     }

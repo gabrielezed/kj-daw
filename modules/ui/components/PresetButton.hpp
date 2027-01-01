@@ -94,14 +94,14 @@ private:
         });
     }
     void choose_import(const InstrumentProvider& provider) {
-        choose(juce::FileBrowserComponent::openMode, "Import preset file", {}, provider,
+        choose(juce::FileBrowserComponent::openMode, "Import Preset File", {}, provider,
                [this, &provider](const juce::File& file) { import_file(provider, file_path(file)); });
     }
     void choose_export(const InstrumentProvider& provider, const PresetInfo& preset) {
         const auto extension = juce::String(std::string(provider.preset_files->extension));
         const auto start = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
             .getChildFile(juce::File::createLegalFileName(juce::String::fromUTF8(preset.name.c_str())) + extension);
-        choose(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting, "Export preset file", start, provider,
+        choose(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting, "Export Preset File", start, provider,
                [this, &provider, extension, id = preset.id](const juce::File& selected) {
             const auto file = selected.hasFileExtension(extension) ? selected : selected.getSiblingFile(selected.getFileName() + extension);
             // The dialog confirmed replacing the selected name only, before the extension was added.
@@ -131,9 +131,9 @@ private:
             const bool other = presets[i].build != device.provider->fingerprint;
             const auto id = static_cast<int>(i) * actions + first;
             menu.addItem(id, other ? label + "   (saved with another version)" : label);
-            rename.addItem(id + 1, label);
+            rename.addItem(id + 1, label + "...");
             remove.addItem(id + 2, label);
-            export_menu.addItem(id + 3, label);
+            export_menu.addItem(id + 3, label + "...");
         }
         if (presets.empty()) menu.addItem(-1, "No presets for this device yet", false);
         menu.addSeparator();

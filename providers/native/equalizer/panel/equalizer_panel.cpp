@@ -579,7 +579,7 @@ public:
           freeze(theme, "FREEZE", "Holds the spectrum. Drag one of its peaks to put a band there"),
           difference(theme, "DIFFERENCE", "Hear only what the equalizer changes"),
           equal(theme, "EQUAL LOUDNESS", "Plays the result as loud as the input, for a fair comparison"),
-          solo(theme, "SOLO", "Hear only the region around this band") {
+          solo(theme, "SOLO", "Hear only the frequency range around this band") {
         setTitle("EQ panel");
         addAndMakeVisible(frames);
         frames.setInterceptsMouseClicks(false, false);
