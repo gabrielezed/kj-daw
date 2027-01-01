@@ -98,7 +98,7 @@ public:
         if (switches.empty()) text(g, "No MIDI devices detected", getLocalBounds().reduced(18), theme.colors.muted, 14);
         for (std::size_t i = 0; i < switches.size(); ++i) {
             const bool lit = i < shown_rows.size() ? shown_rows[i].active : shown_outputs[i-shown_rows.size()].active;
-            g.setColour(lit ? juce::Colours::limegreen : theme.colors.muted.withAlpha(0.35f));
+            g.setColour(lit ? theme.colors.meter : theme.colors.muted.withAlpha(0.35f));
             g.fillEllipse(static_cast<float>(getWidth()-30), static_cast<float>(switches[i]->getBounds().getCentreY()-5), 10.f, 10.f);
         }
     }

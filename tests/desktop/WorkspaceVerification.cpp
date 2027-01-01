@@ -1822,6 +1822,32 @@ bool Workspace::verify_production(const juce::File& folder) {
                     roll.show_control({});
                     while (state.view.revision > revision && !state.selection.editing(*state.view.project).source->notes.empty()) dispatch(undo);
                 }
+                {
+                    // #224: Piano Roll key check marks notes sounding outside the chosen key in both themes.
+                    const bool was_dark = dark;
+                    state.commit({AddNote{focus, {{0}, {ticks_per_quarter}, 69, 100}},
+                                  AddNote{focus, {{ticks_per_quarter}, {ticks_per_quarter}, 66, 100}},
+                                  AddNote{focus, {{2 * ticks_per_quarter}, {ticks_per_quarter / 4}, 61, 100}}});
+                    key_tonic.setSelectedId(11, juce::sendNotificationSync); // Key A
+                    key_scale.setSelectedId(2, juce::sendNotificationSync);  // Minor
+                    require(roll.key_check.active(), "Piano Roll key check did not activate");
+                    const auto check_a4 = roll.key_check.check(69);
+                    const auto check_fs4 = roll.key_check.check(66);
+                    require(check_a4.has_value() && check_a4->in_key, "A4 should be inside A minor");
+                    require(check_fs4.has_value() && !check_fs4->in_key, "F#4 should be marked outside A minor");
+                    dark = true;
+                    change_theme();
+                    require(image(*this, run.getChildFile("piano-key-check-dark.png"), 2), "Piano Roll key check dark capture failed");
+                    dark = false;
+                    change_theme();
+                    require(image(*this, run.getChildFile("piano-key-check-light.png"), 2), "Piano Roll key check light capture failed");
+                    dark = was_dark;
+                    change_theme();
+                    key_tonic.setSelectedId(1, juce::sendNotificationSync); // Off
+                    require(!roll.key_check.active(), "Piano Roll key check did not turn off");
+                    dispatch(undo);
+                    require(state.selection.editing(*state.view.project).source->notes.empty(), "Piano Roll key check undo did not remove test notes");
+                }
                 dispatch(piano_view);
                 require(!roll.isVisible() && mixer.isVisible(), "Closing the Piano Roll did not restore the mixer");
                 state.selection.choose(drums, {}, false);
