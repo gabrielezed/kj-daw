@@ -271,13 +271,13 @@ TEST_CASE("Modulation discrete changes finish their fade before the next one", "
     const auto base = configured({{"mode", std::int32_t{0}}, {"voices", std::int32_t{1}}, {"depth", 3.}, {"delay", 8.},
                                   {"feedback", 0.}, {"mix", 100.}, {"stereo-phase", 0.}, {"rate", .8}});
     check(base, [](RetainedProcessor& effect, std::size_t at) {
-        if (at && at % 3'072 == 0) effect.deliver("voices", std::int32_t{(at / 3'072 % 8) + 1});
+        if (at && at % 3'072 == 0) effect.deliver("voices", static_cast<std::int32_t>(at / 3'072 % 8 + 1));
     });
     check(base, [](RetainedProcessor& effect, std::size_t at) {
-        if (at && at % 4'096 == 0) effect.deliver("mode", std::int32_t{(at / 4'096) % 2});
+        if (at && at % 4'096 == 0) effect.deliver("mode", static_cast<std::int32_t>(at / 4'096 % 2));
     });
     check(base, [](RetainedProcessor& effect, std::size_t at) {
-        if (at && at % 4'096 == 0) effect.deliver("lfo-shape", std::int32_t{(at / 4'096) % 2});
+        if (at && at % 4'096 == 0) effect.deliver("lfo-shape", static_cast<std::int32_t>(at / 4'096 % 2));
     });
     check(base, [](RetainedProcessor& effect, std::size_t at) {
         static constexpr std::int32_t choices[]{0, 6, 9, 3};
