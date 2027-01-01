@@ -92,9 +92,11 @@ void move_points(std::vector<Automation>& from, std::vector<Automation>& to, con
 } // namespace
 
 PartEditor::PartEditor(Project& project, std::function<std::uint64_t()> entity, std::function<std::uint64_t()> hidden,
-                       std::function<SourceId()> source, std::function<SourceId(MidiSource)> add_source)
+                       std::function<SourceId()> source, std::function<SourceId(MidiSource)> add_source,
+                       std::function<PatternId(PatternId)> copy_pattern)
     : project_(project), entity_(std::move(entity)), hidden_(std::move(hidden)), source_(std::move(source)),
-      add_source_(std::move(add_source)) {
+      add_source_(std::move(add_source)), copy_pattern_(std::move(copy_pattern)) {
+    for (const auto& placement : project.pattern_placements) taken_.insert(placement.id.value);
     for (const auto& item : project.sources)
         for (const auto& note : item.notes) taken_.insert(note.id.value);
     for (const auto& item : project.tracks) {
@@ -175,7 +177,7 @@ void PartEditor::divide(TrackId id, Tick at, bool cut_outside) {
     if (std::ranges::any_of(project_.parts, edge)) return;
     const auto crossed = std::ranges::find_if(project_.parts, [&](const Part& part) { return part.track == id && inside(part, at); });
     if (crossed == project_.parts.end() && !cut_outside) return;
-    cut_track(track(id), at);
+    if (id != pattern_row) cut_track(track(id), at); // A pattern sounds whole in the part where it starts.
     if (crossed == project_.parts.end()) return;
     Part later{{entity_()}, id, at, {crossed->end().value - at.value}, crossed->active, {}};
     for (auto& [variant, content] : crossed->versions) {
@@ -185,6 +187,7 @@ void PartEditor::divide(TrackId id, Tick at, bool cut_outside) {
         move_inside(content.clips, moved.clips, after);
         move_inside(content.regions, moved.regions, after);
         move_points(content.automation, moved.automation, after);
+        move_inside(content.placements, moved.placements, after);
         const auto plays = [](const PartContent& half, SourceId source) {
             return std::ranges::find(half.clips, source, &MidiClip::source) != half.clips.end(); };
         // Clips on both sides can share a source. Each half then has it, and both name one source when they play.
@@ -204,8 +207,13 @@ void PartEditor::order() {
 
 PartContent PartEditor::take_out(const Part& part) {
     PartContent content;
-    auto& from = track(part.track);
     const auto wanted = [&](Tick at) { return inside(part, at); };
+    if (part.track == pattern_row) {
+        move_inside(project_.pattern_placements, content.placements, wanted);
+        for (const auto& placement : content.placements) taken_.erase(placement.id.value);
+        return content;
+    }
+    auto& from = track(part.track);
     move_inside(from.clips, content.clips, wanted);
     move_inside(from.regions, content.regions, wanted);
     move_points(from.automation, content.automation, wanted);
@@ -223,16 +231,30 @@ PartContent PartEditor::take_out(const Part& part) {
     return content;
 }
 
-void PartEditor::put_in(const Part& part, PartContent content) {
+// Two halves of a version can both hold a source that they share. In any other place, one with the same ID and the same
+// notes is that of another version, and an edit of one must not reach the other.
+bool PartEditor::played_by(TrackId id, VariantId variant, SourceId source) {
+    const auto& clips = track(id).clips;
+    return std::ranges::any_of(project_.parts, [&](const Part& part) {
+        return part.track == id && part.active == variant && std::ranges::any_of(clips, [&](const MidiClip& clip) {
+            return clip.source == source && inside(part, clip.start); }); });
+}
+
+void PartEditor::put_in(const Part& part, VariantId variant, PartContent content) {
     // An edit can have moved an object out of this part while another version played. The project keeps that one.
     const auto claim = [&](auto& id) {
         if (!taken_.insert(id.value).second) taken_.insert((id = {hidden_()}).value);
     };
+    for (auto& placement : content.placements) {
+        claim(placement.id);
+        project_.pattern_placements.push_back(placement);
+    }
+    if (part.track == pattern_row) return;
     std::map<SourceId, SourceId> renamed;
     for (auto& source : content.sources) {
         const auto old = source.id;
         const auto* present = find_source(project_, old);
-        if (present && *present == source) continue;
+        if (present && *present == source && (!source_uses(project_, old) || played_by(part.track, variant, old))) continue;
         if (present) renamed.emplace(old, source.id = source_());
         for (auto& note : source.notes) claim(note.id);
         project_.sources.insert(std::ranges::lower_bound(project_.sources, source.id, {}, &MidiSource::id), std::move(source));
@@ -264,6 +286,7 @@ void PartEditor::try_variant(const std::vector<TrackId>& tracks, Tick start, Tic
     for (const auto id : tracks) {
         divide(id, start, true);
         divide(id, end, true);
+        std::map<PatternId, PatternId> patterns;
         std::vector<Part> added;
         auto next = start;
         const auto fill = [&](Tick to) {
@@ -280,10 +303,17 @@ void PartEditor::try_variant(const std::vector<TrackId>& tracks, Tick start, Tic
         for (auto& part : project_.parts) {
             if (part.track != id || part.start < start || part.start >= end) continue;
             auto stored = take_out(part);
-            put_in(part, stored);
+            put_in(part, part.active, stored);
             // What is also placed elsewhere stays linked to the version that was there. The new one gets its own copy.
             std::map<SourceId, SourceId> copies;
-            for (auto& clip : track(id).clips) {
+            if (id == pattern_row) {
+                for (auto& placement : project_.pattern_placements) {
+                    if (!inside(part, placement.start)) continue;
+                    const auto [copy, fresh] = patterns.try_emplace(placement.pattern);
+                    if (fresh) copy->second = copy_pattern_(placement.pattern);
+                    placement.pattern = copy->second;
+                }
+            } else for (auto& clip : track(id).clips) {
                 if (!inside(part, clip.start) || std::ranges::binary_search(stored.sources, clip.source, {}, &MidiSource::id)) continue;
                 const auto [copy, fresh] = copies.try_emplace(clip.source);
                 if (fresh) {
@@ -320,7 +350,7 @@ bool PartEditor::select_variant(const std::vector<TrackId>& tracks, Tick start, 
             auto stored = take_out(part);
             auto content = std::move(chosen->content);
             part.versions.erase(chosen);
-            put_in(part, std::move(content));
+            put_in(part, variant, std::move(content));
             part.versions.insert(std::ranges::lower_bound(part.versions, part.active, {}, &PartVersion::variant),
                                  {part.active, std::move(stored)});
             part.active = variant;
@@ -338,7 +368,7 @@ void refuse_missing(const Project& project, std::uint64_t id, const char* otherw
         for (const auto& [variant, content] : part.versions) {
             const auto has = [&](const auto& items) {
                 return std::ranges::any_of(items, [&](const auto& item) { return item.id.value == id; }); };
-            if (!has(content.clips) && !has(content.regions) &&
+            if (!has(content.clips) && !has(content.regions) && !has(content.placements) &&
                 !std::ranges::any_of(content.sources, [&](const MidiSource& source) { return has(source.notes); })) continue;
             throw Error(ErrorCode::missing, "This belongs to " + name(variant) + ", which is not playing there. Choose it first: variants.select");
         }

@@ -29,6 +29,7 @@ public:
     HistoryStore& operator=(const HistoryStore&) = delete;
 
     VersionHistory versions();
+    bool holds_music(const std::string& snapshot);
     // The document of a checkpoint.
     std::string document(const std::string& snapshot);
 
