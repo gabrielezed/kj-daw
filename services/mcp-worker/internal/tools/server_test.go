@@ -277,6 +277,14 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "offset", "type": "offset", "default": 0, "optional": false},
 					obj{"name": "limit", "type": "limit", "minimum": 1, "maximum": 128, "default": 128, "optional": false},
 				}},
+				obj{"name": "tracks.notes-key", "queryKind": "notes_key", "fields": []any{
+					obj{"name": "revision", "type": "revision", "optional": false},
+					obj{"name": "range", "type": "enum", "enum": []any{"full", "ticks", "section"}, "default": "full", "optional": false},
+					obj{"name": "startTick", "type": "tick", "optional": true},
+					obj{"name": "endTick", "type": "tick", "optional": true},
+					obj{"name": "section", "type": "string", "optional": true},
+					obj{"name": "tracks", "type": "ids", "minItems": 1, "maxItems": 64, "optional": true},
+				}},
 			)
 		}
 		if d.mode == "incompatible" {
@@ -403,7 +411,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		if d.mode == "mismatch" {
 			out["operation"] = "other"
 		}
-	case "tracks.notes-outside-key":
+	case "tracks.notes-outside-key", "tracks.notes-key":
 		out = obj{"revision": "7", "record": strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])}
 	case "history.snapshot":
 		if strings.Join(words[6:], " ") != "clips.list "+session+" 7 9 0 128" {
@@ -1311,6 +1319,20 @@ func TestNotesOutsideKey(t *testing.T) {
 	args["offset"], args["limit"] = 10, 25
 	if got := p.call("query", args, ""); got["record"] != `7 3 "F#" minor 10 25` {
 		t.Fatalf("unexpected paged notes_outside_key request: %#v", got)
+	}
+}
+
+func TestNotesKey(t *testing.T) {
+	p := start(t, "values")
+	p.authorize()
+	if got := p.call("query", obj{"session": session, "kind": "notes_key", "base": "7"}, ""); got["record"] != `7 full` {
+		t.Fatalf("unexpected full notes_key request: %#v", got)
+	}
+	if got := p.call("query", obj{"session": session, "kind": "notes_key", "base": "7", "range": "section", "section": "Drop A"}, ""); got["record"] != `7 section "Drop A"` {
+		t.Fatalf("unexpected section notes_key request: %#v", got)
+	}
+	if got := p.call("query", obj{"session": session, "kind": "notes_key", "base": "7", "range": "ticks", "start_tick": 0, "end_tick": 3840, "tracks": []any{1, 2}}, ""); got["record"] != `7 ticks 0 3840 1,2` {
+		t.Fatalf("unexpected ticks notes_key request: %#v", got)
 	}
 }
 

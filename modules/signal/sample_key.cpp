@@ -58,15 +58,16 @@ struct Evidence {
 };
 
 // `end` is where the section ends. A note that fades before it is an ending, one cut short is not.
-Evidence weigh(std::span<const Moment> moments, double end, bool melody) {
+Evidence weigh(std::span<const Moment> moments, double end, bool melody, bool cap_length = true) {
     PitchClasses sounding{}, rests{};
     std::array<PitchClasses, 12> falls{};
     double rested = 0, moved = 0;
     std::vector<double> lengths;
     for (const auto& moment : moments) {
-        const auto length = std::min(moment.end - moment.start, longest_note);
+        const auto raw_length = moment.end - moment.start;
+        const auto length = cap_length ? std::min(raw_length, longest_note) : raw_length;
         for (std::size_t i = 0; i < 12; ++i) sounding[i] += length * moment.weights[i];
-        lengths.push_back(moment.end - moment.start);
+        lengths.push_back(raw_length);
     }
     bool closed = false;
     if (melody) {
@@ -132,7 +133,7 @@ struct Span {
     std::size_t first, last;
 };
 
-std::vector<Span> key_spans(std::span<const Moment> moments, double change) {
+std::vector<Span> key_spans(std::span<const Moment> moments, double change, bool cap_length = true) {
     std::array<PitchClasses, 24> likely{};
     for (std::size_t k = 0; k < likely.size(); ++k) {
         const auto key = key_at(k);
@@ -145,7 +146,8 @@ std::vector<Span> key_spans(std::span<const Moment> moments, double change) {
     for (std::size_t m = 0; m < moments.size(); ++m) {
         const auto best = static_cast<std::size_t>(std::ranges::max_element(total) - total.begin());
         const auto changed = total[best] - change;
-        const auto length = std::min(moments[m].end - moments[m].start, longest_note);
+        const auto raw_length = moments[m].end - moments[m].start;
+        const auto length = cap_length ? std::min(raw_length, longest_note) : raw_length;
         for (std::size_t k = 0; k < total.size(); ++k) {
             from[m][k] = static_cast<std::uint8_t>(total[k] >= changed ? k : best);
             total[k] = std::max(total[k], changed);
@@ -325,6 +327,105 @@ std::optional<SampleTransposition> suggest_transposition(const SampleKeys& keys,
         best = SampleTransposition{shift, -keys.tuning, moved(shift), moved(0)};
     }
     return best;
+}
+
+NotesKeyAnalysis analyze_notes_key(std::span<const TimedNote> notes, double range_end_seconds) {
+    NotesKeyAnalysis result;
+    std::vector<TimedNote> sorted;
+    sorted.reserve(notes.size());
+    double max_end = range_end_seconds;
+    for (const auto& n : notes) {
+        if (n.end <= n.start) continue;
+        sorted.push_back(n);
+        max_end = std::max(max_end, n.end);
+    }
+    if (sorted.empty()) return result;
+    std::ranges::sort(sorted, [](const TimedNote& a, const TimedNote& b) {
+        return std::tie(a.start, a.end, a.pitch) < std::tie(b.start, b.end, b.pitch);
+    });
+
+    bool monophonic = true;
+    for (std::size_t i = 1; i < sorted.size(); ++i) {
+        if (sorted[i].start < sorted[i - 1].end - 1e-6) {
+            monophonic = false;
+            break;
+        }
+    }
+
+    std::vector<Moment> moments;
+    if (monophonic) {
+        moments.reserve(sorted.size());
+        for (const auto& n : sorted) {
+            const int pc = ((n.pitch % 12) + 12) % 12;
+            Moment m{n.start, n.end, {}, pc};
+            m.weights[static_cast<std::size_t>(pc)] = 1.0;
+            moments.push_back(m);
+        }
+    } else {
+        std::vector<double> edges;
+        edges.reserve(sorted.size() * 2);
+        for (const auto& n : sorted) {
+            edges.push_back(n.start);
+            edges.push_back(n.end);
+        }
+        std::ranges::sort(edges);
+        edges.erase(std::unique(edges.begin(), edges.end(), [](double a, double b) { return std::abs(a - b) <= 1e-9; }),
+                    edges.end());
+        for (std::size_t e = 1; e < edges.size(); ++e) {
+            const double t0 = edges[e - 1], t1 = edges[e];
+            if (t1 - t0 <= 1e-9) continue;
+            const double mid = 0.5 * (t0 + t1);
+            Moment m{t0, t1, {}, -1};
+            bool any = false;
+            for (const auto& n : sorted) {
+                if (n.start > mid) break;
+                if (n.end > mid) {
+                    const int pc = ((n.pitch % 12) + 12) % 12;
+                    m.weights[static_cast<std::size_t>(pc)] += 1.0;
+                    any = true;
+                }
+            }
+            if (any) moments.push_back(m);
+        }
+    }
+    if (moments.empty()) return result;
+
+    const auto whole = weigh(moments, max_end, monophonic, false);
+    for (const auto& m : moments)
+        for (std::size_t i = 0; i < 12; ++i) result.pitch_classes[i] += (m.end - m.start) * m.weights[i];
+    std::size_t distinct_pcs = 0;
+    for (const double w : result.pitch_classes)
+        if (w > 0.0) ++distinct_pcs;
+
+    result.scores = whole.scores;
+    result.candidates = ranked(whole.scores);
+
+    const auto is_ambiguous = [&](const std::vector<SampleKey>& keys, std::size_t note_count) {
+        if (note_count < 4 || distinct_pcs < 4) return true;
+        const double doubt = std::clamp(12.0 / static_cast<double>(note_count), 1.0, 2.0);
+        return keys[1].score > keys[0].score - ambiguous_margin * doubt;
+    };
+
+    const auto spans = key_spans(moments, monophonic ? melody_change : sound_change, false);
+    for (std::size_t i = 0; i < spans.size(); ++i) {
+        const auto next = i + 1 < spans.size() ? moments[spans[i + 1].first].start : max_end;
+        const auto span_moments = std::span(moments).subspan(spans[i].first, spans[i].last - spans[i].first);
+        const auto part = weigh(span_moments, next, monophonic, false);
+        const auto keys = ranked(spans.size() == 1 ? whole.scores : part.scores);
+        const double sec_start = i == 0 ? 0.0 : result.sections.back().end;
+        const double sec_end = i + 1 < spans.size() ? next : max_end;
+        const bool sec_ambiguous = spans.size() == 1 ? is_ambiguous(keys, sorted.size()) : close(keys, span_moments.size(), monophonic);
+        if (!result.sections.empty() && result.sections.back().key.tonic == keys[0].tonic &&
+            result.sections.back().key.scale == keys[0].scale) {
+            result.sections.back().end = sec_end;
+        } else {
+            result.sections.push_back({sec_start, sec_end, keys[0], sec_ambiguous});
+        }
+    }
+    result.ambiguous = is_ambiguous(result.candidates, sorted.size()) || result.sections.size() > 1;
+    result.candidates.resize(6);
+    result.scales = fit_sample_scales(result.pitch_classes);
+    return result;
 }
 
 } // namespace kj

@@ -132,6 +132,7 @@
 | [ADR-136](0136-the-versions-side-by-side.md) | A tray with a card for each version, and differences in words | In development, VARIANT-002 |
 | [ADR-137](0137-combination-inside-versions.md) | Three-way combination compares and edits inside each version | In development, VARIANT-001 |
 | [ADR-138](0138-moments-that-kj-keeps.md) | Moments that KJ keeps by itself, and which of them age thins out | In development, VARIANT-003 |
+| [ADR-140](0140-key-and-scale-from-written-notes.md) | Key and scale from written notes | Proposed, #264, #226 |
 | [ADR-150](0150-dependent-mix-scheduler.md) | Dependency-aware mix scheduler and opt-in live multicore playback | Proposed, ENGINE-001 phase 2 |
 | [ADR-152](0152-native-modulation-effect.md) | Native chorus/flanger modulation effect on the shared moving delay line | Proposed, implemented, MIX-015 (#334) |
 
