@@ -444,6 +444,89 @@ TEST_CASE("Delay changes Time, Sync and time mode while playing without a click"
     });
 }
 
+TEST_CASE("Delay fractional free times match the old effect with automated Mix or Feedback at 44.1 kHz", "[audio][delay]") {
+    constexpr unsigned sample_rate = 44'100;
+    const auto input_l = noise(sample_rate, 31, .3f);
+    Signal input_r(input_l.size());
+    for (std::size_t i = 0; i < input_r.size(); ++i)
+        input_r[i] = static_cast<float>(.2 * std::sin(2 * pi * 173. * static_cast<double>(i) / sample_rate)) + .4f * input_l[i];
+    const auto worst_after = [](std::span<const float> a, std::span<const float> b, std::size_t from) {
+        double worst = 0;
+        for (std::size_t i = from; i < a.size(); ++i) worst = std::max(worst, std::abs(static_cast<double>(a[i]) - b[i]));
+        return worst;
+    };
+    for (const double time_ms : {321.3, 251.7}) {
+        for (const bool automate_mix : {true, false}) {
+            const double old_mix = 25., old_feedback = 60.;
+            const double new_mix = automate_mix ? 47. : old_mix;
+            const double new_feedback = automate_mix ? old_feedback : 33.;
+            const DeviceState old{"kj.delay", 2, {{"feedback", old_feedback}, {"mix", old_mix}, {"sync", std::int32_t{0}}, {"time", time_ms}}};
+            const auto migrated = devices().effective_effect(old);
+            auto effect = provider().create_processor(migrated, {sample_rate, 256, 2, true});
+            (void)effect->activate();
+            effect->reset();
+            REQUIRE(effect->deliver(automate_mix ? "mix" : "feedback", automate_mix ? new_mix : new_feedback));
+            Signal left = input_l, right = input_r;
+            for (std::size_t at = 0; at < left.size(); at += 256) {
+                const auto count = std::min<std::size_t>(256, left.size() - at);
+                effect->process({at, {}, 120'000, 4, 4, false}, {}, std::span(left).subspan(at, count), std::span(right).subspan(at, count));
+            }
+            Signal old_left = input_l, old_right = input_r;
+            LegacyDelay reference;
+            reference.mix = new_mix;
+            reference.feedback = new_feedback;
+            reference.time_ms = time_ms;
+            reference.run(sample_rate, old_left, old_right, 256, nullptr);
+            const auto from = static_cast<std::size_t>(sample_rate * .2);
+            const auto diff = std::max(worst_after(left, old_left, from), worst_after(right, old_right, from));
+            const auto error_db = 20 * std::log10(std::max(diff, 1e-12) / .3);
+            INFO("time " << time_ms << " automate " << (automate_mix ? "mix" : "feedback") << " diff " << diff << " (" << error_db << " dB)");
+            CHECK(diff < 1e-4);
+        }
+    }
+}
+
+TEST_CASE("Delay crossfade keeps a continuous Time drag and automation click-free", "[audio][delay]") {
+    const auto tone = sine(rate, 200, .5, 2.2);
+    const auto state = configured({{"mix", 100.}, {"feedback", 45.}, {"time", 250.}});
+    const auto worst = [](std::span<const float> samples) {
+        double result = 0;
+        for (std::size_t i = 1; i < samples.size(); ++i)
+            result = std::max(result, std::abs(static_cast<double>(samples[i]) - samples[i - 1]));
+        return result;
+    };
+    // A knob drag updates Time at every block while moving it from 250 to 450 ms over half a second.
+    const auto dragged = run(state, tone, tone, 256, nullptr, rate, [](RetainedProcessor& effect, std::size_t at) {
+        const auto part = std::min(1., static_cast<double>(at) / (static_cast<double>(rate) * .5));
+        effect.deliver("time", 250. + 200. * part);
+    });
+    const auto dragged_step = worst(dragged.left);
+    INFO("drag worst step " << dragged_step);
+    CHECK(dragged_step < .06);
+    // The same move through a Time automation lane at points every 32 frames.
+    const auto time_index = static_cast<unsigned>(std::ranges::find(provider().parameters, "time", &ParameterDescriptor::id) -
+                                                  provider().parameters.begin());
+    auto effect = provider().create_processor(state, {rate, 256, 2, true});
+    (void)effect->activate();
+    effect->reset();
+    Signal left = tone, right = tone;
+    std::vector<ProcessorParameter> points;
+    for (std::size_t at = 0; at < left.size(); at += 256) {
+        const auto count = std::min<std::size_t>(256, left.size() - at);
+        points.clear();
+        for (std::size_t i = 0; i < count; i += parameter_point_frames) {
+            const auto part = std::min(1., static_cast<double>(at + i) / (static_cast<double>(rate) * .5));
+            points.push_back({static_cast<unsigned>(i), time_index, 250. + 200. * part});
+        }
+        ProcessorContext context{at, {}, 120'000, 4, 4, false};
+        context.parameters = points;
+        effect->process(context, {}, std::span(left).subspan(at, count), std::span(right).subspan(at, count));
+    }
+    const auto automated_step = worst(left);
+    INFO("automation worst step " << automated_step);
+    CHECK(automated_step < .06);
+}
+
 TEST_CASE("Delay parameters are discoverable, saved, automated and undone like the existing controls", "[contract][delay]") {
     const auto& catalog = devices();
     std::ostringstream discovery;

@@ -230,7 +230,7 @@ public:
                         const auto frame = context.frame + done;
                         const auto limit = static_cast<double>(lines_[0].capacity() - 8);
                         for (std::size_t c = 0; c < 2; ++c)
-                            movers_[c].reset(base_delay(context, frame, c, legacy_values_, limit));
+                            movers_[c].reset(base_delay(context, frame, c, legacy_values_, limit, true));
                         started_ = true;
                     }
                     new_started_ = true;
@@ -248,14 +248,11 @@ private:
         double from{};
         double to{};
         double fade{};
-        double last_target{};
         bool fading{};
-        bool primed{};
         void reset(double delay) noexcept {
-            current = from = to = last_target = delay;
+            current = from = to = delay;
             fade = 0;
             fading = false;
-            primed = true;
         }
     };
     struct Tone {
@@ -288,18 +285,27 @@ private:
     bool settle_{true};
     unsigned tone_counter_{};
 
+    static bool free_channel(std::size_t channel, const std::array<double, count>& p) noexcept {
+        if (channel == 1 && p[link] > .5) return free_channel(0, p);
+        if (channel == 1) return std::lround(p[sync_right]) == 0;
+        return std::lround(p[sync]) == 0;
+    }
     double base_delay(const ProcessorContext& context, std::uint64_t frame, std::size_t channel,
-                      const std::array<double, count>& p, double limit) const noexcept {
-        if (channel == 1 && p[link] > .5) return base_delay(context, frame, 0, p, limit);
+                      const std::array<double, count>& p, double limit, bool round_free) const noexcept {
+        if (channel == 1 && p[link] > .5) return base_delay(context, frame, 0, p, limit, round_free);
         const auto sync_limit = std::min(limit, 2. * static_cast<double>(rate_));
+        const auto free_frames = [&](double milliseconds) {
+            const auto frames = std::max(1., milliseconds * static_cast<double>(rate_) / 1000);
+            return round_free ? std::max(1., std::round(frames)) : frames;
+        };
         if (channel == 1) {
             const auto sync_choice = static_cast<std::int32_t>(std::lround(p[sync_right]));
             if (sync_choice != 0) return synced_delay(context, frame, sync_choice, rate_, sync_limit);
-            return std::max(1., p[time_right] * static_cast<double>(rate_) / 1000);
+            return free_frames(p[time_right]);
         }
         const auto sync_choice = static_cast<std::int32_t>(std::lround(p[sync]));
         if (sync_choice != 0) return synced_delay(context, frame, sync_choice, rate_, sync_limit);
-        return std::max(1., p[time] * static_cast<double>(rate_) / 1000);
+        return free_frames(p[time]);
     }
 
     void legacy_config(double* p) const noexcept {
@@ -377,7 +383,8 @@ private:
         for (std::size_t n = 0; n < left.size(); ++n) {
             const auto frame = context.frame + offset + n;
             if (!started_) {
-                for (std::size_t c = 0; c < 2; ++c) movers_[c].reset(std::clamp(base_delay(context, frame, c, goal_, limit), 1., limit));
+                for (std::size_t c = 0; c < 2; ++c)
+                    movers_[c].reset(std::clamp(base_delay(context, frame, c, goal_, limit, smoothing_[mod_depth] <= 1e-9), 1., limit));
                 started_ = true;
                 new_started_ = true;
             }
@@ -387,8 +394,10 @@ private:
             }
             const auto xl = left[n], xr = right[n];
             // Delay time targets; each channel moves independently unless linked.
+            const auto round_free = smoothing_[mod_depth] <= 1e-9;
             std::array<double, 2> target{};
-            for (std::size_t c = 0; c < 2; ++c) target[c] = std::clamp(base_delay(context, frame, c, goal_, limit), 1., limit);
+            for (std::size_t c = 0; c < 2; ++c)
+                target[c] = std::clamp(base_delay(context, frame, c, goal_, limit, round_free), 1., limit);
             // Stereo modulation is shared phase with a quarter-cycle offset between left and right.
             const auto depth_frames = smoothing_[mod_depth] * sample_rate / 1000;
             const auto rate_hz = std::max(0., smoothing_[mod_rate]);
@@ -411,18 +420,19 @@ private:
                     const auto max_step = .5;
                     if (std::abs(delta) <= max_step) mover.current = target_delay;
                     else mover.current += std::copysign(max_step, delta);
-                    mover.last_target = target_delay;
                     a = b = mover.current;
                 } else {
-                    const auto jump = mover.primed && std::abs(target_delay - mover.last_target) > 4.;
-                    if (!mover.fading && jump) {
+                    const auto free = free_channel(c, goal_);
+                    const auto change = free ? std::abs(target_delay - mover.current) > 1e-6
+                                             : std::abs(target_delay - mover.current) > 4.;
+                    if (!mover.fading && change) {
                         mover.from = mover.current;
+                        mover.to = target_delay;
                         mover.fade = 0;
                         mover.fading = true;
                     }
-                    mover.last_target = target_delay;
                     if (mover.fading) {
-                        mover.to = target_delay;
+                        // The target of a running fade stays fixed; a newer target starts another fade when it ends.
                         a = mover.from;
                         b = mover.to;
                         blend = mover.fade;
@@ -436,7 +446,6 @@ private:
                         mover.current = target_delay;
                         a = b = mover.current;
                     }
-                    mover.primed = true;
                 }
                 const auto mod = c == 0 ? off_l : off_r;
                 const auto age_a = std::clamp(a + mod - 1., 0., capacity - 3.);

@@ -13,11 +13,13 @@ native chorus/flanger (#334) both need a delay line read at a moving, interpolat
   character, ducking and time-change controls. `migrate` converts schema 1 positions and schema 2 values, fills the
   new controls with their neutral defaults, and sets Right Time from the old single Time so turning Link off does
   not jump. No project format change is needed because processor effect state already carries its schema.
-- **Neutral states keep the old arithmetic.** While the new controls at their defaults remain untouched, the
-  processor runs the earlier free and synced algorithms verbatim, including the grid warp through tempo changes
-  and the two-second synced line. A migrated or newly saved project with these controls at their neutral values
-  therefore renders sample-identically. Once a control or Time/Sync moves, the extended engine takes over without
-  resetting the delay history.
+- **Neutral states keep the old arithmetic.** While the new controls and Time/Sync at their starting values remain
+  untouched, the processor runs the earlier free and synced algorithms verbatim, including the grid warp through
+  tempo changes and the two-second synced line. A static migrated or newly saved project with these controls at
+  their neutral values therefore renders sample-identically. Once a control or Time/Sync moves, the extended
+  engine takes over without resetting the delay history, smooths continuous controls over 5 ms, and rounds a free
+  time to whole frames whenever Mod Depth is zero. An old project with automated Mix or Feedback therefore still
+  matches the old effect apart from that smoothing, with no fractional interpolation or treble loss.
 - **Shared delay line.** `providers/native/dsp/modulated_delay.hpp` holds a self-contained ring with integer,
   linear and Catmull-Rom cubic taps. The delay and #334 use the same file unchanged. Allocation happens only in
   `activate()`; the callback has no allocations or locks.
@@ -28,9 +30,11 @@ native chorus/flanger (#334) both need a delay line read at a moving, interpolat
   the dry input plays. Modulation moves the read position with a sine LFO; its phase derives from the running
   frame so renders, seeks and block splits agree.
 - **No clicks on Time, Sync or mode changes.** Time Mode chooses Crossfade (two taps blended over 30 ms) or Glide
-  (the read position slews toward the new time, up to half a sample per sample). The transition state is reset on
-  clear but survives block splits. Feedback is defined up to 95 %, below oscillation; saturation and the filter
-  path remain bounded at that maximum. Free time reaches 4001 ms; synced times keep the two-second rule.
+  (the read position slews toward the new time, up to half a sample per sample). A running crossfade keeps its
+  target fixed and finishes before a newer target starts the next fade, so a continuous Time drag or automation
+  ramp stays clean. The transition state is reset on clear but survives block splits. Feedback is defined up to
+  95 %, below oscillation; saturation and the filter path remain bounded at that maximum. Free time reaches
+  4001 ms; synced times keep the two-second rule.
 - **Panel and access.** A dedicated panel in the knob, fader and LED style shows the left and right repeat
   timeline with decay, tone, stereo and modulation cues, in both themes. Every control is an ordinary descriptor:
   saved in the device state, writable by `inserts.set-parameter`, continuous controls automatable, undoable and

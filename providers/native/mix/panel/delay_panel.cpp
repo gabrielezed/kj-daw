@@ -61,8 +61,13 @@ public:
             const auto x = x_of(ms);
             g.setColour(theme.colors.grid);
             g.drawVerticalLine(juce::roundToInt(x), top, bottom);
+            constexpr int label_width = 42;
+            auto label_x = juce::roundToInt(x) + 2;
+            if (label_x + label_width > juce::roundToInt(view.getRight()))
+                label_x = juce::roundToInt(view.getRight()) - label_width;
             ui::text(g, ms >= 1000 ? juce::String(ms / 1000., 1) + " s" : juce::String(juce::roundToInt(ms)) + " ms",
-                     {juce::roundToInt(x) + 2, static_cast<int>(footer.getY()) + 1, 42, 14}, theme.colors.muted, 9);
+                     {label_x, footer.getY() + 1, label_width, 14}, theme.colors.muted, 9,
+                     false, label_x != juce::roundToInt(x) + 2 ? juce::Justification::centredRight : juce::Justification::centredLeft);
         }
         g.setColour(theme.colors.line);
         g.drawHorizontalLine(juce::roundToInt(middle), static_cast<int>(view.getX()), static_cast<int>(view.getRight()));
