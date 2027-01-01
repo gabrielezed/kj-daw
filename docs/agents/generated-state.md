@@ -113,7 +113,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] [--only-tracks ID[,ID...]] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]`
 - `kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] --table all|mix|TRACK[,TRACK...] [--bars-per-section BARS] [--analyzers all|ID[,ID...]]`
 - `kj-headless graph PROJECT`
-- `kj-headless bench PROJECT`
+- `kj-headless bench PROJECT [--workers N] [--block FRAMES]`
 
 ## MCP tools
 
