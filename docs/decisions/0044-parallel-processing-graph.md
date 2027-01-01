@@ -1,6 +1,6 @@
 # ADR-044 | Dependency-aware parallel processing graph
 
-Status: proposed for ENGINE-001. Phase 1 (graph derivation and offline serial measurement without parallelism) is implemented; the parallel scheduler is not implemented in this phase. Builds on [processing graph](../specifications/10-processing-graph.md), [audio engine](../specifications/09-audio-engine.md), [ADR-024](0024-serial-routing.md) and [ADR-031](0031-serial-compensation-proposal.md).
+Status: proposed for ENGINE-001. Phase 1 (graph derivation and offline serial measurement without parallelism) is implemented. The phase 2 scheduler decision is [ADR-150](0150-dependent-mix-scheduler.md), which supersedes the scheduler options and recommendation below. Builds on [processing graph](../specifications/10-processing-graph.md), [audio engine](../specifications/09-audio-engine.md), [ADR-024](0024-serial-routing.md) and [ADR-031](0031-serial-compensation-proposal.md).
 
 **Context.** KJ currently executes the prepared stereo mix serially in `mix_stereo` (`modules/audio/playback.cpp`): active tracks, track insert chains, group buses, group insert chains, master inserts and master gain run sequentially on one thread. Before committing to a parallel audio scheduler, KJ needs a concrete DAG representation of the prepared mix and serial per-node timings so the theoretical speed-up (`total_node_time / critical_path_time`) is measured per fixture rather than guessed.
 
@@ -17,6 +17,8 @@ Status: proposed for ENGINE-001. Phase 1 (graph derivation and offline serial me
 | **B. Dependency-driven work stealing (in-degree countdown)** | Precompile adjacency lists and initial predecessor counts into the immutable plan. When a node finishes, it decrements each successor's atomic counter (`fetch_sub`) and pushes ready successors onto its local bounded lock-free deque; idle workers steal from peer deques. | Exploits fine-grained overlap across unequal chain lengths (e.g. a ready group bus runs while an unrelated heavy track chain finishes) and generalizes cleanly to nested groups and sidechains. | Higher per-node synchronization overhead (atomic counters + deque ops); for small graphs (2–5 cheap native tracks), scheduling overhead can exceed serial execution unless gated by a minimum work/node threshold. |
 
 **Recommendation for Phase 2.** Start with a hybrid/cost-gated prototype comparing Option A and Option B on `kj-headless bench` fixtures (from 2-track native projects up to 36-track routed sessions with VST3 inserts), keeping single-thread serial execution whenever `theoretical_speedup < 1.3` or `total_node_micros` is below the dispatch break-even threshold.
+
+*Phase 2 update.* Both options were measured; [ADR-150](0150-dependent-mix-scheduler.md) records the ready-node implementation, removes static levels and replaces the cost model with a measured four-active-track threshold, a fixed pool, a bounded deadline rule and opt-in live playback.
 
 **Real-time constraints (mandatory for Phase 2).**
 
