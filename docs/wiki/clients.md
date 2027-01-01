@@ -22,6 +22,6 @@ A transport request changes runtime intent without committing music. A candidate
 
 Request [routing discovery](../engineering/api-coverage.md#routing-profile) for 93 commands and effect descriptors. Query routing at a checked revision via [desktop dispatch](../../modules/ui/core/LiveSession.cpp). The pattern profile still returns 63 commands.
 
-Each audio item in the routing page carries its fades, properties, group and takes, so a client can read before it writes. Discover `kj_history` for separately authorized durable operations. Checkpoint before switching. Select and open reset undo and transport and end every grant. Reconnect for the new session. [Authority](../decisions/0037-live-musical-history.md).
+Each audio item in the routing page carries its fades, properties, group and takes, so a client can read before it writes. Discover `kj_history` for separately authorized durable operations. KJ keeps the working music before a switch. Select and open are one undo step in the same session. [Authority](../decisions/0037-live-musical-history.md).
 
 Routing clients can create a child or place an existing manifest asset at a tick. Local import stays with the desktop. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md).

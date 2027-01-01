@@ -1,9 +1,10 @@
 // HISTORY-005: every step of a history write, as a crash would leave the files there, and as a failure at that point (ADR-119).
-#include <kj/persistence.hpp>
+#include "../../modules/persistence/history_store.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <random>
@@ -51,7 +52,8 @@ void copy_project(const fs::path& from, const fs::path& to) {
 std::map<std::string, std::string> music(const ProjectStorage& storage) {
     std::map<std::string, std::string> found;
     const auto history = storage.versions();
-    for (const auto& checkpoint : history.checkpoints) found[checkpoint.id] = text(storage.open_version(checkpoint.id));
+    for (const auto& checkpoint : history.checkpoints)
+        if (!history.thinned.contains(checkpoint.id)) found[checkpoint.id] = text(storage.open_version(checkpoint.id));
     for (const auto& variant : history.variants)
         found["variant " + variant.name] = variant.head + (variant.name == history.current ? " current" : "");
     return found;
@@ -250,6 +252,53 @@ TEST_CASE("Forgetting undo steps survives a crash at each step", "[history]") {
     CHECK_FALSE(fs::exists(start / history_name / "music.new"));
     CHECK(storage.versions().checkpoints.size() == 4);
     CHECK(steps(storage) == std::vector{"undo " + text(study(60))});
+}
+
+TEST_CASE("Thinning old moments survives a crash at each step", "[history]") {
+    Folder folder;
+    const auto start = folder.path / "start";
+    fs::create_directories(start);
+    { ProjectStorage(start / name).save(study(1)); }
+    // Sixty moments of one hour, three weeks ago, with a name in the middle.
+    constexpr std::int64_t hour = 3'600'000;
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto day = (now / hour / 24 - 21) * hour * 24;
+    std::string named;
+    {
+        HistoryStore files(start / name);
+        VersionHistory history{{}, {{"Main", {}}}, "Main", {}};
+        for (std::uint32_t i = 0; i < 60; ++i) {
+            const auto document = text(*noise(i));
+            Checkpoint next{{}, {}, text_digest(document), "While working", "KJ", day + i * 1000, Moment::interval};
+            if (i == 20) { next.name = "Good one"; next.moment = Moment::none; }
+            if (i) next.parents = {history.variants[0].head};
+            next.id = text_digest(checkpoint_record(next));
+            if (i == 20) named = next.id;
+            history.variants[0].head = next.id;
+            history.checkpoints.push_back(next);
+            files.add_checkpoint(next.id, document, history);
+        }
+    }
+    REQUIRE(fs::file_size(start / history_name / "music.pack") > 1'000'000);
+    survive(start, keep_version, 3);
+    survive(start, forget, 3);
+    ProjectStorage storage(start / name);
+    const auto head = storage.versions().variants[0].head;
+    forget(storage);
+    CHECK(fs::file_size(start / history_name / "music.pack") < 200'000);
+    const auto history = storage.versions();
+    CHECK(history.checkpoints.size() == 60); // The records stay, so that the line is whole.
+    CHECK(history.thinned.size() == 58);
+    const auto shown = moments_of(history, "Main");
+    REQUIRE(shown.size() == 2);
+    CHECK(shown[0].id == head);
+    CHECK(shown[1].id == named);
+    CHECK(text(storage.open_version(named)) == text(*noise(20)));
+    CHECK_THROWS_AS(storage.open_version(history.checkpoints[0].id), Error);
+    CHECK_FALSE(storage.holds(history.checkpoints[0].id, *noise(0)));
+    // Music that was given up is stored again when it comes back.
+    const auto again = storage.keep_moment(*noise(0), Moment::save, "Saved", "KJ").id;
+    CHECK(text(storage.open_version(again)) == text(*noise(0)));
 }
 
 TEST_CASE("Files of a conversion stay while a version is only there", "[history]") {

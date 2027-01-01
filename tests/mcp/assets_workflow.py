@@ -362,6 +362,14 @@ async def render_to_audio(tool, base, track):
     undone = await tool("undo", base=revision)
     assert await pages(tool, "routing", undone["revision"]) == before
     assert await pages(tool, "assets", undone["revision"]) == assets
+    # ADR-134: the whole song as the kept audio of a version, in one edit.
+    receipt = await tool("render_to_audio", base=undone["revision"], channel="0", asset_only=True, keep_variant="0")
+    done = await settled(receipt["jobId"])
+    assert done["state"] == "completed" and done["keptVariant"] == "0" and done["trackId"] is None, done
+    kept = next(row for row in await pages(tool, "assets", done["revision"]) if row["id"] == done["assetId"])
+    assert len(kept["kept"]) == 1 and kept["kept"][0]["variant"] == "0" and kept["kept"][0]["time"] > 1_700_000_000, kept
+    undone = await tool("undo", base=done["revision"])
+    assert await pages(tool, "assets", undone["revision"]) == assets
     # Whatever the cancel interrupts, a job that did not complete left the project alone.
     receipt = await tool("render_to_audio", base=undone["revision"], channel=track, sample_rate_hz=192000, asset_only=True)
     await job("cancel", job_id=receipt["jobId"])
@@ -435,6 +443,9 @@ async def routing_entities(tool, base, track):
     edited = await tool("commit_transaction", base=edited["revision"], operations=[
         op("variants.send-settings", channel=child, variant="0", settings="gain")])
     assert (await differences(edited["revision"])).keys() == apart.keys() - {"gain"}
+    recording = (await pages(tool, "assets", edited["revision"]))[0]["id"]
+    edited = await tool("commit_transaction", base=edited["revision"], operations=[
+        op("variants.keep-audio", variant="0", asset=recording, time=1798700000)])
     # #244: a label says what an insert holds, and the reads say when that may have changed.
     row = next(item for item in await pages(tool, "routing", edited["revision"]) if item["id"] == track)
     slot = row["inserts"][-1]["id"]

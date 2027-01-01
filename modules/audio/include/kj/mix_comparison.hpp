@@ -18,6 +18,10 @@ struct MixRender {
 MixRender render_mix(const Project&, TickRange, unsigned sample_rate, const DeviceCatalog&, class ProcessorDomain* = nullptr,
                      std::stop_token = {}, const std::function<void(ChannelRenderProgress)>& progress = {});
 
+// The integrated loudness of a recording. Null when it is too quiet or too short to measure.
+std::optional<double> integrated_loudness(const AudioAssetContent&);
+
+// A mix without audio is not there: the other one is then heard alone.
 struct ComparedMix {
     std::string name;
     std::shared_ptr<const AudioAssetContent> audio;
