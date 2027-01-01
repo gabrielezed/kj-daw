@@ -168,6 +168,7 @@ private:
         std::string audio_request;
         juce::var audio_response;
         std::uint64_t serial{}; // Owns this grant's named undo steps.
+        bool moment_kept{};     // KJ kept the music before the first change of this client.
         bool allow_all{};       // No confirmations, and no time limit while the client process runs (ADR-069).
     };
     struct LostGrant { std::string ticket; const char* reason; };
@@ -238,7 +239,8 @@ private:
     Revision commit_script(const script::Run&, std::span<const Command>);
     std::string receive(std::string, std::uint32_t, const platform::LocalPipe::Cancelled&);
     juce::var dispatch(Request&);
-    juce::var history_result(const Request&, unsigned scopes);
+    juce::var history_result(const Request&, unsigned scopes, const std::string& client);
+    void keep_before(Grant&);
     juce::var dispatch_audio(Request&, Grant&);
     juce::var dispatch_bounce(Request&, Grant&);
 };

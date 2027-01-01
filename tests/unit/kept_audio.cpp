@@ -122,7 +122,7 @@ TEST_CASE("VARIANT-004 kept audio is saved, read and compared", "[variants][kept
     };
     CHECK(count(song.project()) == 2);
     CHECK(count(without) == 0);
-    for (const auto& [from, to] : {std::pair{"KJ-PROJECT 39", "KJ-PROJECT 38"}, {"kept-audio 0 1 100", "kept-audio 0 9 100"},
+    for (const auto& [from, to] : {std::pair{"KJ-PROJECT 40", "KJ-PROJECT 38"}, {"kept-audio 0 1 100", "kept-audio 0 9 100"},
                                    {"kept-audio 0 1 100", "kept-audio 77 1 100"}, {"kept-audio 0 1 100", "kept-audio 0 1"}}) {
         auto damaged = text;
         damaged.replace(damaged.find(from), std::string_view(from).size(), to);

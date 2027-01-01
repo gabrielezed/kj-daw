@@ -1,6 +1,7 @@
 #pragma once
 
 #include "expression.hpp"
+#include "mix_worker.hpp"
 #include "occurrences.hpp"
 #include <atomic>
 #include <limits>
@@ -202,7 +203,7 @@ std::size_t note_events(const NoteFeed& feed, std::uint64_t frame, std::size_t c
 // The stage hears the arrangement `upstream` frames behind the mix frame (ADR-031), so its
 // musical context is offset by that delay and split at tempo and meter boundaries.
 bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::span<const ParameterAutomation> automation,
-                    std::uint64_t first, std::uint64_t upstream, std::span<float> left, std::span<float> right, MixScratch& work,
+                    std::uint64_t first, std::uint64_t upstream, std::span<float> left, std::span<float> right, MixNodeScratch& work,
                     const NoteFeed* notes = nullptr, std::span<const float> key_left = {}, std::span<const float> key_right = {}) noexcept {
     if (lane.block_muted || !lane.instance) {
         std::ranges::fill(left, 0.f);
@@ -503,7 +504,7 @@ std::size_t carry_notes(ProcessorLane& lane, const ProcessorTrack& track, std::u
 }
 
 bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::span<const ParameterAutomation> automation, std::uint64_t first,
-                   std::span<float> left, std::span<float> right, MixScratch& work) noexcept {
+                   std::span<float> left, std::span<float> right, MixNodeScratch& work) noexcept {
     auto& lane = *track.lane;
     if (lane.block_muted || !lane.instance) {
         std::ranges::fill(left, 0.f);

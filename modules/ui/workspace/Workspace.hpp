@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../arrangement/Arrangement.hpp"
+#include "../arrangement/VariantTray.hpp"
 #include "../inspector/Inspector.hpp"
 #include "../inspector/EffectEditor.hpp"
 #include "../inspector/InstrumentEditor.hpp"
@@ -433,8 +433,10 @@ private:
     TrackId keys_track{};
     TempoPoint tempo_point{};
     PatternId tempo_edit_loop{};
-    juce::ComboBox snap, tool, lane_height;
-    juce::Label position, elapsed, effective_tempo, meter, arrange_title, context, status, device_label;
+    juce::ComboBox snap, tool, lane_height, key_tonic, key_scale;
+    juce::Label position, elapsed, effective_tempo, meter, arrange_title, context, key_status, status, device_label;
+    PitchMappingCache key_mapping;
+    void sync_piano_key_check();
     juce::Label export_status;
     juce::TextButton export_cancel{"Cancel Export"};
     double export_fraction{-1.0};
@@ -452,6 +454,9 @@ private:
     std::shared_ptr<CompareTask> active_compare; // Shares export_job and the progress row too.
     std::optional<Comparison> comparison;
     CompareBar compare_bar{theme};
+    std::unique_ptr<VariantTray> tray; // The versions of one place, below the arrangement.
+    bool tray_open{}; // The full mixer hides it.
+    void show_versions_of(const VariantPlace&);
     // Beside what plays now, the song after `choice`.
     void compare(const Command& choice, const juce::String& now, const juce::String& other);
     // ADR-134: the render that a version of the song keeps, to hear it also without its plug-ins.

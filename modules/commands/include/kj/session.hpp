@@ -44,6 +44,7 @@ struct SetScriptArguments { ScriptId script; std::string arguments; std::uint64_
 struct SetScriptResults { ScriptId script; SavedScript::Results results; };
 struct RemoveScript { ScriptId script; };
 // VARIANT-001 (ADR-118). A length of zero reaches the end of the song. An empty name becomes "Variant 2" and so on.
+// No track stands for every track and the pattern row (ADR-135). ID zero is the pattern row.
 struct TryVariant { std::vector<TrackId> tracks; Tick start, length; std::string name; };
 struct SelectVariant { std::vector<TrackId> tracks; Tick start, length; VariantId variant; }; // ID zero is Original.
 // ADR-128: the sound of channels, where zero is the master. No channels are all of them. An empty name becomes "Sound 2",

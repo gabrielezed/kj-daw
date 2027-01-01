@@ -22,7 +22,7 @@ KJ keeps all settings of every version, and refuses a VST3 build other than the 
 - Removing the kept audio also removes its asset when nothing else uses it. The file stays on the disk, since undo and older versions of the project can need it, until Clean Up of the [space plan](../specifications/19-variants-and-history.md#space) exists.
 - Removing a variant removes its record and leaves the asset in the Library.
 - The audio is loaded with the project like a recording, and counts in the same memory budget.
-- Combining projects reports kept audio as not combined, like the variants themselves.
+- Combining projects brings kept audio along when the recording is there ([ADR-137](0137-combination-inside-versions.md)).
 
 ## Alternatives considered
 

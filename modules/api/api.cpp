@@ -65,13 +65,13 @@ std::vector<Id> id_list(Input& input) {
     return ids;
 }
 
-// "all" for every channel, which an empty list stands for, or IDs with 0 for the master.
-std::vector<std::uint64_t> channel_list(Input& input) {
-    std::vector<std::uint64_t> ids;
+// "all", which an empty list stands for, or IDs that may be 0. `members` and `zero` name them in an error.
+template<class Id> std::vector<Id> list_or_all(Input& input, const char* members, const char* zero) {
+    std::vector<Id> ids;
     const auto add = [&](std::optional<std::uint64_t> id) {
         if (!id || *id > max_entity_id) return false;
-        if (ids.size() == max_batch) throw Error(ErrorCode::limit, "Too many IDs. Use all for every channel");
-        ids.push_back(*id);
+        if (ids.size() == max_batch) throw Error(ErrorCode::limit, "Too many IDs. Use all instead");
+        ids.push_back(Id{*id});
         return true;
     };
     if (!input.record()) {
@@ -79,7 +79,7 @@ std::vector<std::uint64_t> channel_list(Input& input) {
         if (const auto* text = std::get_if<std::string>(&value.data); text && *text == "all") return ids;
         for (const auto& item : rows(name, value, 1, max_batch))
             if (!add(exact_integer<std::uint64_t>(item)))
-                reject_field(name, "\"all\" or a list of channel IDs, 0 for the master", shown(item) + " at position " + std::to_string(ids.size() + 1));
+                reject_field(name, "\"all\" or a list of " + std::string(members) + " IDs, 0 for " + zero, shown(item) + " at position " + std::to_string(ids.size() + 1));
         return ids;
     }
     const auto token = input.word();
@@ -90,11 +90,13 @@ std::vector<std::uint64_t> channel_list(Input& input) {
         std::uint64_t id{};
         const auto parsed = std::from_chars(value.data(), value.data() + value.size(), id);
         if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || !add(id))
-            throw Error(ErrorCode::format, "Expected all or comma-separated channel IDs, 0 for the master");
+            throw Error(ErrorCode::format, "Expected all or comma-separated " + std::string(members) + " IDs, 0 for " + zero);
         if (delimiter == std::string_view::npos) return ids;
         remaining.remove_prefix(delimiter + 1);
     }
 }
+std::vector<std::uint64_t> channel_list(Input& input) { return list_or_all<std::uint64_t>(input, "channel", "the master"); }
+std::vector<TrackId> row_list(Input& input) { return list_or_all<TrackId>(input, "track", "the row of patterns"); }
 
 // Names with a space between them.
 std::vector<std::string> setting_names(const std::string& text) {
@@ -598,9 +600,9 @@ constexpr std::array operations{
         return SetScriptResults{script, {first, end, first_source, end_source}};
     }>("scripts.set-results", "script:scriptId first:u64 end:u64 firstSource:u64 endSource:u64"),
     operation<[](Input& r) { return RemoveScript{entity<ScriptId>(r)}; }>("scripts.remove", "script:scriptId"),
-    operation<[](Input& r) { return TryVariant{id_list<TrackId>(r), tick(r), tick(r), r.name()}; }>(
+    operation<[](Input& r) { return TryVariant{row_list(r), tick(r), tick(r), r.name()}; }>(
         "variants.try", "tracks:trackIds start:tick length:tick name:string", "variant"),
-    operation<[](Input& r) { return SelectVariant{id_list<TrackId>(r), tick(r), tick(r), {r.integer<std::uint64_t>()}}; }>(
+    operation<[](Input& r) { return SelectVariant{row_list(r), tick(r), tick(r), {r.integer<std::uint64_t>()}}; }>(
         "variants.select", "tracks:trackIds start:tick length:tick variant:variantId"),
     operation<[](Input& r) { return TrySound{channel_list(r), r.name()}; }>("variants.try-sound", "channels:channelIds name:string", "variant"),
     operation<[](Input& r) { return SelectSound{channel_list(r), {r.integer<std::uint64_t>()}}; }>(
@@ -741,8 +743,11 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_notes
                 << ",\"maxTransactionNotes\":" << max_bulk_notes << ",\"unit\":\"" << unit << "\""
                 << ",\"example\":\"0,480,60,100;480,480,64,90\"";
-        } else if (type == "noteIds" || type == "audioRegionIds" || type == "trackIds") {
+        } else if (type == "noteIds" || type == "audioRegionIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
+        } else if (type == "trackIds") {
+            out << ",\"encoding\":\"all, or comma-separated track IDs with 0 for the row of patterns\",\"minItems\":1,\"maxItems\":" << max_batch
+                << ",\"meaning\":\"all is every track and the patterns, which is how to try or choose a variant of a section\"";
         } else if (type == "channelIds") {
             out << ",\"encoding\":\"all, or comma-separated track and group IDs with 0 for the master\",\"minItems\":1,\"maxItems\":" << max_batch
                 << ",\"meaning\":\"the sound of these channels: instrument, effects, sends, output, fader, pan, polarity and automation of effects and mixer\"";
@@ -1406,90 +1411,21 @@ void write_device_query(std::ostream& out, const Project& project, const DeviceC
     out << "}}";
 }
 
-namespace {
-
-int parse_key_tonic(std::string_view text) {
-    if (text.empty() || text.size() > 2) throw Error(ErrorCode::invalid, "Key must be a note name from C to B (with optional # or b)");
-    const auto upper = [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; };
-    int base = -1;
-    switch (upper(text[0])) {
-    case 'C': base = 0; break;
-    case 'D': base = 2; break;
-    case 'E': base = 4; break;
-    case 'F': base = 5; break;
-    case 'G': base = 7; break;
-    case 'A': base = 9; break;
-    case 'B': base = 11; break;
-    default: throw Error(ErrorCode::invalid, "Key must be a note name from C to B (with optional # or b)");
-    }
-    if (text.size() == 2) {
-        if (text[1] == '#') base = (base + 1) % 12;
-        else if (text[1] == 'b' || text[1] == 'B') base = (base + 11) % 12;
-        else throw Error(ErrorCode::invalid, "Key must be a note name from C to B (with optional # or b)");
-    }
-    return base;
-}
-
-unsigned scale_pitch_mask(int tonic, std::string_view scale, std::string_view& canonical) {
-    constexpr std::array major_steps{0, 2, 4, 5, 7, 9, 11};
-    constexpr std::array minor_steps{0, 2, 3, 5, 7, 8, 10};
-    constexpr std::array harmonic_minor_steps{0, 2, 3, 5, 7, 8, 11};
-    std::span<const int> steps;
-    if (scale == "major") steps = major_steps, canonical = "major";
-    else if (scale == "minor") steps = minor_steps, canonical = "minor";
-    else if (scale == "harmonic-minor") steps = harmonic_minor_steps, canonical = "harmonic-minor";
-    else throw Error(ErrorCode::invalid, "Scale must be major, minor or harmonic-minor");
-    unsigned mask = 0;
-    for (const int step : steps) mask |= 1u << ((tonic + step) % 12);
-    return mask;
-}
-
-std::string midi_note_name(int midi) {
-    constexpr std::array<const char*, 12> pitch_names{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-    const int pc = ((midi % 12) + 12) % 12;
-    const int octave = (midi >= 0 ? midi / 12 : (midi - 11) / 12) - 1;
-    return std::string(pitch_names[static_cast<std::size_t>(pc)]) + std::to_string(octave);
-}
-
-} // namespace
-
 void write_notes_outside_key(std::ostream& out, const Project& project, const DeviceCatalog& devices, TrackId track_id,
                              std::string_view key, std::string_view scale, std::size_t offset, std::size_t limit,
                              const std::function<void(bool reads_audio)>& admit) {
-    constexpr std::array<const char*, 12> tonic_names{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     if (limit == 0 || limit > device_page_limit)
         throw Error(ErrorCode::limit, "Pages contain between 1 and " + std::to_string(device_page_limit) + " notes");
     const auto found_track = std::ranges::find(project.tracks, track_id, &Track::id);
     if (found_track == project.tracks.end()) throw Error(ErrorCode::missing, "Track does not exist");
     const Track* track = &*found_track;
-    const int tonic = parse_key_tonic(key);
-    std::string_view canonical_scale;
-    const unsigned mask = scale_pitch_mask(tonic, scale, canonical_scale);
-    const std::string key_label = std::string(tonic_names[static_cast<std::size_t>(tonic)]) + " " + std::string(canonical_scale);
-
-    PitchMapping mapping{};
-    if (audio_only(track->instrument)) {
-        mapping.reason = "Audio-only track has no instrument";
-    } else {
-        const auto* provider = devices.resolve(track->instrument);
-        if (!provider) throw Error(ErrorCode::missing, "The device provider is unavailable");
-        const auto effective = devices.effective(track->instrument);
-        if (provider->pitch_mapping) {
-            const bool reads_audio = !provider->audio_bindings.empty();
-            if (admit) admit(reads_audio);
-            const auto audio = reads_audio ? available_device_audio(project, *provider, effective) : std::vector<ResolvedAudioAsset>{};
-            mapping = provider->pitch_mapping(effective, audio);
-        } else if (provider->written_pitch && provider->written_pitch(effective)) {
-            mapping = {true, true, 0.0, false, {}};
-        } else {
-            mapping.reason = "This instrument does not declare a fixed pitch mapping for its current settings";
-        }
-    }
+    const auto signature = make_key_signature(key, scale);
+    const auto mapping = track_pitch_mapping(project, devices, *track, admit);
 
     std::ostringstream text;
     text.imbue(std::locale::classic());
-    text << "{\"track\":\"" << track->id.value << "\",\"key\":" << json_quote(key_label)
-         << ",\"tonic\":" << tonic << ",\"scale\":" << json_quote(canonical_scale)
+    text << "{\"track\":\"" << track->id.value << "\",\"key\":" << json_quote(signature.label())
+         << ",\"tonic\":" << signature.tonic << ",\"scale\":" << json_quote(signature.scale)
          << ",\"mapped\":" << (mapping.fixed ? "true" : "false");
     if (!mapping.fixed) {
         text << ",\"reason\":" << json_quote(mapping.reason)
@@ -1538,11 +1474,8 @@ void write_notes_outside_key(std::ostream& out, const Project& project, const De
     };
     std::vector<Outside> outside;
     for (const auto& entry : all_notes) {
-        const double exact = mapping.follows_keyboard ? static_cast<double>(entry.written) + mapping.semitones : mapping.semitones;
-        const int heard = static_cast<int>(std::lround(exact));
-        const int cents = static_cast<int>(std::lround((exact - static_cast<double>(heard)) * 100.0));
-        const int pc = ((heard % 12) + 12) % 12;
-        if ((mask >> pc & 1u) == 0) outside.push_back({entry, heard, cents});
+        const auto checked = check_pitch_in_key(mapping, signature, entry.written);
+        if (!checked.in_key) outside.push_back({entry, checked.heard_note, checked.heard_cents});
     }
 
     const auto rounded_semitones = std::round(mapping.semitones * 100.0) / 100.0;

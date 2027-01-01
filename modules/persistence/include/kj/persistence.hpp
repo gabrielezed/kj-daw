@@ -6,12 +6,14 @@
 #include <iosfwd>
 #include <memory>
 #include <optional>
+#include <set>
+#include <span>
 #include <string>
 #include <vector>
 
 namespace kj {
 
-inline constexpr unsigned project_format_version = 39;
+inline constexpr unsigned project_format_version = 40;
 
 Project read_project(std::istream& stream, unsigned* format = nullptr);
 void write_project(std::ostream& stream, const Project& project);
@@ -25,6 +27,10 @@ struct ProjectRecovery {
     unsigned saved_format{};
 };
 
+// VARIANT-003 (ADR-138): why KJ kept a state by itself. `none` is one that somebody named.
+enum class Moment { none, opened, save, change_music, agent, interval };
+std::string_view moment_name(Moment);
+
 // HISTORY-001: an immutable named state of the project. IDs are SHA-256 digests of the checkpoint record,
 // so copies of one history can later be compared without coordinated counters.
 struct Checkpoint {
@@ -34,6 +40,7 @@ struct Checkpoint {
     std::string name;
     std::string author;
     std::int64_t created{}; // Milliseconds since the Unix epoch, UTC.
+    Moment moment{};
     bool operator==(const Checkpoint&) const = default;
 };
 
@@ -48,9 +55,18 @@ struct VersionHistory {
     std::vector<Checkpoint> checkpoints; // Oldest first.
     std::vector<Variant> variants;
     std::string current;
+    std::set<std::string> thinned; // Moments that keep only their record, or lose their music when KJ next tidies up.
 };
 
-inline constexpr std::size_t max_checkpoints = 4096;
+// The moments that age thins out at `now`: all stay for a day, then the last one of an hour for a week, then the last
+// one of a day (UTC). A state that somebody named, the head of a variant and the end of a line always stay.
+std::set<std::string> thinned_moments(std::span<const Checkpoint>, std::span<const Variant>, std::int64_t now);
+// What a musician can go back to in a variant, newest first: its line without what is thinned out, and the last state of
+// each line that left it and belongs to no variant.
+std::vector<Checkpoint> moments_of(const VersionHistory&, const std::string& variant);
+
+inline constexpr std::size_t max_checkpoints = 4096; // That still hold music.
+inline constexpr std::size_t max_history_records = 65'536;
 inline constexpr std::size_t max_variants = 64;
 inline constexpr std::size_t max_version_name_bytes = 160;
 
@@ -77,8 +93,12 @@ public:
     static std::string snapshot_id(const Project&);
     static std::string history_token(const VersionHistory&, std::uint64_t epoch);
     // Stores the project as a child of the current variant's head and moves the head. An unchanged
-    // project returns the head instead of a duplicate checkpoint.
+    // project returns the head instead of a duplicate checkpoint, unless KJ kept that head by itself.
     Checkpoint checkpoint(const Project& project, const std::string& name, const std::string& author);
+    // The same for a state that KJ keeps by itself. With `from` it follows that checkpoint and moves no head. Recordings
+    // that are stored already are not read again. `created` is for a state that waited to be stored.
+    Checkpoint keep_moment(const Project& project, Moment why, const std::string& name, const std::string& author,
+                           const std::string& from = {}, std::int64_t created = 0);
     Project open_version(const std::string& checkpoint) const;
     // True when the checkpoint holds this music. Solo and the ID counters, which a switch of variant raises, do not count.
     bool holds(const std::string& checkpoint, const Project& project) const;
