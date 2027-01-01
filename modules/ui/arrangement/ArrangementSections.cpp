@@ -145,13 +145,13 @@ void Arrangement::section_menu(std::optional<Marker> marker, Tick at, juce::Poin
     juce::PopupMenu menu;
     if (marker) {
         menu.addItem(1, "Edit " + label_of(*marker) + "...");
-        menu.addItem(2, "Remove " + label_of(*marker));
+        menu.addItem(2, "Delete " + label_of(*marker));
         if (marker->length.value) menu.addSubMenu("Variants", variant_menu(place_of(*marker)));
         menu.addSeparator();
     }
-    menu.addItem(3, "Add section here...");
-    menu.addItem(4, "Add section from time selection...", time_selection.has_value());
-    menu.addItem(5, "Add marker here...");
+    menu.addItem(3, "Add Section Here...");
+    menu.addItem(4, "Add Section from Time Selection...", time_selection.has_value());
+    menu.addItem(5, "Add Marker Here...");
     const auto base = state.view.revision;
     const auto generation = state.generation;
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({screen.x, screen.y, 1, 1}),

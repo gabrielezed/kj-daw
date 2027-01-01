@@ -1450,7 +1450,7 @@ bool Workspace::verify_production(const juce::File& folder) {
                         state.view.project->tracks[0].regions.front().offset == item.offset, "Heal splits did not rejoin the item");
                 state.commit({SetRegionProperties{item.id, 0, false, false, 0}});
 
-                // Time selection: drag in the ruler, Shift+S splits at both edges, Ctrl+Del removes the inside
+                // Time selection: drag in the ruler, Shift+S splits at both edges, Ctrl+Delete removes the inside
                 // as one undo step, and Trim keeps only the inside.
                 const auto start_x = header_width + static_cast<int>(arrangement.timeline.x(item.start.value + ticks_per_quarter));
                 const auto end_x = header_width + static_cast<int>(arrangement.timeline.x(item.start.value + 2 * ticks_per_quarter));
@@ -1466,7 +1466,7 @@ bool Workspace::verify_production(const juce::File& folder) {
                         state.view.project->tracks[0].regions.size() == 3, "Shift+S did not split at both edges");
                 dispatch(undo);
                 require(keyPressed(juce::KeyPress(juce::KeyPress::deleteKey, juce::ModifierKeys::ctrlModifier, 0)) &&
-                        state.view.project->tracks[0].regions.size() == 2, "Ctrl+Del did not remove the selection contents");
+                        state.view.project->tracks[0].regions.size() == 2, "Ctrl+Delete did not remove the selection contents");
                 dispatch(undo);
                 require(state.view.project->tracks[0].regions.size() == 1, "Deleting the selection contents was not one undo step");
                 dispatch(trim_time_selection);
@@ -4010,8 +4010,8 @@ bool Workspace::verify(const juce::File& folder) {
                     ("Render to Audio did not start: " + audio_render_panel->summary()).toRawUTF8());
             export_cancel.onClick();
             wait();
-            require(state.view.project == before && !export_busy && audio_render_panel->summary().startsWith("Cancelled"),
-                    "A cancelled render changed the project");
+            require(state.view.project == before && !export_busy && audio_render_panel->summary().startsWith("Canceled"),
+                    "A canceled render changed the project");
 
             click("Render");
             const auto task = active_render;

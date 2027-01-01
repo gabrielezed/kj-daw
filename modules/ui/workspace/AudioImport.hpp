@@ -16,7 +16,7 @@ inline ConvertedAudio convert(std::span<const std::uint8_t> bytes, bool trim) {
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(std::make_unique<juce::MemoryInputStream>(bytes.data(), bytes.size(), false)));
-    if (!reader) throw Error(ErrorCode::format, "Cannot decode this audio file");
+    if (!reader) throw Error(ErrorCode::format, "Cannot decode this audio file. Choose another WAV, FLAC, MP3, OGG, AIFF or AIF file.");
     const auto channels = reader->numChannels;
     const bool mp3 = reader->getFormatName() == juce::MP3AudioFormat().getFormatName();
     const auto extent = mp3 && trim ? mp3_extent(bytes) : std::nullopt;
@@ -24,7 +24,7 @@ inline ConvertedAudio convert(std::span<const std::uint8_t> bytes, bool trim) {
     const auto frames = extent ? static_cast<juce::int64>(extent->frames) : reader->lengthInSamples;
     const auto rate = reader->sampleRate;
     require_audio_layout(channels, rate, ErrorCode::format);
-    if (frames <= 0) throw Error(ErrorCode::format, "The file holds no audio frames");
+    if (frames <= 0) throw Error(ErrorCode::format, "The file holds no audio frames. Choose a file containing audio.");
     if (const auto most = (max_audio_asset_bytes - 44) / (4 * channels); static_cast<std::uint64_t>(frames) > most)
         throw Error(ErrorCode::limit, std::to_string(frames) + " frames, at most " + std::to_string(most) +
                                           ". One recording can take 2 GiB once decoded");
@@ -45,7 +45,7 @@ inline ConvertedAudio convert(std::span<const std::uint8_t> bytes, bool trim) {
     for (juce::int64 start = 0; start < frames; start += block) {
         const auto count = static_cast<int>(std::min<juce::int64>(block, frames - start));
         if (!reader->read(buffer.getArrayOfWritePointers(), static_cast<int>(channels), first + start, count))
-            throw Error(ErrorCode::format, "Audio decode failed");
+            throw Error(ErrorCode::format, "Audio decoding failed. Choose another audio file.");
         for (int i = 0; i < count; ++i)
             for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
                 write(std::bit_cast<std::uint32_t>(buffer.getSample(channel, i)));
@@ -65,11 +65,11 @@ inline SoundFacts inspect(std::span<const std::uint8_t> bytes) {
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
     const std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(std::make_unique<juce::MemoryInputStream>(bytes.data(), bytes.size(), false)));
-    if (!reader) throw Error(ErrorCode::format, "Cannot decode this audio file");
+    if (!reader) throw Error(ErrorCode::format, "Cannot decode this audio file. Choose another WAV, FLAC, MP3, OGG, AIFF or AIF file.");
     require_audio_layout(reader->numChannels, reader->sampleRate, ErrorCode::format);
     const auto extent = reader->getFormatName() == juce::MP3AudioFormat().getFormatName() ? mp3_extent(bytes) : std::nullopt;
     const auto frames = extent ? static_cast<std::uint64_t>(extent->frames) : static_cast<std::uint64_t>(std::max<juce::int64>(0, reader->lengthInSamples));
-    if (!frames) throw Error(ErrorCode::format, "The file holds no audio frames");
+    if (!frames) throw Error(ErrorCode::format, "The file holds no audio frames. Choose a file containing audio.");
     return {static_cast<unsigned>(reader->sampleRate), reader->numChannels, frames};
 }
 
