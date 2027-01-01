@@ -35,7 +35,7 @@ input -> ModulatedDelay L/R (cubic moving read) -> Low Cut high-pass -> Mix -> o
   paths over 20 ms, so moving them while playing does not click. A running fade keeps its two sides fixed and
   finishes before a newer change starts the next fade. Turning Voices through 1 to 8 while playing keeps the
   largest sample step near the 0.013 of the test tone (worst 0.019) instead of jumping (0.36 before). Modes,
-  Shape and Sync use the same rule (worst 0.014, 0.014 and 0.006).
+  Shape and Sync use the same rule (worst 0.014, 0.014 and 0.015).
 - On white noise with Mix 100 %, the wet level measured -0.9 dB at 1 voice, -5.6 dB at 3 and -9.8 dB at 8 with
   the old average. With the square-root compensation the relative level is 0.00 dB at 1, +0.01 dB at 3 and 0.00 dB
   at 8 (48 kHz, 2 s test noise).
