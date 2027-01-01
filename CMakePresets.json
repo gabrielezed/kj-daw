@@ -16,6 +16,7 @@
     { "name": "release", "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" } },
     { "name": "relwithdebinfo", "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" } },
     { "name": "asan-ubsan", "inherits": "debug", "cacheVariables": { "KJ_SANITIZERS": "ON" } },
+    { "name": "tsan", "inherits": "debug", "cacheVariables": { "KJ_TSAN": "ON" } },
     {
       "name": "desktop-release",
       "inherits": "release",
@@ -35,6 +36,7 @@
     { "name": "release", "configurePreset": "release" },
     { "name": "relwithdebinfo", "configurePreset": "relwithdebinfo" },
     { "name": "asan-ubsan", "configurePreset": "asan-ubsan" },
+    { "name": "tsan", "configurePreset": "tsan" },
     { "name": "desktop-release", "configurePreset": "desktop-release" },
     { "name": "headless-only", "configurePreset": "headless-only" }
   ],
@@ -43,6 +45,7 @@
     { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
     { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
     { "name": "relwithdebinfo", "configurePreset": "relwithdebinfo", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
-    { "name": "asan-ubsan", "configurePreset": "asan-ubsan", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } }
+    { "name": "asan-ubsan", "configurePreset": "asan-ubsan", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
+    { "name": "tsan", "configurePreset": "tsan", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } }
   ]
 }

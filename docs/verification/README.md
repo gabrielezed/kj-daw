@@ -8,7 +8,7 @@
 
 [Windows musical history](windows-musical-history.md) covers API-008, the #35 sampler and item regression, and independent MCP verification.
 
-[MIX-002 Windows foundation](windows-mix-foundation.md) records master save protection, isolated scanner checks and render comparisons. [MIX-002 compensation](mix-002-compensation.md) records phase 1 plug-in delay compensation, seek reset and the manual Windows checks. [Multicore scheduler](multicore-scheduler.md) records the ready-node pool, parity and offline speed measurements of ENGINE-001 stage 2.
+[MIX-002 Windows foundation](windows-mix-foundation.md) records master save protection, isolated scanner checks and render comparisons. [MIX-002 compensation](mix-002-compensation.md) records phase 1 plug-in delay compensation, seek reset and the manual Windows checks. [Multicore scheduler](multicore-scheduler.md) records the ready-node pool, parity and offline speed measurements of ENGINE-001 stage 2. [Live multicore](multicore-live.md) records the opt-in live callback scheduler, deadline fallback, status counters, desktop lifecycle checks and silent-device measurements of stage 4. [Multicore follow-up](multicore-followup.md) records the deadline ABA fix, TSan CI, export pool, work threshold, realistic 48 kHz measurements and live checks.
 
 [Windows baseline](windows-baseline.md) records the first host verification and evidence boundaries. [Test tiers](../agents/testing.md) explain what each result covers.
 

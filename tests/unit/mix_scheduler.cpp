@@ -7,6 +7,7 @@
 #include <kj/playback.hpp>
 
 #include "mix_generator.hpp"
+#include "mix_test_helpers.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -15,6 +16,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -217,6 +220,163 @@ TEST_CASE("Pool helpers that block in atomic wait still complete every node", "[
     }
 }
 
+namespace {
+
+struct StressProbe {
+    std::vector<std::atomic<int>> runs;
+    explicit StressProbe(std::size_t count) : runs(count) {
+        for (auto& run : runs) run.store(0, std::memory_order_relaxed);
+    }
+};
+
+void stress_node(void* raw, unsigned, std::uint32_t node) noexcept {
+    auto& probe = *static_cast<StressProbe*>(raw);
+    probe.runs[node].fetch_add(1, std::memory_order_relaxed);
+    int busy = 0;
+    const volatile int* const delay = &busy;
+    for (int k = 0; k < 60; ++k) (void)*delay;
+}
+
+} // namespace
+
+TEST_CASE("Scheduler deadline stress never loses or repeats a node", "[unit][audio][scheduler]") {
+    constexpr int node_count = 64;
+    MixExecution graph;
+    graph.nodes.resize(node_count);
+    for (int i = 0; i < node_count; ++i) {
+        graph.nodes[i].kind = MixNodeKind::track;
+        graph.nodes[i].index = static_cast<std::uint32_t>(i);
+    }
+    const std::vector<std::uint8_t> active(node_count, 1);
+    MixPoolOptions options;
+    options.workers = 4;
+    options.active_spin = std::chrono::milliseconds(100);
+    MixPool pool(options);
+    REQUIRE(kj::test::warm_mix_helpers(pool));
+    const auto baseline = pool.stats();
+    StressProbe probe(node_count);
+    std::atomic<long> progress{-1};
+    std::atomic<bool> finished{false};
+    std::thread watchdog([&] {
+        auto last = -1L;
+        auto last_change = std::chrono::steady_clock::now();
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            if (finished.load(std::memory_order_acquire)) return;
+            const auto current = progress.load(std::memory_order_acquire);
+            if (current != last) {
+                last = current;
+                last_change = std::chrono::steady_clock::now();
+            } else if (std::chrono::steady_clock::now() - last_change > std::chrono::seconds(5)) {
+                std::fprintf(stderr, "Scheduler stress watchdog: no progress at job %ld\n", current);
+                std::fflush(stderr);
+                std::_Exit(2);
+            }
+        }
+    });
+
+    // Deadlines sweep from almost immediate through the previous job's duration to well past it,
+    // so helpers meet deadlines before the job starts, in the middle of a block and at its end.
+    constexpr std::array<double, 10> fractions{0.001, 0.05, 0.15, 0.3, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
+    constexpr long max_jobs = 10000;
+    auto previous = std::chrono::microseconds(10);
+    long jobs = 0, bad_job = -1;
+    int bad_twice = 0, bad_never = 0;
+    for (long job = 0; job < max_jobs; ++job) {
+        for (auto& run : probe.runs) run.store(0, std::memory_order_relaxed);
+        const auto started = std::chrono::steady_clock::now();
+        const auto deadline = job % 31 == 30
+            ? started - std::chrono::nanoseconds(1)
+            : started + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                            previous * fractions[static_cast<std::size_t>(job) % fractions.size()]);
+        progress.store(job, std::memory_order_release);
+        if (!pool.run(graph, active, &probe, stress_node, deadline)) {
+            bad_job = job;
+            break;
+        }
+        int twice = 0, never = 0;
+        for (const auto& run : probe.runs) {
+            const auto count = run.load(std::memory_order_relaxed);
+            twice += count > 1;
+            never += count == 0;
+        }
+        if (twice || never) {
+            bad_job = job;
+            bad_twice = twice;
+            bad_never = never;
+            break;
+        }
+        previous = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - started);
+        ++jobs;
+    }
+    finished.store(true, std::memory_order_release);
+    watchdog.join();
+    REQUIRE(bad_job < 0);
+    if (bad_job >= 0) FAIL("job " << bad_job << " ran twice=" << bad_twice << " never=" << bad_never);
+    CHECK(jobs == max_jobs);
+    const auto stats = pool.stats();
+    CHECK(stats.scheduledBlocks - baseline.scheduledBlocks == static_cast<std::uint64_t>(jobs));
+    CHECK(stats.deadlineFallbacks > baseline.deadlineFallbacks);
+    CHECK(stats.helperNodes > baseline.helperNodes);
+}
+
+TEST_CASE("Two pools and a status reader never block the audio callbacks on a shared lock",
+          "[unit][audio][scheduler]") {
+    MixExecution graph;
+    graph.nodes.resize(4);
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        graph.nodes[i].kind = MixNodeKind::track;
+        graph.nodes[i].index = i;
+    }
+    const std::vector<std::uint8_t> active(4, 1);
+    MixPoolOptions options;
+    options.workers = 4;
+    options.active_spin = std::chrono::microseconds(250);
+    MixPool first(options), second(options);
+    std::atomic<int> entered{0};
+    std::atomic<bool> timed_out{false};
+    struct Context {
+        std::atomic<int>* entered;
+        std::atomic<bool>* timed_out;
+        int id;
+        std::vector<std::atomic<int>>* runs;
+    };
+    std::vector<std::atomic<int>> first_runs(4), second_runs(4);
+    for (auto* runs : {&first_runs, &second_runs})
+        for (auto& run : *runs) run.store(0);
+    Context a{&entered, &timed_out, 1, &first_runs}, b{&entered, &timed_out, 2, &second_runs};
+    const auto node = [](void* raw, unsigned, std::uint32_t index) noexcept {
+        auto& self = *static_cast<Context*>(raw);
+        self.entered->fetch_or(self.id, std::memory_order_release);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while ((self.entered->load(std::memory_order_acquire) & 3) != 3 &&
+               std::chrono::steady_clock::now() < until)
+            std::this_thread::yield();
+        if ((self.entered->load(std::memory_order_acquire) & 3) != 3)
+            self.timed_out->store(true, std::memory_order_relaxed);
+        (*self.runs)[index].fetch_add(1, std::memory_order_relaxed);
+    };
+    std::thread left([&] { REQUIRE(first.run(graph, active, &a, node)); });
+    std::thread right([&] { REQUIRE(second.run(graph, active, &b, node)); });
+    std::uint64_t reads = 0;
+    while (left.joinable() || right.joinable()) {
+        (void)first.stats();
+        ++reads;
+        if (reads > 100'000) break;
+        std::this_thread::yield();
+    }
+    left.join();
+    right.join();
+    CHECK_FALSE(timed_out.load());
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK(first_runs[i].load() == 1);
+        CHECK(second_runs[i].load() == 1);
+    }
+    CHECK(first.stats().scheduledBlocks == 1);
+    CHECK(second.stats().scheduledBlocks == 1);
+}
+
 struct ScheduledSide {
     PlaybackPlan plan;
     MixPlan mix;
@@ -232,6 +392,7 @@ ScheduledSide prepare_scheduled(const Project& project, bool offline, unsigned r
     if (workers > 0) {
         MixPoolOptions options;
         options.workers = workers;
+        options.active_spin = std::chrono::milliseconds(100);
         pool = std::make_unique<MixPool>(options);
     }
     ScheduledSide side{prepare_playback(project, rate, make_application_devices(), {}, offline, nullptr, {}, until), {}};
@@ -311,8 +472,8 @@ TEST_CASE("Scheduled mix matches the serial reference on a fixture", "[unit][aud
 namespace {
 
 bool compare_scheduled_to_reference(const Project& project, bool offline, std::size_t block,
-                                    unsigned workers, MixPool& pool, std::optional<Tick> until = {}) {
-    constexpr unsigned rate = 8'000;
+                                    unsigned workers, MixPool& pool, std::optional<Tick> until = {},
+                                    unsigned rate = 8'000, std::span<const double> deadline_fractions = {}) {
     const auto devices = kj::test::catalog();
     auto scheduled_plan = prepare_playback(project, rate, devices, {}, offline, nullptr, {}, until);
     auto scheduled_mix = prepare_mix(project, scheduled_plan, true);
@@ -331,7 +492,9 @@ bool compare_scheduled_to_reference(const Project& project, bool offline, std::s
     reference_scratch->sources = reference_sources;
     const auto end = scheduled_plan.frames + scheduled_mix.latency;
     if (end != reference_plan.frames + reference_mix.latency) return false;
-    for (auto frame = std::uint64_t{0}; frame < end;) {
+    auto previous_block = std::chrono::microseconds(100);
+    std::size_t block_index = 0;
+    for (auto frame = std::uint64_t{0}; frame < end; ++block_index) {
         const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(block, end - frame));
         std::array<float, playback_block> al{}, ar{}, bl{}, br{};
         std::ranges::fill(scheduled_peaks, StereoLevel{});
@@ -340,10 +503,24 @@ bool compare_scheduled_to_reference(const Project& project, bool offline, std::s
         scheduled_scratch->sources = scheduled_sources;
         reference_scratch->outputs = reference_outputs;
         reference_scratch->sources = reference_sources;
+        if (!deadline_fractions.empty()) {
+            const auto fraction = deadline_fractions[block_index % deadline_fractions.size()];
+            if (fraction < 0.0)
+                scheduled_scratch->deadline = std::chrono::steady_clock::now() - std::chrono::nanoseconds(1);
+            else
+                scheduled_scratch->deadline = std::chrono::steady_clock::now() +
+                    std::chrono::duration_cast<std::chrono::steady_clock::duration>(previous_block * fraction);
+        } else {
+            scheduled_scratch->deadline = {};
+        }
+        const auto started = std::chrono::steady_clock::now();
         const bool valid_scheduled = mix_stereo(scheduled_plan, scheduled_mix, frame, std::span(al).first(count),
             std::span(ar).first(count), *scheduled_scratch, scheduled_peaks, {}, nullptr, &pool);
         const bool valid_reference = mix_stereo_reference(reference_plan, reference_mix, frame,
             std::span(bl).first(count), std::span(br).first(count), *reference_scratch, reference_peaks);
+        if (!deadline_fractions.empty())
+            previous_block = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - started);
         if (valid_scheduled != valid_reference) return false;
         if (std::memcmp(al.data(), bl.data(), count * sizeof(float)) != 0) return false;
         if (std::memcmp(ar.data(), br.data(), count * sizeof(float)) != 0) return false;
@@ -378,13 +555,99 @@ TEST_CASE("Scheduled mix matches the serial reference with 1, 2, 4 and all worke
         MixPoolOptions options;
         options.workers = workers;
         MixPool pool(options);
+        std::array<bool, 10> scheduled_projects{};
+        std::size_t scheduled_calls = 0;
+        const auto before_all = pool.stats();
         for (int repeat = 0; repeat < 100; ++repeat) {
             const auto& project = projects[static_cast<std::size_t>(repeat) % projects.size()];
             const bool offline = (repeat % 2) == 0;
             const auto block = repeat % 25 == 0 ? std::size_t{7} : (repeat % 2 == 0 ? std::size_t{64} : std::size_t{256});
+            const auto before = pool.stats();
             INFO("repeat " << repeat << " workers " << workers << " block " << block << " offline " << offline);
             REQUIRE(compare_scheduled_to_reference(project, offline, block, workers, pool, Tick{240}));
+            const auto after = pool.stats();
+            if (after.scheduledBlocks > before.scheduledBlocks) {
+                ++scheduled_calls;
+                scheduled_projects[static_cast<std::size_t>(repeat) % projects.size()] = true;
+            }
         }
+        const auto after_all = pool.stats();
+        const auto scheduled_project_count = static_cast<std::size_t>(
+            std::ranges::count(scheduled_projects, true));
+        std::printf("generated parity workers=%u scheduledProjects=%zu/10 scheduledCalls=%zu/100 "
+                    "scheduledBlocks=%llu serialBlocks=%llu helperNodes=%llu\n",
+                    workers, scheduled_project_count, scheduled_calls,
+                    static_cast<unsigned long long>(after_all.scheduledBlocks - before_all.scheduledBlocks),
+                    static_cast<unsigned long long>(after_all.serialBlocks - before_all.serialBlocks),
+                    static_cast<unsigned long long>(after_all.helperNodes - before_all.helperNodes));
+        CHECK(after_all.scheduledBlocks > before_all.scheduledBlocks);
+        if (workers > 1) {
+            CHECK(scheduled_project_count > 0);
+            CHECK(after_all.helperNodes > before_all.helperNodes);
+        }
+    }
+}
+
+TEST_CASE("Six-track evening-desktop fixture at 48 kHz runs scheduled with helpers and matches bit for bit",
+          "[unit][audio][scheduler]") {
+    const auto project = load_project(fs::path(KJ_FIXTURES_DIR) / "evening-desktop.kj");
+    REQUIRE(project.tracks.size() == 6);
+    for (const unsigned workers : {1u, 2u, 4u}) {
+        INFO("workers " << workers);
+        auto scheduled = prepare_scheduled(project, true, 48'000, workers);
+        auto reference = prepare_reference(project, true, 48'000);
+        const auto end = scheduled.plan.frames + scheduled.mix.latency;
+        REQUIRE(end == reference.plan.frames + reference.mix.latency);
+        REQUIRE(kj::test::warm_mix_helpers(*scheduled.pool));
+        const auto warm = scheduled.pool->stats();
+        // Between tick 3840 and 7680 four of the six tracks carry notes, so the fixture takes
+        // the scheduled path. Compare a short window there bit for bit, repeating it if a busy
+        // runner has not yet scheduled a helper node.
+        const auto from = scheduled.plan.timing.frame(Tick{3840}).value;
+        const auto until = std::min(end, from + 4096);
+        auto frame = from;
+        int passes = 0;
+        for (;;) {
+            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(64, end - frame));
+            std::array<float, playback_block> a{}, b{}, c{}, d{};
+            std::ranges::fill(scheduled.peaks, StereoLevel{});
+            std::ranges::fill(reference.peaks, StereoLevel{});
+            scheduled.scratch->outputs = scheduled.outputs;
+            scheduled.scratch->sources = scheduled.sources;
+            reference.scratch->outputs = reference.outputs;
+            reference.scratch->sources = reference.sources;
+            const bool va = mix_stereo(scheduled.plan, scheduled.mix, frame, std::span(a).first(count),
+                std::span(b).first(count), *scheduled.scratch, scheduled.peaks, {}, nullptr,
+                scheduled.pool.get());
+            const bool vr = mix_stereo_reference(reference.plan, reference.mix, frame, std::span(c).first(count),
+                std::span(d).first(count), *reference.scratch, reference.peaks);
+            REQUIRE(va == vr);
+            CHECK(std::memcmp(a.data(), c.data(), count * sizeof(float)) == 0);
+            CHECK(std::memcmp(b.data(), d.data(), count * sizeof(float)) == 0);
+            for (std::size_t i = 0; i < scheduled.peaks.size(); ++i) {
+                CHECK(bits(scheduled.peaks[i].left) == bits(reference.peaks[i].left));
+                CHECK(bits(scheduled.peaks[i].right) == bits(reference.peaks[i].right));
+            }
+            for (std::size_t i = 0; i < scheduled.outputs.size(); ++i) {
+                CHECK(std::memcmp(scheduled.outputs[i].left.data(), reference.outputs[i].left.data(),
+                                  playback_block * sizeof(float)) == 0);
+                CHECK(std::memcmp(scheduled.outputs[i].right.data(), reference.outputs[i].right.data(),
+                                  playback_block * sizeof(float)) == 0);
+                CHECK(std::memcmp(scheduled.sources[i].left.data(), reference.sources[i].left.data(),
+                                  playback_block * sizeof(float)) == 0);
+                CHECK(std::memcmp(scheduled.sources[i].right.data(), reference.sources[i].right.data(),
+                                  playback_block * sizeof(float)) == 0);
+            }
+            frame += count;
+            if (frame < until) continue;
+            if (workers == 1 || scheduled.pool->stats().helperNodes > warm.helperNodes || ++passes >= 32)
+                break;
+            frame = from;
+            std::this_thread::yield();
+        }
+        const auto stats = scheduled.pool->stats();
+        CHECK(stats.scheduledBlocks > warm.scheduledBlocks);
+        if (workers > 1) CHECK(stats.helperNodes > warm.helperNodes);
     }
 }
 
@@ -446,7 +709,27 @@ TEST_CASE("Scheduled mix matches the serial reference on a heavy generated proje
             INFO("workers " << workers << " repeat " << repeat);
             REQUIRE(compare_scheduled_to_reference(project, true, 64, workers, pool));
         }
+        const auto stats = pool.stats();
+        CHECK(stats.scheduledBlocks > 0);
+        if (workers > 1) CHECK(stats.helperNodes > 0);
     }
+}
+
+TEST_CASE("Scheduled heavy project stays bit exact with mid-block deadlines at 48 kHz",
+          "[unit][audio][scheduler]") {
+    const auto& devices = kj::test::catalog();
+    const auto project = make_heavy_project(devices, 4, 480);
+    MixPoolOptions options;
+    options.workers = 4;
+    MixPool pool(options);
+    // Fractions below one expire in the middle of a block; fractions above one let helpers run.
+    const std::array<double, 8> fractions{0.25, 0.5, 0.75, 0.9, 1.25, 1.5, 2.0, -1.0};
+    const auto before = pool.stats();
+    REQUIRE(compare_scheduled_to_reference(project, true, 64, 4, pool, std::nullopt, 48'000, fractions));
+    const auto after = pool.stats();
+    CHECK(after.scheduledBlocks > before.scheduledBlocks);
+    CHECK(after.helperNodes > before.helperNodes);
+    CHECK(after.deadlineFallbacks > before.deadlineFallbacks);
 }
 TEST_CASE("Mix benchmark table", "[.mix-bench]") {
     const auto& devices = kj::test::catalog();

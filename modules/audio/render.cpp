@@ -4,6 +4,7 @@
 #include "production_render.hpp"
 
 #include <kj/memory_budget.hpp>
+#include <kj/mix_pool.hpp>
 #include <kj/wave_export.hpp>
 
 #include <algorithm>
@@ -13,8 +14,10 @@
 #include <limits>
 #include <locale>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string_view>
+#include <thread>
 
 namespace kj {
 namespace {
@@ -474,6 +477,16 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     return prepare_render(active_project, config, devices, retain_pcm, stop, false);
 }
 
+namespace {
+// Offline exports own a private pool for the duration of the call (never the live playback pool).
+// Helpers use normal priority, so real-time live helpers still win when both run together; half the
+// logical processors, capped at eight, matches the live pool's physical-core estimate.
+unsigned production_mix_workers() noexcept {
+    const auto processors = std::thread::hardware_concurrency();
+    return std::clamp(processors ? processors / 2 : 1u, 1u, 8u);
+}
+} // namespace
+
 void process_production_mix(const ProductionRender& render, std::size_t block_frames, std::stop_token stop,
     const std::function<void(std::span<const float>, std::span<const float>)>& consume, const ChannelObserver& observer,
     const StillRinging& ringing) {
@@ -484,6 +497,14 @@ void process_production_mix(const ProductionRender& render, std::size_t block_fr
     scratch.sources = observer.sources;
     std::array<float, playback_block> left{}, right{};
     const auto retained = !render.plan.processors.empty() || !render.plan.effect_lanes.empty();
+    std::unique_ptr<MixPool> pool;
+    if (const auto workers = production_mix_workers(); workers > 1) {
+        prepare_mix_workers(render.mix, workers);
+        MixPoolOptions options;
+        options.workers = workers;
+        options.realtime_priority = false;
+        pool = std::make_unique<MixPool>(options);
+    }
     // Mix output at frame F presents the arrangement at F - D. Consume [warm_start, end + D),
     // discard frames before start + D and emit exactly end - start.
     const auto delay = render.mix.latency;
@@ -495,7 +516,8 @@ void process_production_mix(const ProductionRender& render, std::size_t block_fr
         if (block >= end && !ringing()) break;
         const auto boundary = block < start ? start : block < end ? end : last;
         const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(block_frames, boundary - block));
-        if (!mix_stereo(render.plan, render.mix, block, std::span(left).first(frames), std::span(right).first(frames), scratch))
+        if (!mix_stereo(render.plan, render.mix, block, std::span(left).first(frames), std::span(right).first(frames),
+                        scratch, {}, {}, nullptr, pool.get()))
             throw Error(ErrorCode::conflict, "A plug-in changed its latency during the render. Render again to use the new delay");
         for (const auto& track : render.plan.processors)
             if (track.lane->instance->processing_failed())

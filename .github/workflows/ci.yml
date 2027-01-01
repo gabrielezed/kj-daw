@@ -147,6 +147,47 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
+  tsan:
+    # The scheduler tests under ThreadSanitizer: the worker pool must have no data race.
+    needs: scope
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PRESET: tsan
+      JOBS: 4
+      TSAN_OPTIONS: halt_on_error=1
+      CCACHE_DIR: ${{ github.workspace }}/.local/ccache
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_MAXSIZE: 800M
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - name: Install ccache
+        shell: pwsh
+        run: ./tools/ci-install-ccache.ps1
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-tsan-${{ github.sha }}
+          restore-keys: ccache-tsan-
+      - name: Build
+        run: |
+          cmake --preset "$PRESET" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build --preset "$PRESET" --parallel "$JOBS" --target kj-tests
+          ccache --show-stats
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: always()
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-tsan-${{ github.sha }}
+      - name: Scheduler tests under ThreadSanitizer
+        run: |
+          # Ubuntu 24.04's larger ASLR entropy can make the TSan shadow map fail to reserve.
+          setarch "$(uname -m)" -R .local/build/tsan/bin/kj-tests '[scheduler]'
+          setarch "$(uname -m)" -R .local/build/tsan/bin/kj-tests '[live-scheduler]'
+
   windows:
     # Four machines share the Debug tests, which take far longer than the build. The VST3 suites cannot run side by side
     # on one machine: they fill a machine-wide limit of plug-in hosts and measure deadlines.

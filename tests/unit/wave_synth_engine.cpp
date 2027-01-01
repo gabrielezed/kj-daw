@@ -32,8 +32,9 @@
 
 #if !KJ_HAS_ASAN
 namespace {
-thread_local bool g_count_allocs = false;
-thread_local std::size_t g_alloc_count = 0;
+// Global so allocations made on scheduler helper threads are counted too.
+std::atomic<bool> g_count_allocs{false};
+std::atomic<std::size_t> g_alloc_count{0};
 } // namespace
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -43,7 +44,8 @@ thread_local std::size_t g_alloc_count = 0;
 #endif
 
 KJ_TEST_NOINLINE void* operator new(std::size_t size) {
-    if (g_count_allocs) ++g_alloc_count;
+    if (g_count_allocs.load(std::memory_order_relaxed))
+        g_alloc_count.fetch_add(1, std::memory_order_relaxed);
     void* ptr = std::malloc(size == 0 ? 1 : size);
     if (!ptr) throw std::bad_alloc{};
     return ptr;
@@ -56,14 +58,14 @@ KJ_TEST_NOINLINE void operator delete(void* ptr, std::size_t) noexcept { std::fr
 // For the allocation checks of other test files. Sanitizer builds count nothing.
 void begin_allocation_count() noexcept {
 #if !KJ_HAS_ASAN
-    g_alloc_count = 0;
-    g_count_allocs = true;
+    g_alloc_count.store(0, std::memory_order_relaxed);
+    g_count_allocs.store(true, std::memory_order_relaxed);
 #endif
 }
 std::size_t end_allocation_count() noexcept {
 #if !KJ_HAS_ASAN
-    g_count_allocs = false;
-    return g_alloc_count;
+    g_count_allocs.store(false, std::memory_order_relaxed);
+    return g_alloc_count.load(std::memory_order_relaxed);
 #else
     return 0;
 #endif
