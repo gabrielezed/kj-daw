@@ -248,7 +248,7 @@ inline constexpr struct MethodInfo {
     {"analysis.cancel", "audio.analyze", "jobId"},
     {"analysis.release", "audio.analyze", "jobId"},
     // RENDER-001 (ADR-075): a channel becomes an asset of this project. Also needs project.write.
-    {"bounce.submit", "audio.render", "baseRevision channelId \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [itemId,...] [beforeEffects] [cutTail] [assetOnly] [muteOriginal]"},
+    {"bounce.submit", "audio.render", "baseRevision channelId \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [itemId,...] [beforeEffects] [cutTail] [assetOnly] [muteOriginal] [keepVariant]"},
     {"bounce.list", "audio.render", ""},
     {"bounce.status", "audio.render", "jobId"},
     {"bounce.cancel", "audio.render", "jobId"}
@@ -266,7 +266,7 @@ inline var field(const char* name, const char* type, bool optional = false) {
         out.setProperty("maximum", high);
     };
     if (kind == "revision") bounds("0", "18446744073709551615");
-    if (kind == "id") bounds(key == "channelId" || key == "slotId" ? "0" : "1", number(max_entity_id));
+    if (kind == "id") bounds(key == "channelId" || key == "slotId" || key == "keepVariant" ? "0" : "1", number(max_entity_id));
     if (kind == "offset") bounds(0, "18446744073709551615");
     if (kind == "limit") bounds(1, page_limit);
     if (kind == "tick") bounds(0, tick_value({max_tick}));
@@ -533,7 +533,7 @@ inline juce::Array<var> method_fields(Method method) {
         return {base, field("channelId", "id"), name, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
             field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
             field("items", "ids", true), field("beforeEffects", "flag", true), field("cutTail", "flag", true),
-            field("assetOnly", "flag", true), field("muteOriginal", "flag", true)};
+            field("assetOnly", "flag", true), field("muteOriginal", "flag", true), field("keepVariant", "id", true)};
     }
     case bounce_status: case bounce_cancel: return {field("jobId", "digest")};
     default:

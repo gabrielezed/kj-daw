@@ -1053,8 +1053,15 @@ struct LiveSession::Request {
             bounce.tail = !flag("cutTail");
             placement.place = !flag("assetOnly");
             placement.mute_original = flag("muteOriginal");
+            if (!option.empty() && option.front() >= '0' && option.front() <= '9') {
+                placement.keep = VariantId{Record(option).integer<std::uint64_t>()};
+                placement.time = static_cast<std::uint64_t>(juce::Time::currentTimeMillis() / 1000);
+                option = header.more() ? header.word() : std::string{};
+                if (placement.place || !bounce.tail || !bounce.items.empty() || bounce.range || section)
+                    throw Error(ErrorCode::invalid, "The kept audio of a variant is the whole song: channel 0, full, with assetOnly and the tail");
+            }
             if (!option.empty())
-                throw Error(ErrorCode::format, "Expected item IDs, beforeEffects, cutTail, assetOnly and muteOriginal, in this order");
+                throw Error(ErrorCode::format, "Expected item IDs, beforeEffects, cutTail, assetOnly, muteOriginal and keepVariant, in this order");
         } else if (method == bounce_status || method == bounce_cancel) {
             audio_id = header.word();
             if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid audio job ID");
@@ -1881,12 +1888,14 @@ void LiveSession::tick() {
 }
 
 namespace {
+// `kept` says why KJ kept a moment by itself. Null for one that somebody named.
 var checkpoint_info(const Checkpoint& entry) {
     juce::Array<var> parents;
     for (const auto& parent : entry.parents) parents.add(juce::String(parent));
     return object({{"id", juce::String(entry.id)}, {"parents", parents}, {"snapshot", juce::String(entry.snapshot)},
         {"name", juce::String(entry.name)}, {"author", juce::String(entry.author)},
-        {"createdUtcMs", juce::String(std::to_string(entry.created))}});
+        {"createdUtcMs", juce::String(std::to_string(entry.created))},
+        {"kept", entry.moment == Moment::none ? var() : var(moment_name(entry.moment).data())}});
 }
 
 std::shared_ptr<ProjectStorage> history_writer(const WorkspaceState& state) {
@@ -1902,14 +1911,14 @@ void require_media(const Project& project) {
 }
 } // namespace
 
-juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
+juce::var LiveSession::history_result(const Request& r, unsigned scopes, const std::string& client) {
     if (r.method == history_discover) {
         return object({{"historyVersion", history_version}, {"operations", history_catalog(scopes)}, {"pageLimit", page_limit},
             {"nameBytes", int(max_version_name_bytes)}, {"maxVariants", int(max_variants)},
             {"maxCheckpoints", int(max_checkpoints)}, {"snapshotQueries", true}, {"checkpointRender", true},
-            {"errors", juce::Array<var>{"permission", "writer_required", "checkpoint_required", "conflict", "busy",
+            {"errors", juce::Array<var>{"permission", "writer_required", "conflict", "busy",
                                          "invalid", "missing", "limit", "format", "io"}},
-            {"preconditions", "Saved writer, working base and context token. Checkpoint before create/select/open. "
+            {"preconditions", "Saved writer, working base and context token. KJ keeps the working music before create/select/open. "
                               "Open/select are one undo step and keep the session."}});
     }
     if (!(scopes & scope_for(r.operation->permission))) throw missing_scope(r.operation->permission, scopes, std::string("Missing history permission: ") + r.operation->permission);
@@ -1931,15 +1940,24 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
         return *it;
     };
     const auto current = history.variants.empty() ? std::string{} : head(history.current);
-    const auto origin = state.version_base.empty() ? current : state.version_base;
     const auto& working = *state.view.project;
-    if (action == "context")
+    if (action == "context") {
+        juce::Array<var> waiting;
+        for (const auto& moment : state.waiting_moments())
+            waiting.add(object({{"name", juce::String::fromUTF8(moment.name.c_str())}, {"kept", var(moment_name(moment.why).data())},
+                                {"createdUtcMs", juce::String(std::to_string(moment.created))}}));
         return object({{"revision", number(r.base)}, {"token", juce::String(token)},
             {"activeVariant", juce::String(history.current)}, {"head", juce::String(current)},
             {"openedFrom", juce::String(state.version_base)}, {"workingSnapshot", juce::String(ProjectStorage::snapshot_id(working))},
-            {"dirty", state.dirty()}, {"generation", number(state.generation)}, {"busy", state.history_busy()}});
+            {"dirty", state.dirty()}, {"generation", number(state.generation)}, {"busy", state.history_busy()},
+            {"waitingMoments", waiting}});
+    }
     if (action == "checkpoints")
-        return page(r.base, history.checkpoints, r.offset, r.count, checkpoint_info);
+        return page(r.base, history.checkpoints, r.offset, r.count, [&](const Checkpoint& entry) {
+            auto info = checkpoint_info(entry);
+            info.getDynamicObject()->setProperty("thinned", history.thinned.contains(entry.id));
+            return info;
+        });
     if (action == "variants")
         return page(r.base, history.variants, r.offset, r.count, [&](const Variant& line) {
             return object({{"name", juce::String(line.name)}, {"head", juce::String(line.head)},
@@ -1989,33 +2007,34 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
 
     state.require_synchronized();
     if (state.history_busy()) throw LiveError{"busy", "Finish pending desktop edits first"};
-    const auto protect = [&] {
-        if (origin.empty() || !writer->holds(lookup(origin).id, working))
-            throw LiveError{"checkpoint_required", "Checkpoint the working revision before switching"};
+    const auto protect = [&](const std::string& reason) {
+        require_media(working);
+        state.keep_moment(Moment::change_music, reason);
         // Check the actual stored document and media, not just the head metadata.
-        require_media(writer->open_version(origin));
+        const auto held = state.origin();
+        require_media(writer->open_version(held.opened.empty() ? held.checkpoint : held.opened));
     };
     std::string id;
     bool changed = true;
     if (action == "checkpoint") {
         require_media(working);
-        id = writer->checkpoint(working, r.name_arg, "live").id;
-        changed = id != current || !state.version_base.empty();
-        state.version_base.clear();
+        changed = !state.version_base.empty();
+        id = state.name_moment(r.name_arg, client).id;
+        changed = changed || id != current;
     } else if (action == "create") {
-        protect();
-        writer->create_variant(r.name_arg, origin);
+        protect("Before trying " + r.name_arg);
+        writer->create_variant(r.name_arg, state.version_base);
         state.version_base.clear();
     } else if (action == "rename") state.rename_variant(r.name_arg, r.destination);
     else if (action == "remove") writer->remove_variant(r.name_arg);
     else if (action == "select" || action == "open") {
-        protect();
         const bool selecting = action == "select";
         id = selecting ? head(r.name_arg) : r.checkpoint;
         if (id.empty()) throw Error(ErrorCode::missing, "Variant has no checkpoint");
         // The protected music is this one already.
         changed = selecting ? !state.version_base.empty() || history.current != r.name_arg : state.version_base != id;
         if (changed) {
+            protect(selecting ? "Before switching to " + r.name_arg : "Before going back");
             auto target = writer->open_version(id);
             require_media(target);
             if (selecting) state.switch_music(std::move(target), {r.name_arg, id, {}}, variant_step(r.name_arg));
@@ -2079,7 +2098,7 @@ juce::var LiveSession::dispatch(Request& r) {
     if (!r.checkpoint.empty() && !(grant.scopes & scope_for("history.read")))
         throw missing_scope("history.read", grant.scopes, "Historical access requires history.read");
     if (r.method == history_discover || (r.operation && !r.operation->mutation))
-        return reply(history_result(r, grant.scopes));
+        return reply(history_result(r, grant.scopes, grant.client.label));
     if (r.method >= audio_discover) return dispatch_audio(r, grant);
     const auto& snapshot = state.view;
     if (r.method == assets_import || r.method == assets_import_files) {
@@ -2578,7 +2597,7 @@ juce::var LiveSession::dispatch(Request& r) {
         const auto previous = snapshot.revision;
         try {
             if (r.operation) {
-                grant.last_response = reply(history_result(r, grant.scopes));
+                grant.last_response = reply(history_result(r, grant.scopes, grant.client.label));
                 return grant.last_response;
             }
             EditResult edited{};
@@ -2591,12 +2610,14 @@ juce::var LiveSession::dispatch(Request& r) {
                     r.resolve_names(try_batch, state.presets);
                 }
                 const HistoryStep step{grant.serial, r.step.value_or("")};
+                if (r.base == state.view.revision) keep_before(grant);
                 edited = state.commit_result(r.commands, r.base, creation_limit, r.step ? &step : nullptr);
             }
             else {
                 // Such a step may also change the variant, which only this permission allows (ADR-120).
                 if (state.step_changes_music(r.method == redo) && !(grant.scopes & scope_for("history.restore")))
                     throw missing_scope("history.restore", grant.scopes, "This step switches the variant and requires history.restore");
+                if (r.base == state.view.revision) keep_before(grant);
                 state.history(r.method == redo, r.base);
             }
             if (r.brief) grant.last_response = reply(short_receipt(edited, false));
@@ -2644,6 +2665,7 @@ juce::var LiveSession::dispatch_script(const Request& r, Grant& grant) {
     grant.last_write = r.id;
     try {
         if (r.method == script_commit) {
+            keep_before(grant);
             grant.last_response = describe(scripts.commit(r.audio_id, owner, [this](const auto& run, auto commands) { return commit_script(run, commands); }));
             return grant.last_response;
         }
@@ -2717,6 +2739,13 @@ juce::var LiveSession::dispatch_script(const Request& r, Grant& grant) {
         grant.last_response = refusal(r, error);
     }
     return grant.last_response;
+}
+
+// VARIANT-003: the music as it was before a client changed it for the first time since it was allowed to.
+void LiveSession::keep_before(Grant& grant) {
+    if (grant.moment_kept || !state.writer()) return;
+    grant.moment_kept = true;
+    state.hold_moment(Moment::agent, "Before changes by " + grant.client.label);
 }
 
 Revision LiveSession::commit_script(const script::Run& run, std::span<const Command> commands) {
@@ -2920,6 +2949,7 @@ juce::var LiveSession::dispatch_bounce(Request& r, Grant& grant) {
         auto result = object({{"jobId", juce::String(job.id)}, {"kind", "bounce"}, {"state", states[static_cast<std::size_t>(task.state)]},
             {"baseRevision", number(job.base)}, {"channelId", number(task.placement.channel)}, {"name", utf8(task.placement.name)}});
         auto& out = *result.getDynamicObject();
+        if (task.placement.keep) out.setProperty("keptVariant", number(task.placement.keep->value));
         if (task.state == State::running) {
             out.setProperty("completedFrames", number(task.completed.load(std::memory_order_relaxed)));
             out.setProperty("totalFrames", number(task.total.load(std::memory_order_relaxed)));
@@ -2934,7 +2964,8 @@ juce::var LiveSession::dispatch_bounce(Request& r, Grant& grant) {
         out.setProperty("originalMuted", task.placement.mute_original);
         out.setProperty("startTick", tick_value(task.audio.ticks.start));
         out.setProperty("endTick", tick_value(task.audio.ticks.end));
-        out.setProperty("format", object({{"sampleRateHz", int(task.media.rate)}, {"channels", int(task.media.channels)}, {"samples", "float32"}}));
+        const auto* samples = task.media.bytes >= task.media.frames * task.media.channels * 4 ? "float32" : "pcm24";
+        out.setProperty("format", object({{"sampleRateHz", int(task.media.rate)}, {"channels", int(task.media.channels)}, {"samples", samples}}));
         out.setProperty("frameCount", number(task.media.frames));
         out.setProperty("tailFrames", number(task.audio.tail_frames));
         out.setProperty("tailTruncated", task.audio.tail_truncated);

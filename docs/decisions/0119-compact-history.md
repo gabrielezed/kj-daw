@@ -1,6 +1,6 @@
 # ADR-119 | A compact history in one append-only file
 
-Status: in development under HISTORY-005. KJ writes the pack, converts older histories and forgets unused undo steps. Thinning waits for automatic moments (VARIANT-003). The owner asked for a light architecture that does not fill the musician's disk. Replaces the object files of [ADR-032](0032-checkpoints-and-variants.md); identities, variants and media rules stay.
+Status: in development under HISTORY-005. KJ writes the pack, converts older histories and forgets unused undo steps and the music of old moments ([ADR-138](0138-moments-that-kj-keeps.md)). The owner asked for a light architecture that does not fill the musician's disk. Replaces the object files of [ADR-032](0032-checkpoints-and-variants.md); identities, variants and media rules stay.
 
 **Context.** Every checkpoint and every saved undo step is a complete, uncompressed document in its own file. A save can write up to 64 of them and nothing is ever removed. Automatic moments ([specification](../specifications/19-variants-and-history.md#history)) would multiply this.
 

@@ -214,5 +214,7 @@ TEST_CASE("Save As keeps the steps and leaves the variants of the first file alo
     CHECK_FALSE(state.step_changes_music(false));
     state.history(false);
     CHECK(song.tracks() == 1);
-    CHECK(song.store().versions().variants.empty());
+    // The save keeps its first moment there.
+    CHECK(song.store().versions().variants.size() == 1);
+    CHECK(song.store().versions().checkpoints.size() == 1);
 }
