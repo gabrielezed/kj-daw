@@ -2463,7 +2463,8 @@ juce::var LiveSession::dispatch(Request& r) {
         const std::optional<NotesTickRange> key_range = r.render_config.range
             ? std::optional<NotesTickRange>{{r.render_config.range->start, r.render_config.range->end}}
             : std::nullopt;
-        write_notes_key(data, project, state.devices, key_range, r.section, r.render_config.tracks,
+        write_notes_key(data, project, state.devices, key_range,
+                        r.section ? std::string_view(*r.section) : std::string_view{}, r.render_config.tracks,
                         [&](bool reads_audio) {
                             if (reads_audio && !(grant.scopes & scope_for("audio.analyze")))
                                 throw missing_scope("audio.analyze", grant.scopes,

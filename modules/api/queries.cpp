@@ -875,11 +875,15 @@ Value read_project(std::string_view kind, const Project& project, const DeviceCa
         }
         if (kind == "notes_key") {
             const auto section = input.given() ? input.name() : std::string{};
-            const std::optional<Tick> start = input.given() ? std::optional{Tick{input.integer<std::int64_t>()}} : std::nullopt;
-            const std::optional<Tick> end = input.given() ? std::optional{Tick{input.integer<std::int64_t>()}} : std::nullopt;
-            if (start.has_value() != end.has_value())
+            const bool has_start = input.given();
+            Tick start{};
+            if (has_start) start = Tick{input.integer<std::int64_t>()};
+            const bool has_end = input.given();
+            Tick end{};
+            if (has_end) end = Tick{input.integer<std::int64_t>()};
+            if (has_start != has_end)
                 throw Error(ErrorCode::invalid, "Provide both start and end ticks for an explicit range");
-            const std::optional<NotesTickRange> range = start ? std::optional{NotesTickRange{*start, *end}} : std::nullopt;
+            const std::optional<NotesTickRange> range = has_start ? std::optional{NotesTickRange{start, end}} : std::nullopt;
             std::vector<TrackId> tracks;
             if (input.given()) {
                 const auto list_text = input.word();
