@@ -99,7 +99,7 @@ constexpr auto usage =
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] [--only-tracks ID[,ID...]] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] --table all|mix|TRACK[,TRACK...] [--bars-per-section BARS] [--analyzers all|ID[,ID...]]\n"
     "kj-headless graph PROJECT\n"
-    "kj-headless bench PROJECT\n";
+    "kj-headless bench PROJECT [--workers N] [--block FRAMES]\n";
 
 std::filesystem::path path(const std::string& value) {
     return std::filesystem::path(std::u8string(value.begin(), value.end()));
@@ -1057,7 +1057,10 @@ int run(const std::vector<std::string>& args) {
             std::cout << "variant " << std::quoted(variant.name) << ' ' << (variant.head.empty() ? "-" : variant.head)
                       << (variant.name == history.current ? " current" : "") << '\n';
         for (const auto& checkpoint : history.checkpoints) {
-            std::cout << "checkpoint " << checkpoint.id << ' ' << checkpoint.created << ' ' << std::quoted(checkpoint.name)
+            if (history.thinned.contains(checkpoint.id)) continue;
+            if (checkpoint.moment == Moment::none) std::cout << "checkpoint ";
+            else std::cout << "moment " << moment_name(checkpoint.moment) << ' ';
+            std::cout << checkpoint.id << ' ' << checkpoint.created << ' ' << std::quoted(checkpoint.name)
                       << ' ' << std::quoted(checkpoint.author);
             for (const auto& parent : checkpoint.parents) std::cout << ' ' << parent;
             std::cout << '\n';
@@ -1075,7 +1078,7 @@ int run(const std::vector<std::string>& args) {
         if (!current.saved) throw Error(ErrorCode::missing, "Save the project before restoring a version");
         if (current.candidate) throw Error(ErrorCode::conflict, "Resolve the interrupted project save first");
         auto version = storage.open_version(args[2]);
-        storage.checkpoint(*current.saved, "Before restoring a version", "kj-headless");
+        storage.keep_moment(*current.saved, Moment::change_music, "Before restoring a version", "kj-headless");
         storage.save(version);
     } else if (size == 4 && op == "open-version") {
         auto version = ProjectStorage(path(args[1])).open_version(args[2]);
@@ -1208,11 +1211,24 @@ int run(const std::vector<std::string>& args) {
         const auto mix = prepare_mix(project, plan, true);
         write_mix_graph(std::cout, build_mix_graph(project, plan, mix));
         std::cout << '\n';
-    } else if (size == 2 && op == "bench") {
+    } else if (size >= 2 && op == "bench") {
+        auto workers = 1u, block = static_cast<unsigned>(playback_block);
+        for (std::size_t i = 2; i < args.size(); ++i) {
+            const auto read = [&](unsigned& target) {
+                if (i + 1 >= args.size()) throw Error(ErrorCode::invalid, "Missing benchmark value");
+                try { target = static_cast<unsigned>(std::stoul(args[++i])); }
+                catch (...) { throw Error(ErrorCode::invalid, "Invalid benchmark number"); }
+            };
+            if (args[i] == "--workers") read(workers);
+            else if (args[i] == "--block") read(block);
+            else throw Error(ErrorCode::invalid, "Unknown benchmark option");
+        }
+        if (!workers) throw Error(ErrorCode::invalid, "Benchmark workers must be positive");
+        if (!block || block > playback_block) throw Error(ErrorCode::invalid, "Benchmark block must be 1 to 256 frames");
         const auto project = load_project(path(args[1]));
         RenderConfig config;
         config.production_stereo = true;
-        write_mix_benchmark(std::cout, benchmark_mix(project, config, devices));
+        write_mix_benchmark(std::cout, benchmark_mix(project, config, devices, false, {}, workers, block));
         std::cout << '\n';
     } else if (op == "render-to-audio" && size >= 3) {
         render_to_audio(args, devices);

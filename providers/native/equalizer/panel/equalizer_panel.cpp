@@ -107,7 +107,7 @@ public:
 
     explicit Screen(Desk& owner) : desk(owner), theme(owner.host.theme) {
         setTitle("Equalizer curve");
-        setTooltip("Double-click to add a band. Drag its point to move it, use the wheel for Q and Alt-drag for its range.");
+        setTooltip("Double-click to add a band. Drag its point to move it, use the wheel for Q and Alt-drag for its range. Left/Right moves frequency by one semitone; Up/Down moves gain by 0.5 dB. Delete/Backspace removes selected bands. Escape cancels a gesture.");
         setWantsKeyboardFocus(true);
     }
     ~Screen() override { if (!gesture.empty()) desk.host.preview({}); }
@@ -579,7 +579,7 @@ public:
           freeze(theme, "FREEZE", "Holds the spectrum. Drag one of its peaks to put a band there"),
           difference(theme, "DIFFERENCE", "Hear only what the equalizer changes"),
           equal(theme, "EQUAL LOUDNESS", "Plays the result as loud as the input, for a fair comparison"),
-          solo(theme, "SOLO", "Hear only the region around this band") {
+          solo(theme, "SOLO", "Hear only the frequency range around this band") {
         setTitle("EQ panel");
         addAndMakeVisible(frames);
         frames.setInterceptsMouseClicks(false, false);

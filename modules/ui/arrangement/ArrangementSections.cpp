@@ -44,7 +44,20 @@ void Arrangement::paint_sections(juce::Graphics& g, const Palette& palette) cons
         g.drawRoundedRectangle(area.reduced(0.5f), 3.0f, 1.0f);
         // Keep the name readable while the start of a long section is scrolled out of view.
         const auto from = std::max(0.0f, left);
-        text(g, label, juce::Rectangle<float>(from, area.getY(), std::max(0.0f, area.getRight() - from), area.getHeight())
+        auto until = area.getRight();
+        const auto place = place_of(marker);
+        const auto hover = variant_hover && variant_hover->place == place ? variant_hover : std::nullopt;
+        if (const auto choices = section_switch(marker)) {
+            const bool original = hearing_original && hearing_original->place == place;
+            VariantSwitch::paint(g, palette, choices->translated(-header_width, 0),
+                                 variant_label(section_choice(*state.view.project, place), choices->getWidth() - 2 * VariantSwitch::arrow, original),
+                                 original ? VariantSwitch::Part::name : hover ? hover->part : VariantSwitch::Part::none, 1.0f);
+            until = static_cast<float>(choices->getX() - header_width);
+        } else if (const auto plus = section_plus(marker)) {
+            VariantSwitch::paint_plus(g, palette, plus->translated(-header_width, 0), hover && hover->plus);
+            until = static_cast<float>(plus->getX() - header_width);
+        }
+        text(g, label, juce::Rectangle<float>(from, area.getY(), std::max(0.0f, until - from), area.getHeight())
                            .toNearestInt().reduced(6, 0), palette.ink, 11, true);
     }
 }
@@ -91,6 +104,10 @@ void Arrangement::section_mouse(const juce::MouseEvent& event) {
     }
     // One click moves the play cursor and selects the time range, so the section can be heard or exported.
     if (marker.length.value) set_time_selection(marker.start.value, marker.start.value + marker.length.value);
+    if (marker.length.value) {
+        choose_place(place_of(marker));
+        if (place_changed) place_changed();
+    }
     if (seek) seek(marker.start);
     const auto right = timeline.x(marker.start.value + marker.length.value);
     const bool resize = marker.length.value && std::abs(static_cast<float>(event.x - header_width) - right) <= 6.0f;
@@ -128,17 +145,19 @@ void Arrangement::section_menu(std::optional<Marker> marker, Tick at, juce::Poin
     juce::PopupMenu menu;
     if (marker) {
         menu.addItem(1, "Edit " + label_of(*marker) + "...");
-        menu.addItem(2, "Remove " + label_of(*marker));
+        menu.addItem(2, "Delete " + label_of(*marker));
+        if (marker->length.value) menu.addSubMenu("Variants", variant_menu(place_of(*marker)));
         menu.addSeparator();
     }
-    menu.addItem(3, "Add section here...");
-    menu.addItem(4, "Add section from time selection...", time_selection.has_value());
-    menu.addItem(5, "Add marker here...");
+    menu.addItem(3, "Add Section Here...");
+    menu.addItem(4, "Add Section from Time Selection...", time_selection.has_value());
+    menu.addItem(5, "Add Marker Here...");
     const auto base = state.view.revision;
     const auto generation = state.generation;
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({screen.x, screen.y, 1, 1}),
         [safe = SafePointer<Arrangement>(this), marker, at, base, generation](int choice) {
-            if (!safe || !choice || safe->state.generation != generation) return;
+            if (!safe || choice <= 0 || // The items of the variants act by themselves.
+                 safe->state.generation != generation) return;
             if (choice == 1) safe->section_dialog(marker, marker->start, marker->length);
             else if (choice == 2) safe->perform([&] {
                 const std::array<Command, 1> commands{RemoveMarker{marker->id}};

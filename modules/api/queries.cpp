@@ -1,4 +1,6 @@
+#include <kj/part_contents.hpp>
 #include <kj/queries.hpp>
+#include <kj/sound_settings.hpp>
 
 #include "json.hpp"
 #include "typed_input.hpp"
@@ -36,6 +38,7 @@ constexpr std::array queries{
     ProjectQuery{"variant_content", "part:partId"},
     ProjectQuery{"variant_sounds", ""},
     ProjectQuery{"variant_sound_content", "sound:partId"},
+    ProjectQuery{"variant_sound_differences", "sound:partId"},
     ProjectQuery{"production", ""},
     ProjectQuery{"devices", ""},
     ProjectQuery{"assets", ""},
@@ -531,6 +534,10 @@ QueryRows script_text(const SavedScript& script) {
 }
 
 // VARIANT-001: Original is not a row here. It is on every part, with ID 0.
+ValueMap placement_row(const PatternPlacement& placement) {
+    return table(field("id", id(placement.id.value)), field("patternId", id(placement.pattern.value)), field("start", at(placement.start)));
+}
+
 QueryRows variants(const Project& project) {
     return rows_of(project.part_variants, [&project](const PartVariant& variant) {
         std::size_t parts = 0, playing = 0;
@@ -555,17 +562,7 @@ struct NamedContent {
 };
 // Every version of a part, ordered by variant, with the one that plays read from its track.
 std::vector<NamedContent> versions_of(const Project& project, const Part& part) {
-    NamedContent playing{part.active, {}};
-    const auto track = std::ranges::find(project.tracks, part.track, &Track::id);
-    const auto inside = [&](Tick at) { return at >= part.start && at < part.end(); };
-    for (const auto& clip : track->clips) if (inside(clip.start)) playing.content.clips.push_back(clip);
-    for (const auto& region : track->regions) if (inside(region.start)) playing.content.regions.push_back(region);
-    for (const auto* list : {&track->automation, &track->asleep})
-        for (auto lane : *list) {
-            if (instrument_parameter(lane).empty()) continue;
-            std::erase_if(lane.points, [&](const AutomationPoint& point) { return !inside(point.at); });
-            if (!lane.points.empty()) playing.content.automation.push_back(std::move(lane));
-        }
+    NamedContent playing{part.active, playing_content(project, part)};
     std::vector<NamedContent> versions;
     for (const auto& [variant, content] : part.versions) {
         auto& version = versions.emplace_back(variant, content);
@@ -588,13 +585,20 @@ Value variant_name(const Project& project, VariantId variant) {
 QueryRows variant_parts(const Project& project) {
     return rows_of(project.parts, [&project](const Part& part) {
         ValueList versions;
+        const auto music = [&](const PartContent& content) {
+            PlayedMusic played;
+            collect_music(project, part.track, content, part.start, part.end(), played);
+            return played;
+        };
+        const auto original = music(content_of(project, part, {}));
         for (const auto& [variant, content, own] : versions_of(project, part)) {
             std::size_t notes = 0, points = 0;
             for (const auto& source : content.sources) notes += source.notes.size();
             for (const auto& lane : content.automation) points += lane.points.size();
             versions.push_back({table(field("variant", id(variant.value)), field("name", variant_name(project, variant)), field("playing", variant == part.active),
                                       field("clipCount", content.clips.size()), field("noteCount", notes), field("audioItemCount", content.regions.size()),
-                                      field("automationPointCount", points))});
+                                      field("automationPointCount", points), field("patternCount", content.placements.size()),
+                                      field("fromOriginal", in_words(music_difference(original, music(content)))))});
         }
         return table(field("id", id(part.id.value)), field("trackId", id(part.track.value)), field("start", at(part.start)), field("length", at(part.length)),
                      field("playing", id(part.active.value)), field("versions", std::move(versions)));
@@ -627,6 +631,7 @@ QueryRows variant_content(const Project& project, PartId wanted) {
                     add("control", table(owner, field("control", control_name(lane.control)), field("tick", at(point.at)), field("value", point.value), field("curve", point.curve)));
         }
         for (const auto& region : content.regions) add("audioItem", region_row(project, region));
+        for (const auto& placement : content.placements) add("patternPlacement", placement_row(placement));
         for (const auto& lane : content.automation)
             for (const auto& point : lane.points) {
                 auto row = table(field("parameter", lane.parameter), field("tick", at(point.at)), field("value", point.value), field("curve", point.curve));
@@ -707,6 +712,19 @@ QueryRows variant_sound_content(const Project& project, const DeviceCatalog& dev
     return rows_of(std::move(rows), [](const ValueMap& row) { return row; });
 }
 
+// The settings of the sound that plays that differ in each version that waits, by the names that variants.send-settings takes.
+QueryRows variant_sound_differences(const Project& project, const DeviceCatalog& devices, PartId wanted) {
+    const auto sound = std::ranges::find(project.sounds, wanted, &SoundPart::id);
+    if (sound == project.sounds.end()) throw Error(ErrorCode::missing, "Sound does not exist");
+    const auto now = sound_of(project, sound->channel);
+    const auto shown = [](const SettingValue& value) { return std::visit([](const auto& item) { return Value{item}; }, value); };
+    std::vector<ValueMap> rows;
+    for (const auto& [variant, content] : sound->versions)
+        for (const auto& [setting, here, there] : sound_differences(now, *content, devices))
+            rows.push_back(table(field("variant", id(variant.value)), field("setting", setting), field("here", shown(here)), field("there", shown(there))));
+    return rows_of(std::move(rows), [](const ValueMap& row) { return row; });
+}
+
 std::string find_text(const ValueMap& fields, std::string_view name) {
     const auto* value = find_value(fields, name);
     if (const auto* text = std::get_if<std::string>(&value->data)) return *text;
@@ -776,13 +794,20 @@ QueryRows project_rows(std::string_view kind, const Project& project, const Devi
     if (kind == "variant_content") return variant_content(project, PartId{parent});
     if (kind == "variant_sounds") return variant_sounds(project, devices);
     if (kind == "variant_sound_content") return variant_sound_content(project, devices, PartId{parent});
+    if (kind == "variant_sound_differences") return variant_sound_differences(project, devices, PartId{parent});
     if (kind == "production" || kind == "devices" || kind == "resources")
         return track_devices(project, devices, kind == "production", kind == "resources");
     if (kind == "assets")
-        return rows_of(project.assets, [](const AudioAsset& asset) {
+        return rows_of(project.assets, [&project](const AudioAsset& asset) {
             auto row = written([&](std::ostream& out) { write_audio_asset(out, asset); });
             restore_id(*member(row, "id"));
-            return std::get<ValueMap>(std::move(row.data));
+            // ADR-134: the versions of the song that this asset keeps the sound of.
+            ValueList kept;
+            for (const auto& each : project.kept_audio)
+                if (each.asset == asset.id) kept.push_back({table(field("variant", id(each.variant.value)), field("time", each.time))});
+            auto fields = std::get<ValueMap>(std::move(row.data));
+            fields.emplace_back("kept", Value{std::move(kept)});
+            return fields;
         });
     if (kind == "instruments") return instruments(project, devices);
     if (kind == "routing") return routing(project, devices);
@@ -799,9 +824,7 @@ QueryRows project_rows(std::string_view kind, const Project& project, const Devi
         });
     }
     if (kind == "pattern_placements")
-        return rows_of(project.pattern_placements, [](const PatternPlacement& placement) {
-            return table(field("id", id(placement.id.value)), field("patternId", id(placement.pattern.value)), field("start", at(placement.start)));
-        });
+        return rows_of(project.pattern_placements, placement_row);
     if (kind == "automation") return automation(project, devices, channel);
     throw Error(ErrorCode::format, "This query is not a list of project rows");
 }

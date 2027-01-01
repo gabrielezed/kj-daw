@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 38
+RECORDS = """KJ-PROJECT 40
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40 92308 5 4
@@ -80,6 +80,7 @@ insert-label "Hall" 1 2
 automation 0 "gain"
 point 0 -300
 same-automation 6 "drive" 20
+kept-audio 20 1 1798700000
 end
 """
 
@@ -89,7 +90,8 @@ def reads():
         "status": {"storedName": 'Song "A"'},
         "assets": [{"id": "1", "name": "Kick", "digest": "abc", "mediaType": "audio/wav", "bytes": 100,
                     "sampleRateHz": 24000, "channels": 1, "frames": 40,
-                    "tempo": {"milliBpm": 92308, "firstBeatFrame": 5, "beatsPerBar": 4}}],
+                    "tempo": {"milliBpm": 92308, "firstBeatFrame": 5, "beatsPerBar": 4},
+                    "kept": [{"variant": "20", "time": 1798700000}]}],
         "tempos": [{"id": "1", "start": 0, "milliBpm": 120000, "ramp": False}],
         "meters": [{"id": "2", "start": 0, "numerator": 4, "denominator": 4}],
         "markers": [{"id": "14", "name": "Drop A", "start": 960, "length": 1920}],

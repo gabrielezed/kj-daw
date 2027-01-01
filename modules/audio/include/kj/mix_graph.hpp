@@ -61,6 +61,16 @@ struct MixBenchmark {
     std::vector<std::size_t> critical_path;
     std::vector<MixNodeTiming> timings;
     std::vector<std::int16_t> pcm;
+    // ENGINE-001 phase 2 scheduler measurements.
+    unsigned workers{1};
+    unsigned block_frames{playback_block};
+    bool scheduled{};
+    std::uint64_t serial_wall_nanos{};
+    double real_speedup{1.0};
+    double efficiency{1.0};
+    std::uint64_t p50_nanos{}, p99_nanos{}, max_nanos{};
+    std::uint64_t serial_p50_nanos{}, serial_p99_nanos{}, serial_max_nanos{};
+    std::size_t workspace_bytes{};
 };
 
 // Preallocated per-node timing table used by offline benchmarking (never used on the live audio callback).
@@ -85,6 +95,8 @@ bool mix_stereo_profiled(const PlaybackPlan&, const MixPlan&, std::uint64_t firs
 
 MixBenchmark benchmark_mix(const Project&, const RenderConfig&, const DeviceCatalog&,
                            bool capture_pcm = false, std::stop_token = {});
+MixBenchmark benchmark_mix(const Project&, const RenderConfig&, const DeviceCatalog&,
+                           bool capture_pcm, std::stop_token, unsigned workers, unsigned block_frames);
 
 void write_mix_graph(std::ostream&, const MixGraph&);
 void write_mix_benchmark(std::ostream&, const MixBenchmark&);

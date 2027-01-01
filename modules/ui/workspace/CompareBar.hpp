@@ -36,13 +36,16 @@ public:
     std::function<void(bool)> set_match;
     std::function<void()> render_again, keep, finish;
 
-    void show(const ComparedMixes& mixes, std::size_t heard, bool matching, bool outdated) {
+    void show(const ComparedMixes& mixes, std::size_t heard, bool matching, bool outdated, bool choosable = true) {
+        const bool both = mixes[0].audio && mixes[1].audio;
+        heading = both ? "COMPARE" : "KEPT";
         for (std::size_t i = 0; i < sides.size(); ++i) {
             const auto name = juce::String::fromUTF8(mixes[i].name.c_str());
             sides[i]->setName(name);
             sides[i]->setTitle("Hear " + name);
-            sides[i]->setTooltip("Hear " + name + ". T changes between the two");
+            sides[i]->setTooltip("Hear " + name + (both ? ". T changes between the two" : ""));
             sides[i]->setToggleState(i == heard, juce::dontSendNotification);
+            sides[i]->setVisible(mixes[i].audio != nullptr);
         }
         match.setToggleState(matching, juce::dontSendNotification);
         info = "Loudness unknown";
@@ -51,8 +54,13 @@ public:
             info = std::abs(apart) < 0.05 ? juce::String("Equally loud")
                                           : juce::String::fromUTF8(mixes[apart > 0].name.c_str()) + " is " + juce::String(std::abs(apart), 1) + " LU louder";
         }
-        if (outdated) info = "From before your last changes";
-        again.setVisible(outdated);
+        if (outdated && both) info = "From before your last changes";
+        if (!both) info = "Rendered then, so it needs no plug-ins";
+        again.setButtonText(both ? "Render Again" : "Compare With Now");
+        again.setTooltip(both ? "The song changed after these renders. Render again." : "Renders the song as it plays now and puts it beside this one");
+        again.setVisible(outdated || !both);
+        match.setVisible(both);
+        use.setVisible(choosable);
         use.setButtonText("Use " + juce::String::fromUTF8(mixes[heard].name.c_str()));
         use.setTooltip("Stop comparing and go on with this one");
         resized();
@@ -65,17 +73,17 @@ public:
         g.fillAll(p.panel);
         g.setColour(p.accent);
         g.fillRect(0, 0, getWidth(), 2);
-        text(g, "COMPARE", {10, 0, 74, getHeight()}, p.accent, 12, true);
+        text(g, heading, {10, 0, 74, getHeight()}, p.accent, 12, true);
         text(g, info, info_area, p.muted, 12, true);
     }
     void resized() override {
         auto area = getLocalBounds().reduced(0, 6).withTrimmedLeft(84).withTrimmedRight(6);
         const auto side = std::clamp((getWidth() - 560) / 3, 86, 170);
-        for (auto& each : sides) each->setBounds(area.removeFromLeft(side).reduced(2, 0));
+        for (auto& each : sides) if (each->isVisible()) each->setBounds(area.removeFromLeft(sides[0]->isVisible() ? side : side + 90).reduced(2, 0));
         close.setBounds(area.removeFromRight(64).reduced(2, 0));
-        use.setBounds(area.removeFromRight(side + 10).reduced(2, 0));
-        if (again.isVisible()) again.setBounds(area.removeFromRight(110).reduced(2, 0));
-        match.setBounds(area.removeFromLeft(118).reduced(2, 0));
+        if (use.isVisible()) use.setBounds(area.removeFromRight(side + 10).reduced(2, 0));
+        if (again.isVisible()) again.setBounds(area.removeFromRight(match.isVisible() ? 110 : 150).reduced(2, 0));
+        if (match.isVisible()) match.setBounds(area.removeFromLeft(118).reduced(2, 0));
         info_area = area.reduced(8, 0);
     }
 
@@ -84,7 +92,7 @@ private:
     std::array<std::unique_ptr<LampButton>, 2> sides;
     LampButton match;
     juce::TextButton again{"Render Again"}, use{"Use"}, close{"Close"};
-    juce::String info;
+    juce::String info, heading{"COMPARE"};
     juce::Rectangle<int> info_area;
 };
 

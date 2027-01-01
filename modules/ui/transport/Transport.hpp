@@ -332,8 +332,8 @@ public:
         if (closing || recording()) return;
         const auto track = std::ranges::find(project->tracks, selected, &Track::id);
         if (track == project->tracks.end() || (audio_only(track->instrument) && track->midi_output.device.empty()))
-            throw Error(ErrorCode::invalid, "Choose an instrument or MIDI output to record MIDI");
-        if (!open()) throw Error(ErrorCode::io, "No audio output for MIDI recording");
+            throw Error(ErrorCode::invalid, "Choose an instrument or MIDI output to record MIDI.");
+        if (!open()) throw Error(ErrorCode::io, "No audio output for MIDI recording. Choose an output in Settings > Audio.");
         pause();
         cancel_audition();
         typing_active = true;
@@ -400,7 +400,7 @@ public:
             options.sources.push_back({track.id.value, track.input.first - 1, track.input.channels});
             widest = std::max(widest, track.input.channels);
         }
-        if (options.sources.empty()) throw Error(ErrorCode::invalid, "Arm a track to record: choose its input and light its REC lamp");
+        if (options.sources.empty()) throw Error(ErrorCode::invalid, "Arm a track to record: choose its input and light its R lamp.");
         if (!open_inputs()) throw Error(ErrorCode::io, last_error.toStdString());
         for (const auto& source : options.sources)
             if (source.first + source.channels > input_count())
@@ -418,11 +418,11 @@ public:
         } else {
             const auto first = timing.frame(scope.from).value, last = timing.frame(scope.to).value;
             if (scope.mode == RecordingMode::loop) {
-                if (last - first < options.rate / 2) throw Error(ErrorCode::invalid, "A loop needs at least half a second. Select more on the ruler");
+                if (last - first < options.rate / 2) throw Error(ErrorCode::invalid, "A loop needs at least half a second. Select more on the ruler.");
                 extension = scope.to;
                 start = scope.from;
             } else {
-                if (last - first > longest_take_frames(widest)) throw Error(ErrorCode::invalid, "The range is longer than the longest take");
+                if (last - first > longest_take_frames(widest)) throw Error(ErrorCode::invalid, "The range is longer than the longest take. Select a shorter range on the ruler.");
                 const auto late = static_cast<std::uint64_t>(std::max<std::int64_t>(0, round_trip() + recording_offset));
                 extension = timing.tick({last + late + 2 * std::uint64_t{options.rate}});
                 if (start >= scope.from) start = {std::max<std::int64_t>(0, scope.from.value - MeterIndex(project->meters).position(scope.from).meter.bar_ticks())};
@@ -933,7 +933,7 @@ public:
             const auto loop_start = repeats ? schedule->timing.frame(recording_scope.from).value : 0;
             const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value :
                 repeats ? schedule->timing.frame(recording_scope.to).value - loop_start : 0;
-            if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
+            if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "The pattern is shorter than one audio frame. Use a longer pattern.");
             auto mix = warmed ? std::move(*warmed) : prepare_mix(*project, *schedule, pattern != nullptr, &live_compensation_pool());
             // ADR-065: a schedule with the same clock that keeps such an instrument takes over without a restart.
             const auto continues = reuse || (same_output && current->loop_frames == loop_frames && current->loop_start == loop_start && current->pattern == preview_pattern && current->loop == loop &&
@@ -1403,7 +1403,7 @@ private:
                 .from = from, .until = until, .loop = repeat});
             prepare_lead(request->origin);
             take.publish(std::move(next));
-            if (start_playback() != TransportError::none) throw Error(ErrorCode::io, "The audio device stopped");
+            if (start_playback() != TransportError::none) throw Error(ErrorCode::io, "The audio device stopped. Choose an output in Settings > Audio and try again.");
             last_error.clear();
         } catch (const std::exception& error) {
             take.publish({});

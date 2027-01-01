@@ -205,7 +205,7 @@ public:
             const auto& tag = row.name.tag;
             row.name.setTitle("Insert " + juce::String(static_cast<int>(i + 1)) + " " + name +
                               (tag.shown.isEmpty() ? juce::String() : ", " + tag.shown + (tag.outdated ? ", may be out of date" : "")));
-            row.name.setTooltip((tag.details.isEmpty() ? juce::String() : tag.details + "\n") + "Click to open. Drag to reorder (Alt+Up, Alt+Down)");
+            row.name.setTooltip((tag.details.isEmpty() ? juce::String() : tag.details + "\n") + "Click or Enter to open. Up/Down selects. Drag to reorder (Alt+Up, Alt+Down). Delete/Backspace removes");
             row.name.setToggleState(static_cast<int>(i) == active, juce::dontSendNotification);
             row.power.setButtonText(slot.bypass ? "off" : "on");
             row.power.setToggleState(!slot.bypass, juce::dontSendNotification);
@@ -348,7 +348,7 @@ private:
         juce::PopupMenu menu;
         menu.addItem(open, "Open", openable(slot));
         menu.addItem(toggle, slot->bypass ? "Enable" : "Bypass");
-        menu.addItem(preset, "Presets...", presets.isEnabled());
+        menu.addItem(preset, "Presets", presets.isEnabled());
         menu.addItem(describe_it, slot->tags.label.text.empty() ? "Add Label..." : "Edit Label...");
         menu.addSeparator();
         menu.addItem(take_out, "Remove");
@@ -391,7 +391,7 @@ private:
         else for (std::size_t i = 0; i < plugins.size(); ++i) menu.addItem(static_cast<int>(1000 + i), plugins[i].second);
         if (scan) {
             menu.addSeparator();
-            menu.addItem(100000, "Rescan plug-ins");
+            menu.addItem(100000, "Rescan Plug-ins");
         }
         juce::Component::SafePointer<FxChain> guard(this);
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&add),

@@ -25,7 +25,7 @@ public:
         setTitle("Bands");
         setWantsKeyboardFocus(true);
         setTooltip("Click free space to add a band. Drag an edge or a band; Alt+drag a band for its range above, Alt+Shift+drag "
-                   "for its range below. Right-click for more. Arrow keys choose a band and its output.");
+                   "for its range below. Right-click for more. Left/Right chooses a band. Up/Down changes output by 0.5 dB (Shift: 0.1 dB). Delete/Backspace removes it. Escape cancels a drag.");
     }
 
     // What the gestures ask for. A drag previews, then commits once or is taken back.

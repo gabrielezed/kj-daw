@@ -18,7 +18,7 @@ public:
 
     // `finish` runs on the message thread. It gets the error of `work`, or null.
     void start(std::function<void()> work, std::function<void(std::exception_ptr)> finish) {
-        if (busy()) throw Error(ErrorCode::conflict, "Another preset file is being read or written");
+        if (busy()) throw Error(ErrorCode::conflict, "Another preset file is being read or written. Wait for it to finish, then try again.");
         task = std::async(std::launch::async, std::move(work));
         finished = std::move(finish);
     }

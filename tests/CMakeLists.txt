@@ -5,11 +5,13 @@ FetchContent_Declare(Catch2
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE
 )
 FetchContent_MakeAvailable(Catch2)
-add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp unit/listening_validation.cpp unit/sample_analysis.cpp unit/sample_fit.cpp unit/mix_graph.cpp unit/project_diff.cpp unit/combine.cpp unit/project_plan.cpp unit/timing.cpp unit/instruments.cpp unit/assets.cpp unit/mp3_gapless.cpp
+add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp unit/listening_validation.cpp unit/sample_analysis.cpp unit/sample_fit.cpp unit/mix_graph.cpp unit/project_diff.cpp unit/combine.cpp unit/combine_variants.cpp unit/project_plan.cpp unit/timing.cpp unit/instruments.cpp unit/assets.cpp unit/mp3_gapless.cpp
     unit/sampler.cpp unit/patterns.cpp unit/editing.cpp unit/effects.cpp unit/compensation.cpp unit/automation.cpp unit/fades.cpp unit/history.cpp unit/items.cpp unit/coverage.cpp)
 target_sources(kj-tests PRIVATE unit/device_reuse.cpp unit/item_placement.cpp)
-target_sources(kj-tests PRIVATE unit/history_steps.cpp unit/variant_switch.cpp unit/recording.cpp unit/disk_playback.cpp)
+target_sources(kj-tests PRIVATE unit/history_steps.cpp unit/moments.cpp unit/variant_switch.cpp unit/recording.cpp unit/disk_playback.cpp)
 target_sources(kj-tests PRIVATE unit/device_load.cpp)
+target_sources(kj-tests PRIVATE unit/mix_execution.cpp)
+target_sources(kj-tests PRIVATE unit/mix_scheduler.cpp)
 target_sources(kj-tests PRIVATE unit/history_pack.cpp)
 # The history with a hook at each step of a write.
 add_executable(kj-history-faults integration/history_faults.cpp
@@ -27,7 +29,7 @@ target_sources(kj-tests PRIVATE unit/transient_validation.cpp)
 target_sources(kj-tests PRIVATE unit/sample_library.cpp unit/sound_tags.cpp)
 target_sources(kj-tests PRIVATE unit/dynamics_effects.cpp)
 target_sources(kj-tests PRIVATE unit/midi_file.cpp unit/live_midi.cpp unit/midi_output.cpp unit/midi_take.cpp unit/request_notifications.cpp)
-target_sources(kj-tests PRIVATE unit/effect_units.cpp unit/rhythm_effects.cpp unit/sidechain.cpp unit/sends.cpp unit/parent_tracks.cpp unit/polarity.cpp unit/effects_bypass.cpp unit/relations.cpp unit/part_variants.cpp unit/sound_variants.cpp unit/stretch.cpp unit/expression.cpp)
+target_sources(kj-tests PRIVATE unit/effect_units.cpp unit/rhythm_effects.cpp unit/sidechain.cpp unit/sends.cpp unit/parent_tracks.cpp unit/polarity.cpp unit/effects_bypass.cpp unit/relations.cpp unit/part_variants.cpp unit/sound_variants.cpp unit/sound_settings.cpp unit/kept_audio.cpp unit/stretch.cpp unit/expression.cpp)
 target_sources(kj-tests PRIVATE unit/markers.cpp unit/output_name.cpp unit/solo_listening.cpp unit/wave_export.cpp unit/track_export.cpp unit/version_export.cpp unit/channel_render.cpp unit/mix_comparison.cpp)
 target_sources(kj-tests PRIVATE unit/render_options_tail.cpp)
 target_sources(kj-tests PRIVATE unit/audio_export_formats.cpp)
@@ -51,7 +53,7 @@ target_sources(kj-tests PRIVATE unit/wave_synth_patches.cpp)
 target_sources(kj-tests PRIVATE unit/drum.cpp unit/factory_levels.cpp)
 target_sources(kj-tests PRIVATE unit/sample_analysis_pages.cpp)
 target_sources(kj-tests PRIVATE unit/pitch_and_key_check.cpp)
-target_sources(kj-tests PRIVATE unit/notes_key.cpp)
+target_sources(kj-tests PRIVATE unit/notes_key.cpp unit/piano_roll_key_check.cpp)
 target_sources(kj-tests PRIVATE unit/sample_fit_rhythm_candidates.cpp)
 target_sources(kj-tests PRIVATE unit/script_frames.cpp unit/script_run.cpp unit/script_project.cpp unit/script_runs.cpp unit/script_sandbox.cpp unit/script_listening.cpp unit/script_saving.cpp)
 target_compile_definitions(kj-tests PRIVATE KJ_SCRIPT_PROGRAM="$<TARGET_FILE:kj-script>")

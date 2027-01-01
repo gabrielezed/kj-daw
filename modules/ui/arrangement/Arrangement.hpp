@@ -484,7 +484,7 @@ public:
         }
         if (conductor) {
             text(g, "TEMPO", {12, ruler_height, header_width - 20, timing_height}, p.muted, 11, true);
-            text(g, "METER", {12, ruler_height + timing_height, header_width - 20, timing_height}, p.muted, 11, true);
+            text(g, "TIME SIGNATURE", {12, ruler_height + timing_height, header_width - 20, timing_height}, p.muted, 11, true);
         }
         if (marker_lane())
             text(g, "SECTIONS", {12, conductor_bottom(), header_width - 20, timing_height}, p.muted, 11, true);
@@ -560,7 +560,7 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override {
         cancel();
-        if (e.y >= lane_top() && !on_resize_band(e.x, e.y) && variant_mouse(e)) return;
+        if (!on_resize_band(e.x, e.y) && variant_mouse(e)) return;
         if (e.y >= lane_top()) chosen_place.reset();
         if (e.x < header_width && e.y >= lane_top() && e.mods.isLeftButtonDown()) {
             const auto index = lane_at(e.y);
@@ -1814,7 +1814,7 @@ private:
             }
         }
         if (commands.empty()) {
-            if (report) report("This region does not overlap another region on its track.");
+            if (report) report("This audio item does not overlap another item on its track. Move the items so they overlap before crossfading.");
             return;
         }
         fade_in = std::min(fade_in, played_frames(region));
@@ -2021,7 +2021,7 @@ public:
     // VARIANT-002 (ADR-118): the variants of tracks and parts.
     struct Listening {
         VariantPlace place;
-        bool covers(TrackId track) const { return std::ranges::find(place.tracks, track) != place.tracks.end(); }
+        bool covers(TrackId track) const { return place.covers(track); }
     };
     std::optional<Listening> hearing_original; // While O is held. Set by the owner, which plays it.
     std::optional<VariantPlace> selected_place() const;
@@ -2029,9 +2029,20 @@ public:
     std::optional<juce::Rectangle<int>> track_switch(int index) const;
     std::optional<juce::Rectangle<int>> track_plus(int index) const;
     std::optional<juce::Rectangle<int>> part_switch(const Part&, int index) const;
+    std::optional<juce::Rectangle<int>> row_switch(const Part&) const; // The pattern row.
+    std::optional<juce::Rectangle<int>> section_switch(const Marker&) const;
+    std::optional<juce::Rectangle<int>> section_plus(const Marker&) const;
     void try_variant();
     void try_variant(const VariantPlace&);
     void choose_variant(const VariantPlace&, VariantId);
+    void choose_place(const VariantPlace& place) { chosen_place = place; repaint(); } // V, T and O are about it.
+    std::optional<VariantPlace> versions_here() const { return chosen_place ? chosen_place : version_place(); }
+    void compare_with(const VariantPlace&, VariantId);
+    void put_away(const VariantPlace&, VariantId);
+    void rename_variant(VariantId);
+    juce::PopupMenu away_menu(const VariantPlace&);
+    std::function<void(const VariantPlace&)> open_versions; // The tray of the owner.
+    std::function<void()> place_changed;
     void step_version(bool backwards);
     juce::PopupMenu variant_menu(const VariantPlace&);
 
@@ -2114,9 +2125,11 @@ private:
     std::optional<SwitchHit> variant_switch_at(juce::Point<int>) const;
     void paint_track_switch(juce::Graphics&, const Palette&, int index) const;
     void paint_parts(juce::Graphics&, const Palette&) const;
+    void paint_part(juce::Graphics&, const Palette&, const Part&, float bottom, std::optional<juce::Rectangle<int>> area) const;
+    int switch_width(const VariantPlace&) const;
+    std::string section_variant_name(const VariantPlace&) const;
+    void follow_pattern(const Project& before);
     void step_variant(const VariantPlace&, bool backwards, bool header);
-    juce::PopupMenu away_menu(const VariantPlace&);
-    void rename_variant(VariantId);
     bool variant_mouse(const juce::MouseEvent&);
     template<class Action> void perform(Action action) {
         try { action(); } catch (const std::exception& e) { if (report) report(error_text(e)); }
@@ -2150,7 +2163,7 @@ private:
         m.addSeparator();
         m.addItem(1, "Split at Playhead    S", static_cast<bool>(split));
         m.addItem(9, "Heal Splits on Track");
-        m.addItem(2, "Duplicate Region");
+        m.addItem(2, "Duplicate Item");
         m.addItem(19, "Repeat...");
         juce::PopupMenu accent;
         accent.addItem(20, "Set at Playhead", played_offset(*item, playhead).has_value());
@@ -2183,13 +2196,13 @@ private:
         m.addItem(11, "Remove Items from Group    Ctrl+Shift+G", item->group != 0);
         juce::PopupMenu colours;
         for (std::size_t i = 0; i < ItemProperties::colours.size(); ++i)
-            colours.addItem(100 + static_cast<int>(i), i == 0 ? juce::String("Track Colour") : "Colour " + juce::String(static_cast<int>(i)),
+            colours.addItem(100 + static_cast<int>(i), i == 0 ? juce::String("Track Color") : "Color " + juce::String(static_cast<int>(i)),
                             true, item->colour == ItemProperties::colours[i]);
-        m.addSubMenu("Item Colour", colours);
+        m.addSubMenu("Item Color", colours);
         m.addSeparator();
-        m.addItem(4, "Crossfade with Overlapping Regions");
+        m.addItem(4, "Crossfade with Overlapping Items");
         m.addItem(5, "Remove Fades");
-        m.addItem(3, "Delete Region");
+        m.addItem(3, "Delete Item");
         const auto guard = juce::Component::SafePointer<Arrangement>(this);
         const auto revision = state.view.revision;
         const auto generation = state.generation;

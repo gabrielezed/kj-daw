@@ -38,7 +38,7 @@ void ChannelRack::pattern_menu() {
     menu.addItem(1, "Rename...");
     menu.addItem(2, "Set Length...");
     menu.addItem(3, "Duplicate Pattern");
-    menu.addItem(4, "Remove Unused Pattern",
+    menu.addItem(4, "Delete Unused Pattern",
                  std::ranges::find(placements, id, &PatternPlacement::pattern) == placements.end());
     const SafePointer<ChannelRack> rack(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(more),
@@ -91,7 +91,7 @@ void ChannelRack::lane_menu() {
     menu.addItem(2, "Bind to Track...");
     menu.addItem(3, "Move Lane Up", row > 0);
     menu.addItem(4, "Move Lane Down", row + 1 < pattern->lanes.size());
-    menu.addItem(5, "Remove Lane");
+    menu.addItem(5, "Delete Lane");
     const SafePointer<ChannelRack> rack(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(lane_actions),
         [rack, pattern_id, lane_id, row, base, project_generation](int action) {

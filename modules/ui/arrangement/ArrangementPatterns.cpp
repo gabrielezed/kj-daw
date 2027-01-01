@@ -26,6 +26,9 @@ void Arrangement::paint_patterns(juce::Graphics& g, const Palette& palette) cons
         if (uses[pattern->id] > 1) label += "  [Linked]";
         text(g, label, area.toNearestInt().reduced(6, 2), palette.ink, 12, true);
     }
+    for (const auto& part : project.parts)
+        if (part.track == pattern_row && stands_alone(project, part))
+            paint_part(g, palette, part, static_cast<float>(y + pattern_height) - 2.0f, row_switch(part));
     if (project.pattern_placements.empty())
         text(g, "Double-click to place the selected pattern", {10, y, 300, pattern_height}, palette.muted, 11);
 }
@@ -61,9 +64,9 @@ void Arrangement::pattern_mouse(const juce::MouseEvent& e) {
         const bool can_repeat = next.value <= max_tick - pattern->length.value;
         menu.addItem(1, "Open in Channel Rack");
         menu.addItem(2, "Duplicate Linked", can_repeat);
-        menu.addItem(3, "Duplicate Independent", can_repeat);
+        menu.addItem(3, "Duplicate Independently", can_repeat);
         menu.addItem(4, "Make Unique");
-        menu.addItem(5, "Remove Placement");
+        menu.addItem(5, "Delete Placement");
         const SafePointer<Arrangement> arrangement(this);
         const auto base = state.view.revision;
         const auto generation = state.generation;

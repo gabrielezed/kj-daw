@@ -105,12 +105,12 @@ void Arrangement::ruler_menu(const juce::MouseEvent& event) {
     const auto [tempo_start, tempo_id] = timing_target(true, pixel);
     const auto [meter_start, meter_id] = timing_target(false, pixel);
     juce::PopupMenu menu;
-    menu.addItem(1, tempo_id ? (tempo_start.value ? "Edit tempo change..." : "Edit initial tempo...") : "Insert tempo change here...");
-    if (tempo_id && tempo_start.value) menu.addItem(2, "Remove tempo change");
+    menu.addItem(1, tempo_id ? (tempo_start.value ? "Edit Tempo Change..." : "Edit Initial Tempo...") : "Insert Tempo Change Here...");
+    if (tempo_id && tempo_start.value) menu.addItem(2, "Delete Tempo Change");
     menu.addSeparator();
-    menu.addItem(3, meter_id ? (meter_start.value ? "Edit time signature change..." : "Edit initial time signature...")
-                             : "Insert time signature change at this bar...");
-    if (meter_id && meter_start.value) menu.addItem(4, "Remove time signature change");
+    menu.addItem(3, meter_id ? (meter_start.value ? "Edit Time Signature Change..." : "Edit Initial Time Signature...")
+                             : "Insert Time Signature Change at This Bar...");
+    if (meter_id && meter_start.value) menu.addItem(4, "Delete Time Signature Change");
     const auto base = state.view.revision;
     const auto generation = state.generation;
     const auto screen = event.getScreenPosition();
@@ -155,9 +155,9 @@ void Arrangement::timing_at_playhead(bool tempo) {
 
 void Arrangement::timing_menu(bool tempo, Tick start, std::uint64_t id, juce::Point<int> screen) {
     juce::PopupMenu menu;
-    menu.addItem(1, id == 0 ? (tempo ? "Add tempo point..." : "Add meter point...") :
-                            (start.value == 0 ? "Edit initial point..." : "Edit or move point..."));
-    if (id != 0 && start.value != 0) menu.addItem(2, "Remove point");
+    menu.addItem(1, id == 0 ? (tempo ? "Add Tempo Change..." : "Add Time Signature Change...") :
+                            (start.value == 0 ? "Edit Initial Change..." : "Edit or Move Change..."));
+    if (id != 0 && start.value != 0) menu.addItem(2, "Delete Change");
     const auto base = state.view.revision;
     const auto generation = state.generation;
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({screen.x, screen.y, 1, 1}),
@@ -178,8 +178,8 @@ void Arrangement::timing_dialog(bool tempo, Tick start, std::uint64_t id, Revisi
     }
     const auto editable_tick = start.value != 0 || id == 0;
     auto form = std::make_unique<juce::AlertWindow>(
-        tempo ? "Tempo Point" : "Meter Point",
-        tempo ? "Enter the BPM and project tick." : "Meter changes start on a bar boundary.", juce::MessageBoxIconType::NoIcon, this);
+        tempo ? "Tempo Change" : "Time Signature Change",
+        tempo ? "Enter the BPM and project tick." : "Time signature changes start on a bar boundary.", juce::MessageBoxIconType::NoIcon, this);
     if (editable_tick) form->addTextEditor("tick", juce::String(start.value), "Project tick");
     if (tempo) {
         const auto bpm = state.elapsed().tempo_at(start);
@@ -205,7 +205,7 @@ void Arrangement::timing_dialog(bool tempo, Tick start, std::uint64_t id, Revisi
                 if (tempo) {
                     const auto bpm = Inspector::parse(window->getTextEditorContents("bpm"));
                     if (!bpm || *bpm < min_tempo / 1000.0 || *bpm > max_tempo / 1000.0)
-                        throw Error(ErrorCode::invalid, "Tempo must be between 10 and 999 BPM");
+                        throw Error(ErrorCode::invalid, "Enter a tempo between 10 and 999 BPM.");
                     const auto milli = static_cast<unsigned>(std::lround(*bpm * 1000));
                     if (!id) commands.emplace_back(AddTempoPoint{position, milli});
                     else {

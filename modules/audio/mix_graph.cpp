@@ -1,4 +1,5 @@
-#include <kj/mix_graph.hpp>
+﻿#include <kj/mix_graph.hpp>
+#include <kj/mix_pool.hpp>
 
 #include "production_render.hpp"
 
@@ -267,66 +268,188 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
     return graph;
 }
 
+namespace {
+
+struct BlockStats {
+    std::uint64_t p50{};
+    std::uint64_t p99{};
+    std::uint64_t max{};
+};
+
+BlockStats block_stats(std::vector<std::uint64_t> durations) {
+    if (durations.empty()) return {};
+    std::ranges::sort(durations);
+    const auto at = [&](double quantile) {
+        const auto raw = static_cast<std::size_t>(std::ceil(quantile * static_cast<double>(durations.size())));
+        const auto index = std::clamp<std::size_t>(raw ? raw - 1 : 0, 0, durations.size() - 1);
+        return durations[index];
+    };
+    return {at(0.5), at(0.99), durations.back()};
+}
+
+} // namespace
+
 MixBenchmark benchmark_mix(const Project& project, const RenderConfig& input_config, const DeviceCatalog& devices,
-                           bool capture_pcm, std::stop_token stop) {
+                           bool capture_pcm, std::stop_token stop, unsigned workers, unsigned requested_block) {
     auto config = input_config;
     config.production_stereo = true;
-    const auto render = prepare_production_render(project, config, devices, true, stop);
+    workers = std::max(1u, workers);
+    const auto block_frames = std::clamp<unsigned>(requested_block ? requested_block : playback_block, 1u, playback_block);
+    using Clock = std::chrono::steady_clock;
+    const auto elapsed = [](Clock::time_point started) {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count());
+    };
 
+    auto render = prepare_production_render(project, config, devices, true, stop);
     MixBenchmark result;
     result.graph = build_mix_graph(project, render.plan, render.mix);
     result.sample_rate = config.sample_rate;
     result.frames = render.end - render.start;
+    result.workers = workers;
+    result.block_frames = block_frames;
+    result.workspace_bytes = mix_workspace_bytes(render.mix);
 
     auto profile = make_profile(result.graph, render.mix);
-    MixScratch scratch;
-    std::array<float, playback_block> left{}, right{};
-    if (capture_pcm) result.pcm.reserve(static_cast<std::size_t>(result.frames * 2));
-
-    const auto retained = !render.plan.processors.empty() || !render.plan.effect_lanes.empty();
-    const auto delay = render.mix.latency;
-    if (render.mix.compensation) render.mix.compensation->reset();
-    const auto start = render.start + delay, end = render.end + delay;
-
-    const auto wall_t0 = std::chrono::steady_clock::now();
-    for (auto block = retained ? render.warm_start : start; block < end;) {
-        if (stop.stop_requested()) throw Error(ErrorCode::conflict, "Benchmark was cancelled");
-        const auto boundary = block < start ? start : end;
-        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(playback_block, boundary - block));
-        if (!mix_stereo_profiled(render.plan, render.mix, block, std::span(left).first(count),
-                                 std::span(right).first(count), scratch, profile))
-            throw Error(ErrorCode::conflict, "A plug-in changed its latency during the render");
-        ++result.blocks;
-        if (block < start) {
-            block += count;
-            continue;
+    auto finish_profile = [&] {
+        result.timings.reserve(result.graph.nodes.size());
+        for (std::size_t i = 0; i < result.graph.nodes.size(); ++i) {
+            result.timings.push_back({i, profile.nanos[i], profile.calls[i]});
+            result.total_node_nanos += profile.nanos[i];
         }
-        if (capture_pcm) {
-            const auto quantize = [](float sample) {
-                return static_cast<std::int16_t>(std::lround(std::clamp(sample, -1.0f, 1.0f) * 32767));
-            };
-            for (std::size_t i = 0; i < count; ++i) {
-                result.pcm.push_back(quantize(left[i]));
-                result.pcm.push_back(quantize(right[i]));
+        result.critical_path = longest_path(result.graph.nodes.size(), result.graph.edges,
+                                            profile.nanos, result.critical_path_nanos);
+        result.theoretical_speedup = result.critical_path_nanos > 0
+            ? static_cast<double>(result.total_node_nanos) / static_cast<double>(result.critical_path_nanos)
+            : 1.0;
+    };
+
+    // The default serial benchmark keeps its original single profiling pass and output fields.
+    if (workers == 1 && block_frames == playback_block) {
+        std::vector<std::uint64_t> durations;
+        durations.reserve(256);
+        MixScratch scratch;
+        std::array<float, playback_block> left{}, right{};
+        if (capture_pcm) result.pcm.reserve(static_cast<std::size_t>(result.frames * 2));
+        const auto retained = !render.plan.processors.empty() || !render.plan.effect_lanes.empty();
+        const auto delay = render.mix.latency;
+        if (render.mix.compensation) render.mix.compensation->reset();
+        const auto start = render.start + delay, end = render.end + delay;
+        const auto wall_t0 = Clock::now();
+        for (auto block = retained ? render.warm_start : start; block < end;) {
+            if (stop.stop_requested()) throw Error(ErrorCode::conflict, "Benchmark was cancelled");
+            const auto boundary = block < start ? start : end;
+            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(playback_block, boundary - block));
+            const auto block_t0 = Clock::now();
+            if (!mix_stereo_profiled(render.plan, render.mix, block, std::span(left).first(count),
+                                     std::span(right).first(count), scratch, profile))
+                throw Error(ErrorCode::conflict, "A plug-in changed its latency during the render");
+            durations.push_back(elapsed(block_t0));
+            ++result.blocks;
+            if (block < start) {
+                block += count;
+                continue;
             }
+            if (capture_pcm) {
+                for (std::size_t i = 0; i < count; ++i) {
+                    result.pcm.push_back(quantize_pcm16(left[i]));
+                    result.pcm.push_back(quantize_pcm16(right[i]));
+                }
+            }
+            block += count;
         }
-        block += count;
+        result.wall_nanos = elapsed(wall_t0);
+        result.serial_wall_nanos = result.wall_nanos;
+        finish_profile();
+        result.real_speedup = 1.0;
+        result.efficiency = result.theoretical_speedup > 0 ? 1.0 / result.theoretical_speedup : 1.0;
+        const auto stats = block_stats(std::move(durations));
+        result.p50_nanos = result.serial_p50_nanos = stats.p50;
+        result.p99_nanos = result.serial_p99_nanos = stats.p99;
+        result.max_nanos = result.serial_max_nanos = stats.max;
+        return result;
     }
-    const auto wall_elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now() - wall_t0).count();
-    result.wall_nanos = wall_elapsed > 0 ? static_cast<std::uint64_t>(wall_elapsed) : 0;
 
-    result.timings.reserve(result.graph.nodes.size());
-    for (std::size_t i = 0; i < result.graph.nodes.size(); ++i) {
-        result.timings.push_back({i, profile.nanos[i], profile.calls[i]});
-        result.total_node_nanos += profile.nanos[i];
-    }
-    result.critical_path = longest_path(result.graph.nodes.size(), result.graph.edges,
-                                        profile.nanos, result.critical_path_nanos);
-    result.theoretical_speedup = result.critical_path_nanos > 0
-        ? static_cast<double>(result.total_node_nanos) / static_cast<double>(result.critical_path_nanos)
+    struct PassResult {
+        std::uint64_t wall_nanos{};
+        std::uint64_t blocks{};
+        std::vector<std::uint64_t> durations;
+    };
+    const auto run_pass = [&](ProductionRender& pass, MixProfile* profiler, MixPool* pool, bool capture) {
+        PassResult out;
+        MixScratch scratch;
+        std::array<float, playback_block> left{}, right{};
+        if (capture) result.pcm.reserve(static_cast<std::size_t>(result.frames * 2));
+        const auto retained = !pass.plan.processors.empty() || !pass.plan.effect_lanes.empty();
+        const auto delay = pass.mix.latency;
+        if (pass.mix.compensation) pass.mix.compensation->reset();
+        const auto start = pass.start + delay, end = pass.end + delay;
+        const auto wall_t0 = Clock::now();
+        for (auto block = retained ? pass.warm_start : start; block < end;) {
+            if (stop.stop_requested()) throw Error(ErrorCode::conflict, "Benchmark was cancelled");
+            const auto boundary = block < start ? start : end;
+            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(block_frames, boundary - block));
+            const auto block_t0 = Clock::now();
+            bool valid;
+            if (profiler)
+                valid = mix_stereo_profiled(pass.plan, pass.mix, block, std::span(left).first(count),
+                                            std::span(right).first(count), scratch, *profiler);
+            else
+                valid = mix_stereo(pass.plan, pass.mix, block, std::span(left).first(count),
+                                   std::span(right).first(count), scratch, {}, {}, nullptr, pool);
+            out.durations.push_back(elapsed(block_t0));
+            if (!valid) throw Error(ErrorCode::conflict, "A plug-in changed its latency during the render");
+            ++out.blocks;
+            if (block < start) {
+                block += count;
+                continue;
+            }
+            if (capture) {
+                for (std::size_t i = 0; i < count; ++i) {
+                    result.pcm.push_back(quantize_pcm16(left[i]));
+                    result.pcm.push_back(quantize_pcm16(right[i]));
+                }
+            }
+            block += count;
+        }
+        out.wall_nanos = elapsed(wall_t0);
+        return out;
+    };
+
+    // Per-node timings and the theoretical speed-up still come from the serial profiling pass.
+    run_pass(render, &profile, nullptr, false);
+    finish_profile();
+
+    auto serial_render = prepare_production_render(project, config, devices, true, stop);
+    const auto serial = run_pass(serial_render, nullptr, nullptr, false);
+    auto scheduled_render = prepare_production_render(project, config, devices, true, stop);
+    prepare_mix_workers(scheduled_render.mix, workers);
+    result.workspace_bytes = mix_workspace_bytes(scheduled_render.mix);
+    MixPoolOptions options;
+    options.workers = workers;
+    MixPool pool(options);
+    const auto scheduled = run_pass(scheduled_render, nullptr, &pool, capture_pcm);
+    result.scheduled = true;
+    result.blocks = scheduled.blocks;
+    result.wall_nanos = scheduled.wall_nanos;
+    result.serial_wall_nanos = serial.wall_nanos;
+    result.real_speedup = serial.wall_nanos > 0
+        ? static_cast<double>(serial.wall_nanos) / static_cast<double>(std::max<std::uint64_t>(1, scheduled.wall_nanos))
         : 1.0;
+    result.efficiency = result.theoretical_speedup > 0 ? result.real_speedup / result.theoretical_speedup : 1.0;
+    const auto serial_stats = block_stats(serial.durations);
+    const auto stats = block_stats(scheduled.durations);
+    result.serial_p50_nanos = serial_stats.p50;
+    result.serial_p99_nanos = serial_stats.p99;
+    result.serial_max_nanos = serial_stats.max;
+    result.p50_nanos = stats.p50;
+    result.p99_nanos = stats.p99;
+    result.max_nanos = stats.max;
     return result;
+}
+
+MixBenchmark benchmark_mix(const Project& project, const RenderConfig& input_config, const DeviceCatalog& devices,
+                           bool capture_pcm, std::stop_token stop) {
+    return benchmark_mix(project, input_config, devices, capture_pcm, stop, 1, playback_block);
 }
 
 void write_mix_graph(std::ostream& out, const MixGraph& graph) {
@@ -360,7 +483,21 @@ void write_mix_benchmark(std::ostream& out, const MixBenchmark& bench) {
         << ",\"blocks\":" << bench.blocks << ",\"wallMicros\":" << micros(bench.wall_nanos)
         << ",\"totalNodeMicros\":" << micros(bench.total_node_nanos)
         << ",\"criticalPathMicros\":" << micros(bench.critical_path_nanos)
-        << ",\"theoreticalSpeedup\":" << bench.theoretical_speedup << ",\"criticalPath\":[";
+        << ",\"theoreticalSpeedup\":" << bench.theoretical_speedup
+        << ",\"workers\":" << bench.workers
+        << ",\"blockFrames\":" << bench.block_frames
+        << ",\"scheduled\":" << (bench.scheduled ? "true" : "false")
+        << ",\"serialWallMicros\":" << micros(bench.serial_wall_nanos)
+        << ",\"realSpeedup\":" << bench.real_speedup
+        << ",\"efficiency\":" << bench.efficiency
+        << ",\"p50Micros\":" << micros(bench.p50_nanos)
+        << ",\"p99Micros\":" << micros(bench.p99_nanos)
+        << ",\"maxMicros\":" << micros(bench.max_nanos)
+        << ",\"serialP50Micros\":" << micros(bench.serial_p50_nanos)
+        << ",\"serialP99Micros\":" << micros(bench.serial_p99_nanos)
+        << ",\"serialMaxMicros\":" << micros(bench.serial_max_nanos)
+        << ",\"workspaceBytes\":" << bench.workspace_bytes
+        << ",\"criticalPath\":[";
     for (std::size_t i = 0; i < bench.critical_path.size(); ++i)
         out << (i ? "," : "") << json_string(bench.graph.nodes[bench.critical_path[i]].id);
     out << "],\"nodes\":[";

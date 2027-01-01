@@ -63,7 +63,7 @@ inline var tick_value(Tick value) { return static_cast<juce::int64>(value.value)
 
 enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
-    discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list, relations_list, connections_list, scripts_list, script_text, script_results, variants_list, variant_parts, variant_content, variant_sounds, variant_sound_content,
+    discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list, relations_list, connections_list, scripts_list, script_text, script_results, variants_list, variant_parts, variant_content, variant_sounds, variant_sound_content, variant_sound_differences,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, instruments_list, inserts_list, automation_list,
     timing_position, device_describe, device_query, device_values, device_match, item_instrument, notes_outside_key, notes_key, presets_list, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
@@ -136,6 +136,7 @@ inline constexpr struct MethodInfo {
     {"variants.content", "project.read", "revision partId offset limit", "variant_content"},
     {"variants.sounds", "project.read", "revision offset limit", "variant_sounds"},
     {"variants.sound-content", "project.read", "revision soundId offset limit", "variant_sound_content"},
+    {"variants.sound-differences", "project.read", "revision soundId offset limit", "variant_sound_differences"},
     {"production.tracks", "project.read", "revision offset limit", "production"},
     {"devices.tracks", "project.read", "revision offset limit", "devices"},
     {"assets.list", "project.read", "revision offset limit", "assets"},
@@ -249,7 +250,7 @@ inline constexpr struct MethodInfo {
     {"analysis.cancel", "audio.analyze", "jobId"},
     {"analysis.release", "audio.analyze", "jobId"},
     // RENDER-001 (ADR-075): a channel becomes an asset of this project. Also needs project.write.
-    {"bounce.submit", "audio.render", "baseRevision channelId \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [itemId,...] [beforeEffects] [cutTail] [assetOnly] [muteOriginal]"},
+    {"bounce.submit", "audio.render", "baseRevision channelId \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [itemId,...] [beforeEffects] [cutTail] [assetOnly] [muteOriginal] [keepVariant]"},
     {"bounce.list", "audio.render", ""},
     {"bounce.status", "audio.render", "jobId"},
     {"bounce.cancel", "audio.render", "jobId"}
@@ -267,7 +268,7 @@ inline var field(const char* name, const char* type, bool optional = false) {
         out.setProperty("maximum", high);
     };
     if (kind == "revision") bounds("0", "18446744073709551615");
-    if (kind == "id") bounds(key == "channelId" || key == "slotId" ? "0" : "1", number(max_entity_id));
+    if (kind == "id") bounds(key == "channelId" || key == "slotId" || key == "keepVariant" ? "0" : "1", number(max_entity_id));
     if (kind == "offset") bounds(0, "18446744073709551615");
     if (kind == "limit") bounds(1, page_limit);
     if (kind == "tick") bounds(0, tick_value({max_tick}));
@@ -341,7 +342,7 @@ inline juce::Array<var> method_fields(Method method) {
     const auto offset = field("offset", "offset"), limit = field("limit", "limit");
     if ((method >= tracks && method <= automation_list) || method == transport_meters) {
         const char* parent = method == clips || method == ordinary_clips || method == connections_list ? "trackId" : method == notes ? "clipId" :
-            method == source_notes || method == source_controls ? "sourceId" : method == lanes_list ? "patternId" : method == variant_content ? "partId" : method == variant_sound_content ? "soundId" :
+            method == source_notes || method == source_controls ? "sourceId" : method == lanes_list ? "patternId" : method == variant_content ? "partId" : method == variant_sound_content || method == variant_sound_differences ? "soundId" :
             method == script_text || method == script_results ? "scriptId" : nullptr;
         if (parent) return {revision, field(parent, "id"), offset, limit};
         // #98: an optional trailing channel (track, group or 0 for the master) narrows the automation page.
@@ -543,7 +544,7 @@ inline juce::Array<var> method_fields(Method method) {
         return {base, field("channelId", "id"), name, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
             field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
             field("items", "ids", true), field("beforeEffects", "flag", true), field("cutTail", "flag", true),
-            field("assetOnly", "flag", true), field("muteOriginal", "flag", true)};
+            field("assetOnly", "flag", true), field("muteOriginal", "flag", true), field("keepVariant", "id", true)};
     }
     case bounce_status: case bounce_cancel: return {field("jobId", "digest")};
     default:
