@@ -250,8 +250,10 @@ TEST_CASE("Scheduler deadline stress never loses or repeats a node", "[unit][aud
     const std::vector<std::uint8_t> active(node_count, 1);
     MixPoolOptions options;
     options.workers = 4;
-    options.active_spin = std::chrono::microseconds(250);
+    options.active_spin = std::chrono::milliseconds(100);
     MixPool pool(options);
+    REQUIRE(kj::test::warm_mix_helpers(pool));
+    const auto baseline = pool.stats();
     StressProbe probe(node_count);
     std::atomic<long> progress{-1};
     std::atomic<bool> finished{false};
@@ -314,9 +316,9 @@ TEST_CASE("Scheduler deadline stress never loses or repeats a node", "[unit][aud
     if (bad_job >= 0) FAIL("job " << bad_job << " ran twice=" << bad_twice << " never=" << bad_never);
     CHECK(jobs == max_jobs);
     const auto stats = pool.stats();
-    CHECK(stats.scheduledBlocks == static_cast<std::uint64_t>(jobs));
-    CHECK(stats.deadlineFallbacks > 0);
-    CHECK(stats.helperNodes > 0);
+    CHECK(stats.scheduledBlocks - baseline.scheduledBlocks == static_cast<std::uint64_t>(jobs));
+    CHECK(stats.deadlineFallbacks > baseline.deadlineFallbacks);
+    CHECK(stats.helperNodes > baseline.helperNodes);
 }
 
 TEST_CASE("Two pools and a status reader never block the audio callbacks on a shared lock",
