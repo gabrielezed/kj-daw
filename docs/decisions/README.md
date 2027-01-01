@@ -127,4 +127,13 @@
 | [ADR-131](0131-versions-in-one-render.md) | Several versions of a song in one render | In development, VARIANT-004 |
 | [ADR-132](0132-scripts-that-listen-and-stay.md) | Listening inside a script, saved scripts and modules | In development, SCRIPT-001 |
 | [ADR-133](0133-send-a-change-to-other-versions.md) | A change in one version of a sound sent to the others | In development, VARIANT-004 |
+| [ADR-134](0134-keep-the-audio-of-a-version.md) | The render of a version, kept to hear it without its plug-ins | In development, VARIANT-004 |
+| [ADR-135](0135-variants-of-a-section.md) | Variants of a section: every track and the pattern row | In development, VARIANT-001 |
+| [ADR-136](0136-the-versions-side-by-side.md) | A tray with a card for each version, and differences in words | In development, VARIANT-002 |
+| [ADR-137](0137-combination-inside-versions.md) | Three-way combination compares and edits inside each version | In development, VARIANT-001 |
+| [ADR-138](0138-moments-that-kj-keeps.md) | Moments that KJ keeps by itself, and which of them age thins out | In development, VARIANT-003 |
+| [ADR-150](0150-dependent-mix-scheduler.md) | Dependency-aware mix scheduler and opt-in live multicore playback | Proposed, ENGINE-001 phase 2 |
 
+Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
+
+Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.
