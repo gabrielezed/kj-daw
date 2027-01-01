@@ -124,6 +124,8 @@ public:
     int verify_device(const juce::File& folder);
     int verify_production_device(const juce::File& folder);
     int verify_long_export_device(const juce::File& fixture, const juce::File& folder);
+    int verify_multicore(const juce::File& folder);
+    int verify_multicore_device(const juce::File& folder, double secondsPerCase, double enduranceMinutes);
 #endif
     static juce::String build_details();
 
@@ -596,6 +598,7 @@ private:
     void show_settings(const juce::String& section);
     void set_dark(bool);
     void set_preview_automation(bool);
+    void set_multicore_playback(bool);
     void reset_layout();
     void edit_time_selection(int action);
     void remember_audio_device();

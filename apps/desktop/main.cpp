@@ -209,6 +209,22 @@ public:
             quit();
             return;
         }
+        if (args.size() >= 2 && args[0] == "--verify-multicore") {
+            auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+            setApplicationReturnValue(isolated->verify_multicore(
+                juce::File::getCurrentWorkingDirectory().getChildFile(args[1])));
+            quit();
+            return;
+        }
+        if (args.size() >= 3 && args[0] == "--verify-multicore-device") {
+            auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+            const auto seconds = args[2].getDoubleValue();
+            const auto minutes = args.size() > 3 ? args[3].getDoubleValue() : 0.0;
+            setApplicationReturnValue(isolated->verify_multicore_device(
+                juce::File::getCurrentWorkingDirectory().getChildFile(args[1]), seconds, minutes));
+            quit();
+            return;
+        }
         if (args.size() == 2 && args[0] == "--verify-opening") {
             async_verification = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
             async_verification->verify_opening(devices, juce::File::getCurrentWorkingDirectory().getChildFile(args[1]),

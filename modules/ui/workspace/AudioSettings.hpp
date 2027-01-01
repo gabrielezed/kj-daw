@@ -9,8 +9,12 @@ namespace kj::ui {
 // sound. A device that does not open leaves the previous one in use.
 class AudioSettings final : public SettingsSection, private juce::ChangeListener {
 public:
-    AudioSettings(Theme& appearance, Transport& playback, std::function<void()> on_change, std::function<void()> on_timing)
-        : SettingsSection(appearance, "Audio"), transport(playback), changed(std::move(on_change)), timing_changed(std::move(on_timing)) {
+    AudioSettings(Theme& appearance, Transport& playback, std::function<void()> on_change, std::function<void()> on_timing,
+                  std::function<bool()> multicore_getter, std::function<void(bool)> multicore_setter)
+        : SettingsSection(appearance, "Audio"), transport(playback), changed(std::move(on_change)), timing_changed(std::move(on_timing)),
+          multicore_enabled(std::move(multicore_getter)), multicore_changed(std::move(multicore_setter)),
+          multicore(std::make_unique<SettingsSwitch>(appearance, "Play the mix on several cores",
+              "Live playback runs independent tracks on several CPU cores. Off by default.")) {
         const auto add = [this](juce::ComboBox& box, const char* name, const char* words) {
             box.setTitle(name);
             back.addAndMakeVisible(box);
@@ -53,6 +57,12 @@ public:
         };
         back.addAndMakeVisible(offset);
         entries.push_back({"Recording offset", "latency compensation round trip measure cable alignment", {&offset, &measure}});
+        back.addAndMakeVisible(*multicore);
+        multicore->lamp.onClick = [this] {
+            if (multicore_changed) multicore_changed(multicore->lamp.getToggleState());
+            sync();
+        };
+        entries.push_back({multicore->getName(), "multicore multi-core parallel cores cpu threads performance live playback", {&multicore->lamp}});
         // ASIO drivers such as ASIO4ALL configure buffers and routing in their own panel.
         back.addChildComponent(driver);
         driver.setTitle("Open the driver's control panel");
@@ -70,8 +80,9 @@ public:
         revert.onClick = [this] { load(); };
         addAndMakeVisible(apply_button);
         addAndMakeVisible(revert);
-        preferred_height = 158 + gap + 78 + gap + input_height + gap + 48 + gap + 30;
+        preferred_height = 158 + gap + 78 + gap + 64 + gap + input_height + gap + 48 + gap + 30;
         apply_theme();
+        sync();
         transport.manager.addChangeListener(this);
     }
     ~AudioSettings() override { transport.manager.removeChangeListener(this); }
@@ -92,6 +103,8 @@ public:
         fill_devices(*type);
         fill_inputs(*type, {});
         forget_format();
+        if (multicore_changed) multicore_changed(false);
+        sync();
         defaults = true;
         stage(true);
     }
@@ -101,6 +114,7 @@ public:
         repaint();
     }
     void sync() override {
+        if (multicore_enabled) multicore->lamp.setToggleState(multicore_enabled(), juce::dontSendNotification);
         std::array<float, meters> now{};
         for (std::size_t i = 0; i < now.size(); ++i) now[i] = transport.input_level(static_cast<unsigned>(i + 1));
         const auto facts = std::tuple(transport.round_trip(), transport.reported_round_trip(), transport.measured_round_trip,
@@ -146,6 +160,9 @@ public:
         line(format.removeFromLeft(width), rate);
         format.removeFromLeft(24);
         line(format, buffer);
+        area.removeFromTop(gap);
+        auto playback = panel(area.removeFromTop(64), "Live Playback");
+        multicore->setBounds(playback.removeFromTop(38));
         area.removeFromTop(gap);
         auto recording = panel(area.removeFromTop(input_height), "Input");
         line(recording.removeFromTop(28), input);
@@ -246,6 +263,7 @@ private:
             rate.setText(juce::String(active->getCurrentSampleRate(), 0), juce::dontSendNotification);
             buffer.setText(juce::String(active->getCurrentBufferSizeSamples()), juce::dontSendNotification);
         }
+        if (multicore_enabled) multicore->lamp.setToggleState(multicore_enabled(), juce::dontSendNotification);
         update();
     }
 
@@ -384,6 +402,9 @@ private:
     Transport& transport;
     std::function<void()> changed;
     std::function<void()> timing_changed;
+    std::function<bool()> multicore_enabled;
+    std::function<void(bool)> multicore_changed;
+    std::unique_ptr<SettingsSwitch> multicore;
     juce::ComboBox backend, device, channels, input, rate, buffer, listen;
     juce::TextButton measure{"Measure with a Cable"}, forget{"Forget"};
     DeviceKnob offset;

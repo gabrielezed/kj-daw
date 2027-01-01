@@ -20,7 +20,7 @@ Preserve projects, listening archives and builds.
 - **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): owner check.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 - **ENGINE-002** [CPU load](../decisions/0103-cpu-load-of-devices.md) (#156): owner check.
-- **ENGINE-001** [ADR-150](../decisions/0150-dependent-mix-scheduler.md): live.
+- **ENGINE-001** [ADR-150](../decisions/0150-dependent-mix-scheduler.md): [follow-up](../verification/multicore-followup.md), owner.
 
 - **AUDIO-005** [recording](../verification/recording.md) and **AUDIO-007** [punch, loop](../decisions/0117-punch-and-loop-recording.md) (#197): real interfaces. **AUDIO-010** [disk playback](../decisions/0130-playback-from-the-disk.md): long session.
 - **AUDIO-006** [large sessions](../decisions/0090-one-copy-of-each-recording.md) (#230): real session.

@@ -409,6 +409,15 @@ var soloed_tracks(const Project& project) {
     return tracks;
 }
 
+var multicore_status(const Transport& transport) {
+    const auto status = transport.multicore_status();
+    return object({{"enabled", status.enabled}, {"workers", int(status.workers)},
+        {"scheduledBlocks", number(status.scheduledBlocks)}, {"serialBlocks", number(status.serialBlocks)},
+        {"deadlineFallbacks", number(status.deadlineFallbacks)}, {"deadlineMisses", number(status.deadlineMisses)},
+        {"helperNodes", number(status.helperNodes)}, {"callerNodes", number(status.callerNodes)},
+        {"priorityFailures", int(status.priorityFailures)}});
+}
+
 var runtime_status(const Transport& transport, const WorkspaceState& state, const std::string& session) {
     const auto& snapshot = state.view;
     const auto position = transport.observation();
@@ -445,6 +454,7 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
             {"mode", recording_modes[static_cast<std::size_t>(transport.recording() ? scope.mode : transport.recording_mode)]},
             {"startTicks", ranged ? var(tick_value(scope.from)) : var{}}, {"endTicks", ranged ? var(tick_value(scope.to)) : var{}},
             {"pass", number(transport.recording_pass())}})},
+        {"multicore", multicore_status(transport)},
         {"error", transport.playback_failed() ? var("plan") : transport.device_status().failed ? var("device") : var{}}});
 }
 } // namespace
@@ -2230,6 +2240,7 @@ juce::var LiveSession::dispatch(Request& r) {
                 {"source", transport.measured_round_trip ? "measured" : "reported"},
                 {"offsetFrames", static_cast<juce::int64>(transport.recording_offset)}})},
             {"monitoring", transport.monitoring()},
+            {"multicore", multicore_status(transport)},
             {"error", device.failed ? var("device") : var{}}}));
     }
     if (r.method >= transport_play && r.method <= transport_restart_instrument) {
@@ -2412,6 +2423,7 @@ juce::var LiveSession::dispatch(Request& r) {
                     {"type", juce::String(device.type)}, {"loadPercent", load_percent(device.load.average)},
                     {"worstLoadPercent", load_percent(device.load.worst)}}));
         result.getDynamicObject()->setProperty("loads", loads);
+        result.getDynamicObject()->setProperty("multicore", multicore_status(transport));
         result.getDynamicObject()->setProperty("generation", number(transport.observation().generation));
         return reply(result);
     }

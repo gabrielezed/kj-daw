@@ -35,8 +35,11 @@ struct Tap {
 
 private:
     __m128 pairs(std::uint64_t a, std::uint64_t b) const noexcept {
-        return _mm_castpd_ps(_mm_loadh_pd(_mm_load_sd(reinterpret_cast<const double*>(samples + a)),
-                                          reinterpret_cast<const double*>(samples + b)));
+        // Load two floats at any 4-byte offset; loading them through a double pointer required
+        // 8-byte alignment and was undefined for odd sample indices.
+        const auto low = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(samples + a));
+        const auto high = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(samples + b));
+        return _mm_castsi128_ps(_mm_unpacklo_epi64(low, high));
     }
 };
 

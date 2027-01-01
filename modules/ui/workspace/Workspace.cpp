@@ -69,6 +69,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         dock_height = stored_int(*preferences, "mixerDockHeight", dock_height, 220, 8192);
         transport.follow_automation(stored_flag(*preferences, "previewAutomation", false));
         transport.metronome = stored_flag(*preferences, "metronome", false);
+        transport.set_multicore_enabled(stored_flag(*preferences, "multicorePlayback", false));
         autosave_minutes = stored_int(*preferences, "autosaveMinutes", default_autosave_minutes, 0, 60);
     }
     setWantsKeyboardFocus(true);
@@ -3985,6 +3986,14 @@ void Workspace::set_preview_automation(bool value) {
     if (preferences) preferences->setValue("previewAutomation", value);
 }
 
+void Workspace::set_multicore_playback(bool value) {
+    transport.set_multicore_enabled(value);
+    if (preferences) {
+        preferences->setValue("multicorePlayback", value);
+        preferences->saveIfNeeded();
+    }
+}
+
 // The panels of the first start.
 void Workspace::reset_layout() {
     rack.cancel();
@@ -4146,7 +4155,8 @@ void Workspace::show_settings(const juce::String& section) {
         return [this, change](auto value) { if (!state.opening) change(value); };
     };
     std::vector<std::unique_ptr<SettingsSection>> pages;
-    pages.push_back(std::make_unique<AudioSettings>(theme, transport, [this] { remember_audio_device(); }, [this] { store_input_timing(); }));
+    pages.push_back(std::make_unique<AudioSettings>(theme, transport, [this] { remember_audio_device(); }, [this] { store_input_timing(); },
+        [this] { return transport.multicore_enabled(); }, [this](bool value) { set_multicore_playback(value); }));
     if (plugin_host.folders.list) {
         auto page = std::make_unique<FolderSettings>(theme, "Plug-ins", "vst vst3 report", plugin_host.folders, plugin_folder_words);
         page->folders.rescan = [this] { rescan_project_plugins(); };
