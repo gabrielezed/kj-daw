@@ -1,6 +1,6 @@
 # Handoff
 
-Preserve projects, listening archives and builds.
+Preserve projects, archives and builds.
 
 ## In flight
 
@@ -12,7 +12,7 @@ Preserve projects, listening archives and builds.
 - **MIDI-IO-001** [output and clock](../verification/midi-output.md): Windows timing, hardware and listening. **UX-009** chords.
 - **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)).
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)): listening, tempo-following lengths.
-- **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
+- **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check chains under load.
 - **MIX-014** [Delay](../engineering/native-delay.md).
 - **MIX-015** [Modulation](../engineering/native-modulation.md).
 
@@ -43,4 +43,4 @@ Preserve projects, listening archives and builds.
 
 ## Owner checks still open
 
-Windows listening: Sampler loops, crossfades, slices, VST3 effects and compensation. Workspace: native DPI, keyboard and mouse. [Details](../verification/owner-acceptance.md).
+Windows listening: Sampler loops, crossfades, slices, VST3 effects and compensation. Workspace: DPI, keyboard and mouse. [Details](../verification/owner-acceptance.md).
