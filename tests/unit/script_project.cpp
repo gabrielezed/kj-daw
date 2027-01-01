@@ -91,7 +91,7 @@ TEST_CASE("Every project query answers a script", "[scripting]") {
     const auto id = [&](const char* name) { return fixture.ids.at(name); };
     const std::map<std::string_view, std::string> given{
         {"script_text", "script = " + id("script")}, {"script_results", "script = " + id("script")},
-        {"ordinary_clips", "track = " + id("track")}, {"connections", "track = " + id("track")}, {"variant_content", "part = " + id("part")}, {"variant_sound_content", "sound = " + id("sound")}, {"notes", "clip = " + id("clip")}, {"source_notes", "source = " + id("source")},
+        {"ordinary_clips", "track = " + id("track")}, {"connections", "track = " + id("track")}, {"variant_content", "part = " + id("part")}, {"variant_sound_content", "sound = " + id("sound")}, {"variant_sound_differences", "sound = " + id("sound")}, {"notes", "clip = " + id("clip")}, {"source_notes", "source = " + id("source")},
         {"source_controls", "source = " + id("source")}, {"pattern_lanes", "pattern = " + id("pattern")}, {"timing", "tick = 960"},
         {"device_type", "type = 'kj.sampler'"}, {"instrument_from_item", "region = " + id("region") + ", type = 'kj.sampler'"}, {"device_operation", "channel = " + id("track") + ", slot = 0, operation = 'count-attacks', arguments = {}"},
         {"device_values", "channel = " + id("track") + ", slot = 0, filter = 'level'"},

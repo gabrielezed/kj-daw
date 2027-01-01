@@ -26,14 +26,22 @@ Define track selection, time range and object selections distinctly. Zoom about 
 
 ## Design tokens
 
+These are the opaque RGB values used by `palette(bool)` in [Theme](../../modules/ui/theme/Theme.hpp). Drawing code adds state-dependent transparency and blends; the values alone do not establish contrast compliance.
+
 | Role | Light | Dark | Behavior |
 | --- | --- | --- | --- |
-| Background / surface | #F4F5F7 / #FFFFFF | #171A1F / #232832 | Layer pane surfaces sparingly |
-| Text / secondary | #222731 / #525D70 | #E9EDF5 / #ABB6C7 | Use contrast checks on populated fixtures |
-| Dividers | #C4CBD5 | #465166 | One logical pixel for lane/pane separations |
-| Accent and focus | #155CA5 | #8BC3FF | Use a visible two-pixel focus ring and separate selection fill |
-| Warning / error | #884900 / #A0283C | #FFC178 / #FF8F9B | Pair color with status text or icon |
-| Enabled / disabled | Role color | Role color | Disabled state uses contrast-preserving muted treatment and semantic accessibility state |
+| Backdrop | #D1D7DA | #101215 | Workspace canvas and readout backgrounds |
+| Panel | #E6EBED | #202428 | Panels and headers |
+| Well | #FAFCFC | #14171A | Fields, plots and recessed readouts |
+| Alternate | #F1F4F5 | #181C20 | Alternating lanes and control panels |
+| Line | #B1BFC5 | #41494E | Borders and dividers |
+| Grid | #D5DFE2 | #2A3035 | Grid lines and ordinary button fill |
+| Ink | #18272D | #EFF4F5 | Primary text and pointers |
+| Muted | #435962 | #A6B2B8 | Secondary text and inactive details |
+| Accent | #006F64 | #50E1C4 | Selection, playback and active controls |
+| Focus | #905000 | #FFC362 | Focus, playhead, solo, bypass and warnings |
+| Danger | #A52A37 | #FF746D | Mute, recording, errors and overload |
+| Meter | #008556 | #50D790 | Signal/activity lamps and level indication |
 
 Use a platform sans at 12–14 logical pixels, tabular figures for meters and time, and 4/8/12/16 spacing values. Start with a 40–44 px transport, 28–32 px controls, 24–28 px ruler and resizable track heights. Icons follow a consistent stroke and accessible labels. Highlight hovered controls through surface contrast, selected clips through fill and outline, and keyboard focus independently of hover. Track color accents identify groups without replacing labels. Clip title and body expose type, and waveforms render from real min/max data. Piano-roll notes have resize handles and velocity shading. Automation segments render actual interpolation and accessible handle/value pairs. Faders and knobs expose numeric units and fine adjustment. Meters have readable scale, peak hold and clip state derived from audio telemetry.
 
@@ -47,7 +55,7 @@ The early Windows study recorded a 27 px menu, 52 px transport including inset, 
 
 ## December component specification · proposal
 
-Apply the role table above to the [three studies](layouts.md). Keep the approved light option and equivalent dark semantics. The implementation palette differs as [audited](../archive/desktop-audit-2026-12-17.md). Evaluate both before choosing a default. Use Background for the canvas, Surface for controls and pane headers, secondary text for units, dividers for structure only. Reserve Accent for navigation and selection. Derive a quiet selection wash by mixing 16% accent over the canvas. Check text against the resulting surface. Use warning for pending, error for recording and overload with independent symbols. No gradients or card shadows.
+Apply the role table above to the [three studies](layouts.md). Keep the approved light option and equivalent dark semantics. The table above records the current implementation palette; the [archived audit](../archive/desktop-audit-2026-12-17.md) describes the earlier study. Evaluate both before choosing a default. Use Background for the canvas, Surface for controls and pane headers, secondary text for units, dividers for structure only. Reserve Accent for navigation and selection. Derive a quiet selection wash by mixing 16% accent over the canvas. Check text against the resulting surface. Use warning for pending, error for recording and overload with independent symbols. No gradients or card shadows.
 
 | Component | Proposed metrics and behavior in logical pixels |
 | --- | --- |

@@ -266,21 +266,27 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::admit(std::vector<std::uint
 }
 
 std::shared_ptr<const AudioAssetContent> AssetMedia::create(unsigned rate, unsigned channels,
-                                                            std::span<const float> interleaved) try {
+                                                            std::span<const float> interleaved, Encoding encoding) try {
     if (channels == 0 || channels > max_audio_asset_channels || interleaved.empty() || interleaved.size() % channels)
         throw Error(ErrorCode::invalid, "Rendered audio has no frames or an invalid channel count");
-    const auto data = interleaved.size() * sizeof(float);
-    if (data > max_audio_asset_bytes - 44) throw Error(ErrorCode::limit, "Rendered audio exceeds the asset size limit");
+    const bool pcm = encoding == Encoding::pcm24;
+    const unsigned width = pcm ? 3 : 4;
+    const auto data = interleaved.size() * width, padded = data + data % 2;
+    if (padded > max_audio_asset_bytes - 44) throw Error(ErrorCode::limit, "Rendered audio exceeds the asset size limit");
     std::vector<std::uint8_t> bytes;
-    bytes.reserve(44 + data);
-    const auto put = [&](std::uint32_t value, unsigned width) {
-        for (unsigned i = 0; i < width; ++i) bytes.push_back(static_cast<std::uint8_t>(value >> (8 * i)));
+    bytes.reserve(44 + padded);
+    const auto put = [&](std::uint32_t value, unsigned count) {
+        for (unsigned i = 0; i < count; ++i) bytes.push_back(static_cast<std::uint8_t>(value >> (8 * i)));
     };
     const auto text = [&](std::string_view word) { bytes.insert(bytes.end(), word.begin(), word.end()); };
-    text("RIFF"); put(static_cast<std::uint32_t>(36 + data), 4); text("WAVE");
-    text("fmt "); put(16, 4); put(3, 2); put(channels, 2); put(rate, 4); put(rate * channels * 4, 4); put(channels * 4, 2); put(32, 2);
+    text("RIFF"); put(static_cast<std::uint32_t>(36 + padded), 4); text("WAVE");
+    text("fmt "); put(16, 4); put(pcm ? 1 : 3, 2); put(channels, 2); put(rate, 4); put(rate * channels * width, 4); put(channels * width, 2); put(8 * width, 2);
     text("data"); put(static_cast<std::uint32_t>(data), 4);
-    for (const auto sample : interleaved) put(std::bit_cast<std::uint32_t>(std::clamp(sample, -64.0f, 64.0f)), 4);
+    for (const auto sample : interleaved) {
+        if (pcm) put(static_cast<std::uint32_t>(std::lround(std::clamp(static_cast<double>(sample) * 8'388'608, -8'388'608.0, 8'388'607.0))), 3);
+        else put(std::bit_cast<std::uint32_t>(std::clamp(sample, -64.0f, 64.0f)), 4);
+    }
+    if (padded > data) bytes.push_back(0);
     return admit(std::move(bytes), nullptr);
 } catch (const std::bad_alloc&) {
     throw Error(ErrorCode::limit, "Insufficient memory to render audio");

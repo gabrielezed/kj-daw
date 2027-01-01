@@ -44,12 +44,18 @@ struct SetScriptArguments { ScriptId script; std::string arguments; std::uint64_
 struct SetScriptResults { ScriptId script; SavedScript::Results results; };
 struct RemoveScript { ScriptId script; };
 // VARIANT-001 (ADR-118). A length of zero reaches the end of the song. An empty name becomes "Variant 2" and so on.
+// No track stands for every track and the pattern row (ADR-135). ID zero is the pattern row.
 struct TryVariant { std::vector<TrackId> tracks; Tick start, length; std::string name; };
 struct SelectVariant { std::vector<TrackId> tracks; Tick start, length; VariantId variant; }; // ID zero is Original.
 // ADR-128: the sound of channels, where zero is the master. No channels are all of them. An empty name becomes "Sound 2",
 // or "Mix 2" for several channels.
 struct TrySound { std::vector<std::uint64_t> channels; std::string name; };
 struct SelectSound { std::vector<std::uint64_t> channels; VariantId variant; }; // ID zero is Original.
+// ADR-134: this asset is the sound of a version as it was at this time, in seconds since 1970. It replaces an earlier one.
+struct KeepAudio { VariantId variant; AudioAssetId asset; std::uint64_t time; };
+struct ForgetAudio { VariantId variant; }; // The asset stays in the project.
+// ADR-133: gives a version that waits these settings of the sound that plays. sound_settings.hpp names them.
+struct SendSoundSettings { std::uint64_t channel; VariantId variant; std::vector<std::string> settings; };
 struct RenameVariant { VariantId variant; std::string name; };
 struct SetVariantColour { VariantId variant; std::uint32_t colour; };
 struct PutAwayVariant { VariantId variant; bool away; };
@@ -300,7 +306,7 @@ using CommandVariant = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackP
                              SetMidiInput, SetMidiOutput, SetTrackRole, AddRelation, SetRelationState, SetRelationNote, MeasureRelation, RemoveRelation,
                              AddScript, RenameScript, SetScriptSource, AppendScriptSource, SetScriptArguments, SetScriptResults, RemoveScript,
                              TryVariant, SelectVariant, RenameVariant, SetVariantColour, PutAwayVariant, RemoveVariant,
-                             TrySound, SelectSound>;
+                             TrySound, SelectSound, SendSoundSettings, KeepAudio, ForgetAudio>;
 
 // Copying, moving and destroying are compiled once, in session.cpp. In every file that holds a command they cost
 // hundreds of megabytes of symbols, because the name of each step of the variant lists all the types after it.
@@ -391,6 +397,7 @@ inline const MediaServices no_media_services{};
 // Moves processor inserts stored with an older provider schema, and their automation, to the registered
 // one. Sessions do this on open and on every edit; other readers of a file call it after loading (ADR-053).
 bool upgrade_effects(Project&, const DeviceCatalog&);
+bool upgrade_effects(std::vector<Insert>&, std::vector<Automation>&, const DeviceCatalog&); // Of one channel.
 
 // A private copy of a project that takes one command at a time, for a caller that reads its own changes between edits.
 // The recorded commands, committed on the same base, give the same project and the same IDs. Not thread-safe.

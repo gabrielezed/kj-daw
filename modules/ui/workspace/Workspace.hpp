@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../arrangement/Arrangement.hpp"
+#include "../arrangement/VariantTray.hpp"
 #include "../inspector/Inspector.hpp"
 #include "../inspector/EffectEditor.hpp"
 #include "../inspector/InstrumentEditor.hpp"
@@ -23,6 +23,7 @@
 #include "RenderPanel.hpp"
 #include "SettingsPanel.hpp"
 #include "RelationsPanel.hpp"
+#include "SendChangesPanel.hpp"
 #include "Versions.hpp"
 #include "../components/SongSwitch.hpp"
 #include "../components/DropHint.hpp"
@@ -288,7 +289,7 @@ private:
     juce::Rectangle<int> panel_room() const;
     void close_chain();
     void title_effect_panel();
-    std::unique_ptr<juce::DocumentWindow> settings_window, relations_window, recovery_window, render_view, audio_render_view;
+    std::unique_ptr<juce::DocumentWindow> settings_window, relations_window, send_window, recovery_window, render_view, audio_render_view;
     RenderPanel* render_panel{}; // Lives in render_view while it is open.
     RenderSettings render_settings;
     SettingsPanel* settings_panel{}; // Lives in settings_window while it is open.
@@ -311,9 +312,11 @@ private:
     // HISTORY-001 versions. The panel lives in versions_window while it is open.
     std::unique_ptr<PanelFrame> versions_window;
     VersionsPanel* versions_panel{};
+    SendChangesPanel* send_panel{}; // Lives in send_window while it is open.
     RelationsPanel* relations_panel{}; // Lives in relations_window while it is open.
     void show_versions();
     void show_relations();
+    void show_send_changes(const Mixer::SoundPlace& place);
     void refresh_versions();
     void select_variant(const std::string& name);
     // The version left behind keeps the working state, and the musician goes on with a copy. Without a name it gets a free one.
@@ -451,8 +454,16 @@ private:
     std::shared_ptr<CompareTask> active_compare; // Shares export_job and the progress row too.
     std::optional<Comparison> comparison;
     CompareBar compare_bar{theme};
+    std::unique_ptr<VariantTray> tray; // The versions of one place, below the arrangement.
+    bool tray_open{}; // The full mixer hides it.
+    void show_versions_of(const VariantPlace&);
     // Beside what plays now, the song after `choice`.
     void compare(const Command& choice, const juce::String& now, const juce::String& other);
+    // ADR-134: the render that a version of the song keeps, to hear it also without its plug-ins.
+    void keep_audio(VariantId);
+    void hear_kept(VariantId);
+    void compare_kept(VariantId);
+    void begin_compare(std::shared_ptr<CompareTask>, TickRange);
     void finish_compare(std::shared_ptr<CompareTask>);
     void hear_mix(std::size_t side);
     void match_mixes(bool);

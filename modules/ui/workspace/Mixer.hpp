@@ -8,8 +8,11 @@
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
 #include "../transport/Transport.hpp"
+#include "KeptTime.hpp"
 #include "SignalPath.hpp"
 #include "SoundSwitch.hpp"
+
+#include <kj/rendered_audio.hpp>
 
 namespace kj::ui {
 
@@ -701,6 +704,7 @@ public:
         const auto count = choice.offered.size();
         choose_sound(channel, choice.offered[(choice.index() + (backwards ? count - 1 : 1)) % count]);
     }
+    juce::String sound_name(VariantId id) const { return juce::String::fromUTF8(variant_name(*state.view.project, id).c_str()); }
     juce::PopupMenu sound_menu(const SoundPlace& place, const VariantChoice& choice) {
         juce::PopupMenu m;
         const auto act = [this, revision = state.view.revision, generation = state.generation](auto action) {
@@ -718,6 +722,26 @@ public:
                     if (view.compare) view.compare(SelectSound{covered(place), id}, now ? view.sound_name(*now) : juce::String("Mixed"), view.sound_name(id));
                 }));
             m.addSubMenu("Compare With", beside);
+            m.addItem("Send Changes...", act([place](Mixer& view) { if (view.send_changes) view.perform([&] { view.send_changes(place); }); }));
+        }
+        // ADR-134: the render of a version, to hear it also when a plug-in was updated or removed.
+        const auto& stored = state.view.project->kept_audio;
+        if (choice.active) m.addItem(find_kept_audio(*state.view.project, *choice.active) ? "Keep Audio Again" : "Keep Audio",
+                                     act([id = *choice.active](Mixer& view) { if (view.keep_audio) view.keep_audio(id); }));
+        if (!stored.empty()) {
+            juce::PopupMenu kept;
+            for (const auto& each : stored) {
+                juce::PopupMenu one;
+                one.addItem("Listen", act([id = each.variant](Mixer& view) { if (view.hear_kept) view.hear_kept(id); }));
+                one.addItem("Remove", act([id = each.variant](Mixer& view) {
+                    view.perform([&] {
+                        view.state.commit(forget_commands(*view.state.view.project, id), view.state.view.revision);
+                        if (view.notice) view.notice("Kept audio removed  /  " + view.sound_name(id));
+                    });
+                }));
+                kept.addSubMenu(sound_name(each.variant) + "  " + kept_time(each), one);
+            }
+            m.addSubMenu("Kept Audio", kept);
         }
         m.addItem(place ? "New Sound" : "New Mix", act([place](Mixer& view) { view.try_sound(place); }));
         if (choice.active && choice.active->value) {
@@ -749,6 +773,8 @@ public:
     }
 
     std::function<void(const Command&, const juce::String& now, const juce::String& other)> compare; // What plays beside another version.
+    std::function<void(VariantId)> keep_audio, hear_kept; // The render of a version.
+    std::function<void(const SoundPlace&)> send_changes; // What changed in the sound that plays, to other versions.
     std::function<void(TrackId)> edit_instrument;
     std::function<void(std::uint64_t)> open_fx;
     std::function<void(std::uint64_t)> show_automation; // A track, a group or 0 for the master.
@@ -774,7 +800,6 @@ private:
         control.choose = [this, place](VariantId variant) { choose_sound(place, variant); };
         control.build_menu = [this, place](const VariantChoice& choice) { return sound_menu(place, choice); };
     }
-    juce::String sound_name(VariantId id) const { return juce::String::fromUTF8(variant_name(*state.view.project, id).c_str()); }
     void rename_sound(VariantId id) {
         const auto now = variant_name(*state.view.project, id);
         ask_text(*this, theme, "Rename Variant", {}, "Name", juce::String::fromUTF8(now.c_str()),

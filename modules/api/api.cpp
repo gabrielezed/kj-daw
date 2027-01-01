@@ -65,13 +65,13 @@ std::vector<Id> id_list(Input& input) {
     return ids;
 }
 
-// "all" for every channel, which an empty list stands for, or IDs with 0 for the master.
-std::vector<std::uint64_t> channel_list(Input& input) {
-    std::vector<std::uint64_t> ids;
+// "all", which an empty list stands for, or IDs that may be 0. `members` and `zero` name them in an error.
+template<class Id> std::vector<Id> list_or_all(Input& input, const char* members, const char* zero) {
+    std::vector<Id> ids;
     const auto add = [&](std::optional<std::uint64_t> id) {
         if (!id || *id > max_entity_id) return false;
-        if (ids.size() == max_batch) throw Error(ErrorCode::limit, "Too many IDs. Use all for every channel");
-        ids.push_back(*id);
+        if (ids.size() == max_batch) throw Error(ErrorCode::limit, "Too many IDs. Use all instead");
+        ids.push_back(Id{*id});
         return true;
     };
     if (!input.record()) {
@@ -79,7 +79,7 @@ std::vector<std::uint64_t> channel_list(Input& input) {
         if (const auto* text = std::get_if<std::string>(&value.data); text && *text == "all") return ids;
         for (const auto& item : rows(name, value, 1, max_batch))
             if (!add(exact_integer<std::uint64_t>(item)))
-                reject_field(name, "\"all\" or a list of channel IDs, 0 for the master", shown(item) + " at position " + std::to_string(ids.size() + 1));
+                reject_field(name, "\"all\" or a list of " + std::string(members) + " IDs, 0 for " + zero, shown(item) + " at position " + std::to_string(ids.size() + 1));
         return ids;
     }
     const auto token = input.word();
@@ -90,10 +90,22 @@ std::vector<std::uint64_t> channel_list(Input& input) {
         std::uint64_t id{};
         const auto parsed = std::from_chars(value.data(), value.data() + value.size(), id);
         if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || !add(id))
-            throw Error(ErrorCode::format, "Expected all or comma-separated channel IDs, 0 for the master");
+            throw Error(ErrorCode::format, "Expected all or comma-separated " + std::string(members) + " IDs, 0 for " + zero);
         if (delimiter == std::string_view::npos) return ids;
         remaining.remove_prefix(delimiter + 1);
     }
+}
+std::vector<std::uint64_t> channel_list(Input& input) { return list_or_all<std::uint64_t>(input, "channel", "the master"); }
+std::vector<TrackId> row_list(Input& input) { return list_or_all<TrackId>(input, "track", "the row of patterns"); }
+
+// Names with a space between them.
+std::vector<std::string> setting_names(const std::string& text) {
+    std::istringstream input(text);
+    std::vector<std::string> names;
+    for (std::string name; input >> name;) names.push_back(name);
+    if (names.empty() || names.size() > max_batch)
+        throw Error(ErrorCode::format, "Name the settings, with a space between them. variants.sound-differences lists them", {0, {}, "settings", {}, {}});
+    return names;
 }
 
 std::vector<NoteId> note_ids(Input& input) { return id_list<NoteId>(input); }
@@ -588,13 +600,24 @@ constexpr std::array operations{
         return SetScriptResults{script, {first, end, first_source, end_source}};
     }>("scripts.set-results", "script:scriptId first:u64 end:u64 firstSource:u64 endSource:u64"),
     operation<[](Input& r) { return RemoveScript{entity<ScriptId>(r)}; }>("scripts.remove", "script:scriptId"),
-    operation<[](Input& r) { return TryVariant{id_list<TrackId>(r), tick(r), tick(r), r.name()}; }>(
+    operation<[](Input& r) { return TryVariant{row_list(r), tick(r), tick(r), r.name()}; }>(
         "variants.try", "tracks:trackIds start:tick length:tick name:string", "variant"),
-    operation<[](Input& r) { return SelectVariant{id_list<TrackId>(r), tick(r), tick(r), {r.integer<std::uint64_t>()}}; }>(
+    operation<[](Input& r) { return SelectVariant{row_list(r), tick(r), tick(r), {r.integer<std::uint64_t>()}}; }>(
         "variants.select", "tracks:trackIds start:tick length:tick variant:variantId"),
     operation<[](Input& r) { return TrySound{channel_list(r), r.name()}; }>("variants.try-sound", "channels:channelIds name:string", "variant"),
     operation<[](Input& r) { return SelectSound{channel_list(r), {r.integer<std::uint64_t>()}}; }>(
         "variants.select-sound", "channels:channelIds variant:variantId"),
+    operation<[](Input& r) {
+        const auto channel = r.integer<std::uint64_t>();
+        const auto variant = VariantId{r.integer<std::uint64_t>()};
+        return SendSoundSettings{channel, variant, setting_names(r.name())};
+    }>("variants.send-settings", "channel:channelId variant:variantId settings:string"),
+    operation<[](Input& r) {
+        const auto variant = VariantId{r.integer<std::uint64_t>()};
+        const auto asset = entity<AudioAssetId>(r);
+        return KeepAudio{variant, asset, r.integer_or<std::uint64_t>(0)};
+    }>("variants.keep-audio", "variant:variantId asset:assetId time:u64?"),
+    operation<[](Input& r) { return ForgetAudio{VariantId{r.integer<std::uint64_t>()}}; }>("variants.forget-audio", "variant:variantId"),
     operation<[](Input& r) { return RenameVariant{entity<VariantId>(r), r.name()}; }>("variants.rename", "variant:variantId name:string"),
     operation<[](Input& r) { return SetVariantColour{entity<VariantId>(r), r.integer<std::uint32_t>()}; }>(
         "variants.set-colour", "variant:variantId colour:u32"),
@@ -622,6 +645,11 @@ std::span<const std::string_view> field_choices(std::string_view operation, std:
     if (!operation.starts_with("relations.")) return {};
     return key == "kind" ? std::span<const std::string_view>(relation_kinds) : key == "state" ? std::span<const std::string_view>(relation_states)
          : key == "author" ? std::span<const std::string_view>(relation_authors) : std::span<const std::string_view>{};
+}
+
+// Operations on a version, where Original is one, and not on a variant itself.
+bool takes_original(std::string_view operation) {
+    return operation.starts_with("variants.select") || operation == "variants.send-settings" || operation == "variants.keep-audio" || operation == "variants.forget-audio";
 }
 
 void write_fields(std::ostream& out, std::string_view input, std::string_view operation_name) {
@@ -715,8 +743,11 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_notes
                 << ",\"maxTransactionNotes\":" << max_bulk_notes << ",\"unit\":\"" << unit << "\""
                 << ",\"example\":\"0,480,60,100;480,480,64,90\"";
-        } else if (type == "noteIds" || type == "audioRegionIds" || type == "trackIds") {
+        } else if (type == "noteIds" || type == "audioRegionIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
+        } else if (type == "trackIds") {
+            out << ",\"encoding\":\"all, or comma-separated track IDs with 0 for the row of patterns\",\"minItems\":1,\"maxItems\":" << max_batch
+                << ",\"meaning\":\"all is every track and the patterns, which is how to try or choose a variant of a section\"";
         } else if (type == "channelIds") {
             out << ",\"encoding\":\"all, or comma-separated track and group IDs with 0 for the master\",\"minItems\":1,\"maxItems\":" << max_batch
                 << ",\"meaning\":\"the sound of these channels: instrument, effects, sends, output, fader, pan, polarity and automation of effects and mixer\"";
@@ -734,6 +765,10 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                    "Reads mark the label once the settings change\"";
         } else if (key == "outdated") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0,\"meaning\":\"1 when the settings may have changed since these words were true\"";
+        } else if (operation_name == "variants.send-settings" && key == "settings") {
+            out << ",\"encoding\":\"setting names with a space between them, as variants.sound-differences lists them, for example gain insert/12/parameter/threshold\"";
+        } else if (operation_name == "variants.keep-audio" && key == "time") {
+            out << ",\"minimum\":0,\"maximum\":" << max_entity_id << ",\"default\":0,\"unit\":\"seconds since 1970\",\"meaning\":\"when the audio was rendered, or 0 when unknown\"";
         } else if (operation_name.starts_with("variants.try") && key == "name") {
             out << ",\"maxUtf8Bytes\":160,\"meaning\":\"empty for the next free name, such as "
                 << (operation_name == "variants.try" ? "Variant 2" : "Sound 2, or Mix 2 for several channels") << '"';
@@ -781,11 +816,11 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"minimum\":0,\"maximum\":4294967295,\"default\":0";
         } else {
             const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
-                                     ((operation_name == "routing.output" || operation_name == "routing.send") && key == "destination") || key == "channel" || (operation_name.starts_with("variants.select") && key == "variant") || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "inserts.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
+                                     ((operation_name == "routing.output" || operation_name == "routing.send") && key == "destination") || key == "channel" || (takes_original(operation_name) && key == "variant") || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "inserts.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
                                      ((operation_name == "pattern-lanes.add" || operation_name == "inserts.set-key" || operation_name == "inserts.set-notes") && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
-            if (operation_name.starts_with("variants.select") && key == "variant") out << ",\"accepts\":\"a variant, or 0 for Original\"";
+            if (takes_original(operation_name) && key == "variant") out << ",\"accepts\":\"a variant, or 0 for Original\"";
             if (operation_name == "routing.output" && key == "destination") out << ",\"accepts\":\"a group, the parent track, or 0 for the master\"";
         }
         out << '}';
@@ -1125,7 +1160,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
     }
     stream << ",\"queries\":[\"project.snapshot\"";
     if (assets) stream << ",\"assets.list\",\"resources.tracks\"";
-    if (routing) stream << ",\"routing.list\",\"markers.list\",\"relations.list\",\"tracks.connections\",\"scripts.list\",\"scripts.text\",\"scripts.results\",\"variants.list\",\"variants.parts\",\"variants.content\",\"variants.sounds\",\"variants.sound-content\"";
+    if (routing) stream << ",\"routing.list\",\"markers.list\",\"relations.list\",\"tracks.connections\",\"scripts.list\",\"scripts.text\",\"scripts.results\",\"variants.list\",\"variants.parts\",\"variants.content\",\"variants.sounds\",\"variants.sound-content\",\"variants.sound-differences\"";
     if (patterns)
         stream << ",\"patterns.list\",\"pattern-lanes.list\",\"pattern-placements.list\",\"clips.list-ordinary\"";
     stream << "],"
