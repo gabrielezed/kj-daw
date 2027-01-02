@@ -221,7 +221,7 @@ Only one run is active in an open project, whichever client started it and in ev
 - **Only its own client or the musician can stop a run.** The time limits guarantee that a forgotten one ends within two minutes, or seven when it listens.
 - Inside a script, coroutines take turns on one thread. There is no parallel execution.
 
-Separate KJ windows with different projects are independent. `kj-headless script` writes a new file and never touches an open session.
+Separate KJ windows with different projects are independent. `kj-headless script` refuses an existing output file unless `--overwrite` is passed, and never touches an open session.
 
 Parallel runs would only help read-only or long listening scripts. S6 keeps one run. Reconsider if measured waits justify it.
 
@@ -283,12 +283,12 @@ Scripting stays invisible in ordinary work, as the Project Vision asks.
 ## 11. Headless
 
 ```text
-kj-headless script PROJECT SCRIPT.lua OUTPUT [--args JSON] [--seed N] [--report]
+kj-headless script PROJECT SCRIPT.lua OUTPUT [--args JSON] [--seed N] [--report] [--overwrite]
 kj-headless script PROJECT SCRIPT.lua --preview [--args JSON] [--seed N]
 kj-headless discover-script
 ```
 
-The first form writes a new project, like `apply`. `discover-script` prints type annotations for editors, generated from the registry. Linux CI can therefore test the whole path except the live session and the Windows sandbox.
+The first form writes a project, like `apply`; an existing output is refused with `conflict` unless `--overwrite` is passed. `discover-script` prints type annotations for editors, generated from the registry. Linux CI can therefore test the whole path except the live session and the Windows sandbox.
 
 ## 12. Listening and reuse
 

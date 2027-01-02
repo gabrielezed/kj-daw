@@ -5,7 +5,7 @@ A description states how the mix should be. KJ finds the fewest operations that 
 | Entry point | Result |
 | --- | --- |
 | `kj-headless plan PROJECT DESCRIPTION.json` | Prints the operations |
-| `kj-headless plan PROJECT DESCRIPTION.json OUTPUT` | Also writes the resulting project to a new file |
+| `kj-headless plan PROJECT DESCRIPTION.json OUTPUT [--overwrite]` | Also writes the resulting project to a new file; an existing file is refused with `conflict` unless `--overwrite` is passed |
 | `project.plan`, MCP `kj_project_plan` | Returns the operations for a base revision |
 | `project.apply`, MCP `kj_project_apply` | Commits them as one edit and one undo step |
 

@@ -51,6 +51,22 @@ function Copy-DirectoryExact([string]$From, [string]$To) {
     }
 }
 
+function Get-RequiredGlibc([string[]]$Paths) {
+    $readelf = Get-Command readelf -ErrorAction SilentlyContinue
+    if (!$readelf) { throw 'readelf is required to measure the Linux package glibc requirement' }
+    $best = $null
+    foreach ($path in $Paths) {
+        $text = (& $readelf.Source --version-info --wide $path 2>&1 | Out-String)
+        if ($LASTEXITCODE -ne 0) { throw "readelf failed for $path`: $text" }
+        foreach ($match in [regex]::Matches($text, 'GLIBC_(\d+)\.(\d+)')) {
+            $version = [version]"$($match.Groups[1].Value).$($match.Groups[2].Value)"
+            if ($null -eq $best -or $version -gt $best) { $best = $version }
+        }
+    }
+    if ($null -eq $best) { throw "No GLIBC version requirement found in $($Paths -join ', ')" }
+    return "$($best.Major).$($best.Minor)"
+}
+
 $Headless = Resolve-File $Headless 'kj-headless'
 $Script = Resolve-File $Script 'kj-script'
 $expectedHeadless = if ($Platform -eq 'windows-x64') { 'kj-headless.exe' } else { 'kj-headless' }
@@ -107,8 +123,11 @@ Copy-FileExact (Join-Path $binDir 'LICENSE') (Join-Path $stage 'LICENSE')
 Copy-FileExact (Join-Path $binDir 'THIRD_PARTY_NOTICES.md') (Join-Path $stage 'THIRD_PARTY_NOTICES.md')
 Copy-FileExact $guide (Join-Path $stage 'GUIDE.md')
 Copy-DirectoryExact (Join-Path $root 'skills/kj-headless') (Join-Path $stage 'skills/kj-headless')
-[IO.File]::WriteAllText((Join-Path $stage 'VERSION.txt'),
-    "kj-headless $version`nplatform: $Platform`nsource-revision: $Revision`n", $utf8)
+$versionLines = @("kj-headless $version", "platform: $Platform", "source-revision: $Revision")
+if ($Platform -eq 'linux-x64') {
+    $versionLines += "glibc: $(Get-RequiredGlibc @($Headless, $Script)) or newer"
+}
+[IO.File]::WriteAllText((Join-Path $stage 'VERSION.txt'), ($versionLines -join "`n") + "`n", $utf8)
 
 $files = Get-ChildItem -LiteralPath $stage -Recurse -File |
     Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |

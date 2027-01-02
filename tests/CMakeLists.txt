@@ -35,6 +35,7 @@ target_sources(kj-tests PRIVATE unit/effect_units.cpp unit/rhythm_effects.cpp un
 target_sources(kj-tests PRIVATE unit/markers.cpp unit/output_name.cpp unit/solo_listening.cpp unit/wave_export.cpp unit/track_export.cpp unit/version_export.cpp unit/channel_render.cpp unit/mix_comparison.cpp)
 target_sources(kj-tests PRIVATE unit/render_options_tail.cpp)
 target_sources(kj-tests PRIVATE unit/audio_export_formats.cpp)
+target_sources(kj-tests PRIVATE unit/output_overwrite.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_params.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_tables.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_control.cpp)
@@ -138,6 +139,15 @@ add_test(NAME headless-workflow
         -P "${CMAKE_CURRENT_SOURCE_DIR}/integration/headless.cmake"
 )
 set_tests_properties(headless-workflow PROPERTIES LABELS "integration;audio;contract" COST 90)
+
+add_test(NAME headless-overwrite
+    COMMAND "${CMAKE_COMMAND}"
+        "-DKJ=$<TARGET_FILE:kj-headless>"
+        "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/integration/headless-overwrite.cmake"
+)
+set_tests_properties(headless-overwrite PROPERTIES LABELS "integration;persistence;contract" TIMEOUT 120)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)

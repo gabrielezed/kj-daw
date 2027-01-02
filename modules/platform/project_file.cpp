@@ -595,8 +595,12 @@ void flush_project_directory(const fs::path& path) {
 void publish_project_file(const fs::path& staged, const fs::path& target, bool replace) {
 #ifdef _WIN32
     const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
-    if (!MoveFileExW(staged.c_str(), target.c_str(), flags))
-        io_failure("Cannot publish project file", static_cast<int>(GetLastError()));
+    if (!MoveFileExW(staged.c_str(), target.c_str(), flags)) {
+        const auto error = GetLastError();
+        if (!replace && (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS))
+            throw Error(ErrorCode::conflict, "Project destination appeared during publication");
+        io_failure("Cannot publish project file", static_cast<int>(error));
+    }
 #else
 #ifdef __linux__
     if (!replace) {
