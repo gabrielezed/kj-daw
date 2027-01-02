@@ -247,6 +247,9 @@ if(BUILD_TESTING)
     add_test(NAME multicore-desktop-workflow
         COMMAND kj-desktop --verify-multicore "${CMAKE_BINARY_DIR}/multicore-verification")
     set_tests_properties(multicore-desktop-workflow PROPERTIES LABELS "desktop;audio;integration" TIMEOUT 120)
+    add_test(NAME phase-desktop-workflow
+        COMMAND kj-desktop --verify-phase "${CMAKE_BINARY_DIR}/phase-verification")
+    set_tests_properties(phase-desktop-workflow PROPERTIES LABELS "desktop;audio;integration" TIMEOUT 120)
     if(WIN32)
         target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_LIVE_VERIFICATION=1)
         juce_add_gui_app(kj-provider-test-desktop PRODUCT_NAME "KJ Provider Verification" COMPANY_NAME "KJ")

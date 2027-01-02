@@ -1,4 +1,5 @@
 #include "Workspace.hpp"
+#include "PhasePanel.hpp"
 #include "AudioImport.hpp"
 #include "AudioSettings.hpp"
 #include "FolderSettings.hpp"
@@ -655,6 +656,7 @@ Workspace::~Workspace() {
     settings_window.reset();
     versions_window.reset();
     relations_window.reset();
+    phase_window.reset();
     send_window.reset();
     recovery_window.reset();
     render_view.reset();
@@ -934,6 +936,10 @@ void Workspace::change_theme() {
     if (relations_window) {
         relations_window->setBackgroundColour(theme.colors.panel);
         relations_window->sendLookAndFeelChange();
+    }
+    if (phase_window) {
+        phase_window->setBackgroundColour(theme.colors.panel);
+        phase_window->sendLookAndFeelChange();
     }
     if (render_panel) render_panel->apply_theme();
     if (audio_render_panel) audio_render_panel->apply_theme();
@@ -1403,6 +1409,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(add_child, "Add Subtrack...    Ctrl+Shift+T", state.selection.track.value != 0);
         m.addItem(instrument_view, "Track Instrument...", state.selection.track.value != 0);
         m.addItem(relations_view, "Roles and Relations...    Ctrl+Alt+K");
+        m.addItem(phase_view, "Phase...");
         m.addItem(render_to_audio, "Render to Audio...");
     } else if (index == 4) {
         m.addItem(play, transport.running() ? "Pause    Space" : "Play    Space");
@@ -1794,6 +1801,7 @@ void Workspace::dispatch(int action) {
         } else if (action == reset_track_layout) arrangement.reset_track_heights();
         else if (action == versions_view) show_versions();
         else if (action == relations_view) show_relations();
+        else if (action == phase_view) show_phase();
         else if (action == split_time_selection || action == trim_time_selection || action == delete_time_selection)
             edit_time_selection(action);
         else if (action == glue_items) glue_selection();
@@ -3760,6 +3768,38 @@ void Workspace::show_relations() {
     }
     relations_window->setVisible(true);
     relations_window->toFront(true);
+}
+
+void Workspace::show_phase() {
+    if (!phase_window) {
+        juce::Component::SafePointer<Workspace> guard(this);
+        auto window = std::make_unique<DeviceWindow>("Phase", [guard] {
+            if (!guard) return;
+            guard->phase_panel = nullptr;
+            guard->phase_window.reset();
+        });
+        window->escape_closes = true;
+        window->setBackgroundColour(theme.colors.panel);
+        window->setLookAndFeel(&theme);
+        auto* panel = new PhasePanel(state, theme);
+        panel->start = [this](std::shared_ptr<const Project> project, PhaseRequest request, std::string startedBy) {
+            return live.start_phase(std::move(project), std::move(request), std::move(startedBy), false);
+        };
+        panel->status = [this](const std::string& id) { return live.phase_status(id); };
+        panel->cancel = [this](const std::string& id) { live.cancel_phase(id); };
+        panel->apply = [this](std::span<const Command> commands, Revision base) {
+            try { state.commit(commands, base); }
+            catch (const std::exception& error) { report(error_text(error)); }
+        };
+        panel->report = [this](const juce::String& text) { report(text, false); };
+        phase_panel = panel;
+        window->setContentOwned(panel, true);
+        window->setResizeLimits(760, 520, 4096, 4096);
+        window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+        phase_window = std::move(window);
+    }
+    phase_window->setVisible(true);
+    phase_window->toFront(true);
 }
 
 void Workspace::show_send_changes(const Mixer::SoundPlace& place) {
