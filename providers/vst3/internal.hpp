@@ -1,18 +1,13 @@
 #pragma once
 
 #include "host.hpp"
-#include <windows.h>
-#include <juce_cryptography/juce_cryptography.h>
+#include "../common/host_protocol.hpp"
+#include "../common/locked_binary.hpp"
 
 namespace kj::vst3 {
 
-struct Handle {
-    explicit Handle(HANDLE value = nullptr) : value(value) {}
-    ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
-    Handle(const Handle&) = delete;
-    Handle& operator=(const Handle&) = delete;
-    HANDLE value;
-};
+using ::kj::hosting::Handle;
+using ::kj::hosting::LockedBinary;
 
 inline juce::File binary_file(const juce::File& bundle) {
     if (!bundle.hasFileExtension("vst3"))
@@ -21,23 +16,25 @@ inline juce::File binary_file(const juce::File& bundle) {
         .getChildFile(bundle.getFileName()) : bundle;
 }
 
-struct LockedBinary {
-    explicit LockedBinary(const juce::File& bundle)
-        : file(binary_file(bundle)), handle(CreateFileW(file.getFullPathName().toWideCharPointer(), GENERIC_READ,
-              FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr)) {
-        LARGE_INTEGER size{};
-        if (handle.value == INVALID_HANDLE_VALUE || !GetFileSizeEx(handle.value, &size) ||
-            size.QuadPart <= 0 || size.QuadPart > 512LL * 1024 * 1024)
-            throw Error(ErrorCode::io, "Cannot read the VST3 x64 binary or it exceeds 512 MiB");
-        const auto stream = file.createInputStream();
-        if (!stream) throw Error(ErrorCode::io, "Cannot fingerprint the VST3 binary");
-        digest = juce::SHA256(*stream).toHexString().toStdString();
-        if (stream->getPosition() != size.QuadPart) throw Error(ErrorCode::io, "Incomplete VST3 fingerprint");
-    }
-    juce::File file;
-    Handle handle;
-    std::string digest;
-};
+inline std::shared_ptr<const LockedBinary> lock_bundle(const juce::File& bundle) {
+    return std::make_shared<LockedBinary>(binary_file(bundle));
+}
+
+inline ::kj::hosting::PluginTarget target_of(const ScanEntry& entry) {
+    ::kj::hosting::PluginTarget target;
+    target.format = ::kj::hosting::PluginFormat::vst3;
+    target.type = entry.type;
+    target.path = entry.description.fileOrIdentifier.toStdString();
+    target.binary = binary_file(juce::File(entry.description.fileOrIdentifier)).getFullPathName().toStdString();
+    target.fingerprint = entry.fingerprint;
+    target.plugin_id = entry.type.size() > 5 ? entry.type.substr(5) : std::string{};
+    target.format_uid = entry.description.uniqueId;
+    target.instrument = entry.description.isInstrument;
+    target.processor_role = "--vst3-processor-child";
+    target.editor_role = "--vst3-editor-child";
+    target.probe_role = "--isolation-probe-child";
+    return target;
+}
 
 std::unique_ptr<juce::AudioPluginInstance> create(const juce::PluginDescription&, ProcessorSetup);
 juce::MemoryBlock preset(juce::AudioPluginInstance&);

@@ -91,8 +91,9 @@ if(WIN32)
             "${PROJECT_SOURCE_DIR}/providers/vst3/host.cpp"
             "${PROJECT_SOURCE_DIR}/providers/vst3/effect_host.cpp"
             "${PROJECT_SOURCE_DIR}/providers/vst3/editor_window.cpp"
-            "${PROJECT_SOURCE_DIR}/providers/vst3/editor_session.cpp"
-            "${PROJECT_SOURCE_DIR}/providers/vst3/scanner.cpp")
+            "${PROJECT_SOURCE_DIR}/providers/vst3/scanner.cpp"
+            "${PROJECT_SOURCE_DIR}/providers/common/editor_session.cpp"
+            "${PROJECT_SOURCE_DIR}/providers/common/remote_host.cpp")
         target_compile_features(kj_vst3_adapter PRIVATE cxx_std_20)
         # JUCE's module implementation sources are linked once by the desktop composition.
         get_target_property(KJ_JUCE_INCLUDES juce::juce_audio_processors INTERFACE_INCLUDE_DIRECTORIES)

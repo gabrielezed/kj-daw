@@ -1,5 +1,6 @@
 #include "editor_channel.hpp"
 #include "library.hpp"
+#include "../common/remote_host.hpp"
 #include <kj/display_text.hpp>
 
 #include <charconv>
@@ -125,8 +126,8 @@ struct Definition {
     }
 
     void describe_remote() {
-        const auto result = isolation::describe_remote(scan);
-        defaults = isolation::read_preset(result->defaults, scan.type, 1);
+        const auto result = ::kj::hosting::describe_remote(target_of(scan));
+        defaults = ::kj::hosting::read_preset(result->defaults, scan.type, 1);
         validate(defaults);
         editor = result->editor != 0;
         metadata.reserve(result->count);
@@ -960,8 +961,9 @@ DevicePresetFiles preset_files(std::shared_ptr<const Definition> definition,
 // Verifies the binary and reads the class description. Isolated classes are described by their own process, so
 // this may run on any thread for them. A local reference stays on the message thread.
 std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolated) {
-    const auto binary = isolated ? isolation::pin_binary(entry) :
-        std::make_shared<LockedBinary>(juce::File(entry.description.fileOrIdentifier));
+    const auto target = target_of(entry);
+    const auto binary = isolated ? ::kj::hosting::pin_binary(target) :
+        std::make_shared<LockedBinary>(juce::File(juce::String::fromUTF8(target.binary.c_str())));
     if (entry.fingerprint != binary->digest)
         throw Error(ErrorCode::conflict, "The VST3 binary changed since discovery. Scan it again.");
     auto definition = std::make_shared<Definition>(entry, binary);
@@ -991,10 +993,10 @@ std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolat
     provider.adopt = [definition](const DeviceState& state) { return definition->adopt(state); };
     if (isolated) {
         provider.create_processor = [definition, validate = provider.validate](const DeviceState& state, ProcessorSetup setup) {
-            return isolation::remote_processor(definition->scan, state, setup, definition->descriptors, validate);
+            return ::kj::hosting::remote_processor(target_of(definition->scan), state, setup, definition->descriptors, validate);
         };
         provider.create_inspector = [definition, validate = provider.validate](const DeviceState& state) {
-            return isolation::remote_inspector(definition->scan, state, definition->descriptors, validate);
+            return ::kj::hosting::remote_inspector(target_of(definition->scan), state, definition->descriptors, validate);
         };
         // Transport requests an owner clear at discontinuities. The owner only queues a flag.
         provider.affinity.clear = true;
@@ -1049,7 +1051,7 @@ bool Host::has_editor(const InstrumentProvider* provider) const {
 }
 
 std::pair<std::unique_ptr<juce::Component>, EditorSession> Host::make_editor(const DeviceState& state, std::function<void(DeviceState, std::optional<DeviceParameter>)> commit,
-                                                  std::function<void()> audition, std::function<void(juce::String)> report, presentation::Bridge* bridge) {
+                                                  std::function<void()> audition, std::function<void(juce::String)> report, ::kj::hosting::presentation::Bridge* bridge) {
     const auto entry = std::ranges::find_if(impl->registrations, [&](const auto& item) { return item->provider.id == state.type; });
     if (entry == impl->registrations.end()) throw Error(ErrorCode::missing, "Original plug-in editor is unavailable");
 #ifndef KJ_EDITOR_REFERENCE_TEST

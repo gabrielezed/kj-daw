@@ -1,6 +1,6 @@
 #include "editor_channel.hpp"
 
-namespace kj::vst3::isolation::presentation {
+namespace kj::hosting::presentation {
 namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
@@ -62,11 +62,7 @@ struct Session {
                 auto& item = out.overrides[out.count++];
                 item = {};
                 std::ranges::copy(parameter.id, item.id.begin());
-                item.value = std::visit([](auto value) {
-                    const auto kind = std::is_same_v<decltype(value), bool> ? ParameterKind::boolean :
-                        std::is_same_v<decltype(value), double> ? ParameterKind::continuous : ParameterKind::integer;
-                    return Value{static_cast<double>(value), static_cast<U32>(kind)};
-                }, parameter.value);
+                item.value = encode_value(parameter.value);
             }
             update.reset();
         }
@@ -187,13 +183,13 @@ struct Session {
 };
 } // namespace
 
-EditorSession open(const ScanEntry& entry, const DeviceState& state, HWND main,
+EditorSession open(const PluginTarget& entry, const DeviceState& state, HWND main,
     std::function<void(const DeviceState&, const std::optional<DeviceParameter>&)> validate_state,
     std::function<void(DeviceState, std::optional<DeviceParameter>)> commit,
     std::function<void()> audition, std::function<void(juce::String)> report) {
     auto s = std::make_shared<Session>();
     s->initial = state;
-    s->instrument = entry.description.isInstrument;
+    s->instrument = entry.instrument;
     s->validate_state = std::move(validate_state);
     s->commit = std::move(commit);
     s->audition = std::move(audition);
@@ -215,4 +211,4 @@ EditorSession open(const ScanEntry& entry, const DeviceState& state, HWND main,
         [s] { s->end(); },
         [s] { return std::exchange(s->rollback, {}); }};
 }
-} // namespace kj::vst3::isolation::presentation
+} // namespace kj::hosting::presentation
