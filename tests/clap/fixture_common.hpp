@@ -29,6 +29,8 @@ struct Diagnostics {
     std::int64_t transport_beats{}, transport_seconds{};
     std::int32_t transport_tsig_num{}, transport_tsig_den{};
     std::uint32_t transport_looping{}, transport_playing{};
+    std::int32_t transport_bar_number{};
+    std::int64_t transport_bar_start{};
     std::int32_t last_pitch_bend{};
     std::uint64_t last_pitch_bend_frame{};
     std::uint32_t has_pitch_bend{};
@@ -36,7 +38,7 @@ struct Diagnostics {
     std::uint64_t last_pressure_frame{}, last_cc_frame{};
     std::uint32_t has_pressure{}, has_cc{};
     std::int32_t last_note_pitch{}, last_note_velocity{};
-    std::uint64_t last_note_frame{};
+    std::uint64_t last_note_frame{}, last_note_off_frame{};
     std::uint32_t note_ons{}, note_offs{}, midi_events{}, clap_note_events{};
     std::int32_t last_param_id{};
     double last_param_value{};
@@ -81,6 +83,8 @@ struct ModuleInfo {
     bool many() const { return variant("many"); }
     bool mono() const { return variant("mono"); }
     bool latency32() const { return variant("latency32"); }
+    bool over_latency() const { return variant("over-latency"); }
+    bool over_tail() const { return variant("over-tail"); }
     bool changing_latency() const { return variant("changing-latency"); }
     bool endless_latency() const { return variant("endless-latency"); }
     bool infinite_tail() const { return variant("infinite-tail"); }
@@ -279,7 +283,9 @@ private:
         p.active_ = true;
         p.processing_ = false;
         p.latency_blocks_ = 0;
-        p.latency_current_.store(p.module_.latency32() ? 32u : 0u, std::memory_order_relaxed);
+        const auto latency = p.module_.over_latency() ? (p.module_.instrument ? 4096u : 70'000u)
+                            : p.module_.latency32() ? 32u : 0u;
+        p.latency_current_.store(latency, std::memory_order_relaxed);
         p.held_.fill(0);
         p.delay_pos_ = 0;
         p.delay_left_.fill(0.f);
@@ -334,6 +340,7 @@ private:
                 ++diag_.note_ons;
             } else if (header.type == CLAP_EVENT_NOTE_OFF) {
                 if (note.key >= 0 && note.key < 128) held_[static_cast<std::size_t>(note.key)] = 0;
+                diag_.last_note_off_frame = static_cast<std::uint64_t>(frame + static_cast<std::int64_t>(header.time));
                 ++diag_.note_offs;
             } else {
                 held_.fill(0);
@@ -355,6 +362,7 @@ private:
                 ++diag_.note_ons;
             } else if (status == 0x80 || (status == 0x90 && !d2)) {
                 held_[d1] = 0;
+                diag_.last_note_off_frame = at;
                 ++diag_.note_offs;
             } else if (status == 0xb0) {
                 diag_.last_cc_number = d1;
@@ -420,8 +428,11 @@ private:
                 std::string value(text, '\0');
                 GetEnvironmentVariableA("KJ_TEST_CLAP_BUSY_US", value.data(), text);
                 const auto us = std::atoi(value.c_str());
-                const auto until = GetTickCount64() + static_cast<ULONGLONG>((us + 999) / 1000);
-                while (GetTickCount64() < until) YieldProcessor();
+                LARGE_INTEGER frequency{}, now{};
+                QueryPerformanceFrequency(&frequency);
+                QueryPerformanceCounter(&now);
+                const auto until = now.QuadPart + static_cast<LONGLONG>(us) * frequency.QuadPart / 1'000'000;
+                do { QueryPerformanceCounter(&now); YieldProcessor(); } while (now.QuadPart < until);
             }
         }
         ++p.diag_.blocks;
@@ -434,6 +445,8 @@ private:
             p.diag_.transport_seconds = t->song_pos_seconds;
             p.diag_.transport_tsig_num = t->tsig_num;
             p.diag_.transport_tsig_den = t->tsig_denom;
+            p.diag_.transport_bar_number = t->bar_number;
+            p.diag_.transport_bar_start = t->bar_start;
             p.diag_.transport_looping = (t->flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE) ? 1 : 0;
             p.diag_.transport_playing = (t->flags & CLAP_TRANSPORT_IS_PLAYING) ? 1 : 0;
         } else {
@@ -750,6 +763,7 @@ private:
     }
     static std::uint32_t CLAP_ABI tail_get(const clap_plugin_t* plugin) {
         const auto& p = self(plugin);
+        if (p.module_.over_tail()) return 48'000u * 121u;
         if (p.module_.infinite_tail()) return 0x7fffffffu;
         if (p.module_.tail_delay()) return 4800;
         return 0;

@@ -167,6 +167,7 @@ std::shared_ptr<const Registration> describe(const ScanEntry& entry) {
     provider.affinity.clear = true;
     provider.isolated_processing = true;
     provider.keeps_notes = true;
+    provider.timed_parameters = true;
     provider.sparse_parameters = true;
     provider.initial_state = [definition] { return definition->defaults; };
     return registration;

@@ -12,7 +12,8 @@ using U32 = std::uint32_t;
 using U64 = std::uint64_t;
 // 0 is the VST3 value of older tests and messages; new peers set the format explicitly.
 enum class PluginFormat : U32 { vst3 = 1, clap = 2 };
-inline constexpr U32 version = 5, frames_limit = 256, event_limit = 512;
+inline constexpr U32 version = 6, frames_limit = 256, event_limit = 512;
+inline constexpr U32 parameter_point_limit = 512 * (frames_limit / parameter_point_frames + 1);
 // ADR-031 budgets total serial delay separately from instrument priming.
 inline constexpr U32 insert_delay_limit = 65'536;
 inline constexpr std::size_t class_name_limit = 256;
@@ -38,7 +39,7 @@ bool framed(const T& message, Kind kind, U64 sequence) noexcept {
 
 // One control exchange per instance. The preset includes the binary digest.
 // v2 also supports metadata-only admission and bounded sparse overrides, v4 inspection,
-// v5 generic plug-in identity and parameter metadata.
+// v5 generic plug-in identity and parameter metadata, v6 timed parameter points.
 struct Start {
     Header head;
     U32 parent, child, rate, block, offline, instrument, preset_bytes, editor;
@@ -100,9 +101,10 @@ struct Request {
     Header head;
     U64 frame;
     std::int64_t tick;
-    U32 tempo, numerator, denominator, loop, reset, frames, count, reserved;
+    U32 tempo, numerator, denominator, loop, reset, frames, count, reserved, parameter_count;
     Stereo pcm;
     std::array<Event, event_limit> events;
+    std::array<ProcessorParameter, parameter_point_limit> parameters;
 };
 struct Result {
     Header head;
@@ -110,8 +112,8 @@ struct Result {
     std::int64_t completed;
     Stereo pcm;
 };
-static_assert(sizeof(Header) == 24 && sizeof(Event) == 24 && sizeof(Request) == 14408 &&
-              sizeof(Result) == 2088 && sizeof(Ready) == 48);
+static_assert(sizeof(Header) == 24 && sizeof(Event) == 24 && sizeof(ProcessorParameter) == 16 &&
+              sizeof(Request) == 88144 && sizeof(Result) == 2088 && sizeof(Ready) == 48);
 
 inline float clean(float sample) noexcept {
     return std::isfinite(sample) ? std::clamp(sample, -64.f, 64.f) : 0.f;
@@ -131,6 +133,12 @@ inline bool valid(const Request& r, U64 sequence, U32 block, bool instrument) no
     }
     for (U32 i = 0; i < r.frames; ++i)
         if (!std::isfinite(r.pcm.left[i]) || !std::isfinite(r.pcm.right[i])) return false;
+    if (r.parameter_count > parameter_point_limit) return false;
+    for (U32 i = 0; i < r.parameter_count; ++i) {
+        const auto& point = r.parameters[i];
+        if (point.offset >= r.frames || point.index >= device_max_descriptors || !std::isfinite(point.value) ||
+            (i && point.offset < r.parameters[i - 1].offset)) return false;
+    }
     return true;
 }
 inline bool receive(const Result& r, U64 sequence, std::span<float> left, std::span<float> right) noexcept {

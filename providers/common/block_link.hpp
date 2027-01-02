@@ -77,30 +77,26 @@ public:
     bool process(Port& port, ProcessorContext context, std::span<const ProcessorEvent> events,
                  std::span<float> left, std::span<float> right, bool exhausted = false) noexcept {
         static_assert(noexcept(port.send(request)) && noexcept(port.read(result, Wait::poll)));
-        const auto silence = [&] {
-            std::ranges::fill(left, 0.f);
-            std::ranges::fill(right, 0.f);
-            return false;
-        };
-        if (health.phase != Phase::running || changed) return silence();
+        if (health.phase != Phase::running || changed) return silence(left, right);
         // A split never gets a second wait or counts as a second miss. Starvation
         // by an upstream stage is not evidence that this child is hung.
         if (!offline && context.deadline != std::chrono::steady_clock::time_point{}) {
-            if (context.deadline == skipped) return silence();
+            if (context.deadline == skipped) return silence(left, right);
             if (exhausted) {
                 skipped = context.deadline;
                 increment(health.underruns);
                 reset_pending = true;
-                return silence();
+                return silence(left, right);
             }
         }
         active_deadline = context.deadline;
-        if (outstanding && !finish(port.read(result, Wait::poll))) return silence();
-        if (changed) return silence();
+        if (outstanding && !finish(port.read(result, Wait::poll))) return silence(left, right);
+        if (changed) return silence(left, right);
 
-        if (left.size() != right.size() || left.empty() || left.size() > block || events.size() > event_limit) {
+        if (left.size() != right.size() || left.empty() || left.size() > block || events.size() > event_limit ||
+            context.parameters.size() > parameter_point_limit) {
             fail(Reason::protocol);
-            return silence();
+            return silence(left, right);
         }
         request.head = header<Request>(Kind::process, sequence);
         request.frames = static_cast<U32>(left.size());
@@ -116,28 +112,36 @@ public:
             const auto& e = events[i];
             request.events[i] = {e.occurrence, e.offset, e.pitch, e.velocity, (static_cast<U32>(e.kind) << 1) | U32{e.on}};
         }
+        request.parameter_count = static_cast<U32>(context.parameters.size());
+        for (std::size_t i = 0; i < context.parameters.size(); ++i) request.parameters[i] = context.parameters[i];
         std::ranges::copy(left, request.pcm.left.begin());
         std::ranges::copy(right, request.pcm.right.begin());
         if (!valid(request, sequence, block, instrument)) {
             fail(Reason::protocol);
-            return silence();
+            return silence(left, right);
         }
         if (!port.send(request)) {
             fail(Reason::io);
-            return silence();
+            return silence(left, right);
         }
         outstanding = true;
         reset_pending = false;
-        if (!finish(port.read(result, offline ? Wait::offline : Wait::live)) || changed) return silence();
+        if (!finish(port.read(result, offline ? Wait::offline : Wait::live)) || changed) return silence(left, right);
         if (!receive(result, request.head.sequence, left, right)) {
             fail(Reason::protocol);
-            return silence();
+            return silence(left, right);
         }
         missed = 0;
         return true;
     }
 
 private:
+    // Named so an outlined helper stays a kj::hosting symbol in the callback audit.
+    static bool silence(std::span<float> left, std::span<float> right) noexcept {
+        std::ranges::fill(left, 0.f);
+        std::ranges::fill(right, 0.f);
+        return false;
+    }
     static void increment(U64& count) noexcept {
         if (count != UINT64_MAX) ++count;
     }

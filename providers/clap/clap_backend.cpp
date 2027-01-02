@@ -449,7 +449,9 @@ private:
     struct alignas(16) EventSlot {
         std::array<std::uint8_t, 128> bytes{};
     };
-    static constexpr std::size_t max_events = device_max_descriptors + ::kj::hosting::event_limit * 2 + 256;
+    static constexpr std::size_t max_host_events = ::kj::hosting::event_limit * 2;
+    static constexpr std::size_t max_events =
+        ::kj::hosting::parameter_point_limit + device_max_descriptors + 128 + max_host_events;
     static_assert(sizeof(clap_event_param_value_t) <= 128 && sizeof(clap_event_note_t) <= 128 &&
                   sizeof(clap_event_midi_t) <= 128);
     template<class T>
@@ -458,6 +460,18 @@ private:
         auto& slot = event_slots_[event_total_++];
         slot.bytes.fill(0);
         return reinterpret_cast<T*>(slot.bytes.data());
+    }
+    template<class T>
+    T* new_host_event() noexcept {
+        if (host_total_ >= host_slots_.size()) return nullptr;
+        auto& slot = host_slots_[host_total_++];
+        slot.bytes.fill(0);
+        return reinterpret_cast<T*>(slot.bytes.data());
+    }
+    bool append_slot(const EventSlot& source) noexcept {
+        if (event_total_ >= event_slots_.size()) return false;
+        event_slots_[event_total_++] = source;
+        return true;
     }
     void audio_loop() noexcept {
         owner_->context.audio_thread.store(GetCurrentThreadId(), std::memory_order_release);
@@ -509,7 +523,7 @@ private:
         return t;
     }
     void add_midi(std::uint32_t offset, std::uint8_t a, std::uint8_t b, std::uint8_t c) noexcept {
-        auto* event = new_event<clap_event_midi_t>();
+        auto* event = new_host_event<clap_event_midi_t>();
         if (!event) return;
         event->header.size = sizeof(*event);
         event->header.time = offset;
@@ -522,7 +536,7 @@ private:
     }
     void add_note(std::uint32_t offset, bool on, std::uint32_t key, std::uint32_t velocity) noexcept {
         if (owner_->clap_notes) {
-            auto* event = new_event<clap_event_note_t>();
+            auto* event = new_host_event<clap_event_note_t>();
             if (!event) return;
             event->header.size = sizeof(*event);
             event->header.time = offset;
@@ -538,11 +552,38 @@ private:
                      static_cast<std::uint8_t>(on ? velocity : 0));
         }
     }
+    void add_release_note(std::uint32_t key) noexcept {
+        if (owner_->clap_notes) {
+            auto* event = new_event<clap_event_note_t>();
+            if (!event) return;
+            event->header.size = sizeof(*event);
+            event->header.time = 0;
+            event->header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+            event->header.type = CLAP_EVENT_NOTE_OFF;
+            event->note_id = static_cast<std::int32_t>(key);
+            event->port_index = 0;
+            event->channel = 0;
+            event->key = static_cast<std::int16_t>(key);
+            event->velocity = 0.0;
+        } else {
+            auto* event = new_event<clap_event_midi_t>();
+            if (!event) return;
+            event->header.size = sizeof(*event);
+            event->header.time = 0;
+            event->header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+            event->header.type = CLAP_EVENT_MIDI;
+            event->port_index = 0;
+            event->data[0] = 0x80;
+            event->data[1] = static_cast<std::uint8_t>(key);
+            event->data[2] = 0;
+        }
+    }
     void run_block() noexcept {
         const auto& plugin_ref = owner_->plugin.plugin();
         const auto* params_ext = owner_->plugin.params();
         const auto frames = static_cast<std::uint32_t>(left_.size());
         event_total_ = 0;
+        host_total_ = 0;
         const bool clear_now = clear_pending_.exchange(false);
         const bool reset_now = reset_pending_.exchange(false);
         if (clear_now || reset_now) {
@@ -551,7 +592,6 @@ private:
         if (clear_now) held_.fill(0);
         for (std::size_t i = 0; i < owner_->params.size(); ++i) {
             if (!pending_present_[i].exchange(false, std::memory_order_acquire)) continue;
-            if (event_total_ >= event_slots_.size()) break;
             const auto& param = owner_->params[i];
             auto* event = new_event<clap_event_param_value_t>();
             if (!event) break;
@@ -569,8 +609,7 @@ private:
         }
         if (reset_now) {
             for (std::uint32_t key = 0; key < 128; ++key)
-                if (held_[key]) { held_[key] = 0; add_note(0, false, key, 0); }
-            for (std::uint32_t key = 0; key < 128; ++key) held_[key] = 0;
+                if (held_[key]) { add_release_note(key); held_[key] = 0; }
         }
         for (const auto& event : events_) {
             if (event.kind == ProcessorEventKind::note) {
@@ -591,6 +630,37 @@ private:
                          static_cast<std::uint8_t>((event.velocity >> 7) & 0x7f));
             } else if (event.kind == ProcessorEventKind::pressure) {
                 add_midi(event.offset, 0xd0, static_cast<std::uint8_t>(event.velocity & 0x7f), 0);
+            }
+        }
+        std::size_t point_index = 0;
+        std::size_t host_index = 0;
+        const auto point_count = context_.parameters.size();
+        while (point_index < point_count || host_index < host_total_) {
+            bool take_point = host_index >= host_total_;
+            if (point_index < point_count && host_index < host_total_) {
+                const auto* header =
+                    reinterpret_cast<const clap_event_header_t*>(host_slots_[host_index].bytes.data());
+                take_point = context_.parameters[point_index].offset <= header->time;
+            }
+            if (take_point) {
+                const auto point = context_.parameters[point_index++];
+                if (point.index >= owner_->params.size() || !std::isfinite(point.value)) continue;
+                const auto& param = owner_->params[point.index];
+                auto* event = new_event<clap_event_param_value_t>();
+                if (!event) break;
+                event->header.size = sizeof(*event);
+                event->header.time = point.offset;
+                event->header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+                event->header.type = CLAP_EVENT_PARAM_VALUE;
+                event->param_id = param.clap_id;
+                event->cookie = param.cookie;
+                event->note_id = -1;
+                event->port_index = -1;
+                event->channel = -1;
+                event->key = -1;
+                event->value = std::clamp(point.value, param.minimum, param.maximum);
+            } else if (!append_slot(host_slots_[host_index++])) {
+                break;
             }
         }
         input_list_.ctx = this;
@@ -674,7 +744,8 @@ private:
     std::array<float*, 2> input_audio_channels_{}, output_audio_channels_{};
     clap_event_transport_t transport_{};
     std::array<EventSlot, max_events> event_slots_{};
-    std::size_t event_total_{};
+    std::array<EventSlot, max_host_events> host_slots_{};
+    std::size_t event_total_{}, host_total_{};
     std::array<std::array<std::uint8_t, 128>, 256> output_events_{};
     std::array<std::uint32_t, 256> output_sizes_{};
     std::uint32_t output_count_{};
