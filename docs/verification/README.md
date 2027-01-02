@@ -49,7 +49,7 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [Sample analysis accuracy](sample-analysis.md) measures notes, keys, tempo and phrase cuts of audio assets on rendered instruments, synthetic singing, drum patterns and mixes for #154.
 
 [Production export verification](windows-production-export.md) records the long-form, native and publication evidence. The [pending owner acceptance inventory](owner-acceptance.md) collects practical checks and build references across increments. [Headless package](headless-package.md) records the packaged `kj-headless`/`kj-script` artifacts, checksums, notices and the four guide examples. [Headless overwrite protection](headless-overwrite.md) records #338 step 2 stage 1: refusal of existing outputs, atomic publication, rerun guide checks and measured Linux glibc requirement.
-[Headless mono and loudness](headless-mono-loudness.md) and [headless loop export](headless-loop.md) record #338 step 2 stages 2 and 3: fold-down, targets with true-peak ceiling, independent meter, WAV loop points and steady-state comparisons.
+[Headless mono and loudness](headless-mono-loudness.md) and [headless loop export](headless-loop.md) record #338 step 2 stages 2 and 3: fold-down, targets with true-peak ceiling, independent meter, WAV loop points and steady-state comparisons. [Headless batch assets](headless-batch.md) records stage 4: versioned descriptions, validation places, manifest and hashes, partial failures, overwrite, bounded jobs and cancellation.
 
 [Retained processor foundation](windows-retained-processors.md) records the first fixture and original admission risks.
 

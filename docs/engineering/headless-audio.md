@@ -83,6 +83,19 @@ Use the WAV loop points in an audio tool, or set the whole file as the loop in a
 Get-ChildItem out\layers | Select-Object Name
 ```
 
+## Many assets from one description
+
+`batch` reads one versioned JSON description (`"version": 1`) and writes every asset plus one manifest. `skills/kj-headless/examples/batch.json` generates an impact, a mono interface sound and a seamless loop in one command. Paths in the description are relative to the current directory. Top-level fields are `version`, required non-empty `assets`, optional `output` (default `.`), optional `manifest` (default `<output>/manifest.json`) and optional `jobs` (default 1, 1 to 64; `--jobs N` overrides).
+
+Each asset names `script`, `fileName` inside `output`, optional `name` (default file stem), `args`, `seed` (default 0, so descriptions repeat deterministically), `fileFormat` (`wav`, `flac`, `ogg`, `mp3`), `format` (`pcm16`, `pcm24`, `float32`), `rate`, `tail`, `dither`, `silenceDb`, `quality`, `bitrateKbps`, `mono`, `loop`, `range` (`[startTick, endTick]`) or `section`, `loudness`, `peak` and `truePeak`. Unknown fields are rejected. The whole description is validated before anything runs, and every problem is reported with its JSON place (`assets[2].fileName`). Each asset starts from an empty project, runs its script in the isolated `kj-script` process, and renders through the shared `WaveExportOptions` contract.
+
+```powershell
+.\kj-headless.exe batch skills\kj-headless\examples\batch.json --jobs 2 --overwrite
+Get-Content out\batch\manifest.json -Raw
+```
+
+The manifest is written atomically, printed to stdout and lists assets in description order: status (`ok`, `partial`, `failed` or `cancelled`), counts, and for each asset its inputs (script and SHA-256, args, actual seed, render options), output file, SHA-256 and bytes, measures, warnings or an error object. One failed asset is reported without hiding the others; stdout and the manifest file have the same JSON document. `--jobs` bounds concurrent asset work; script runs overlap while local exports still follow the one-export-per-process budget. Without `--overwrite`, an existing manifest refuses the batch with `conflict` before work starts and an existing asset file fails only that asset with `conflict`, leaving its old bytes untouched; `--overwrite` replaces atomically. Ctrl+C cancels active scripts and exports, removes partial files and still writes the manifest with completed and cancelled statuses. Exit status is 0 when every asset is `ok`, 1 when any asset failed, 130 when cancelled and 2 for wrong command-line usage.
+
 ## Notes for agents
 
 - Inspect the output of `discover-routing` before guessing a device type or parameter. Use `--report` on scripts to see created IDs and the chosen seed; add `--save NAME` to keep a generator in the project and run it later with `saved:NAME`.

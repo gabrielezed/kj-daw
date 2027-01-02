@@ -169,6 +169,14 @@ add_test(NAME headless-loop
 )
 set_tests_properties(headless-loop PROPERTIES LABELS "integration;audio;contract" TIMEOUT 180)
 
+add_test(NAME headless-batch
+    COMMAND "${CMAKE_COMMAND}"
+        "-DKJ=$<TARGET_FILE:kj-headless>"
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/integration/headless-batch.cmake"
+)
+set_tests_properties(headless-batch PROPERTIES LABELS "integration;audio;contract" TIMEOUT 180)
+
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME desktop-text-encoding COMMAND "${Python3_EXECUTABLE}"
@@ -209,6 +217,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME timing-rational-oracle COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/integration/timing_oracle.py" "$<TARGET_FILE:kj-timing-probe>")
     set_tests_properties(timing-rational-oracle PROPERTIES LABELS "unit;audio" TIMEOUT 90)
+
+    add_test(NAME headless-batch-cancel COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/headless_batch_cancel.py" "$<TARGET_FILE:kj-headless>" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(headless-batch-cancel PROPERTIES LABELS "integration;audio" TIMEOUT 120)
 endif()
 
 if(WIN32)

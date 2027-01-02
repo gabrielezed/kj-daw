@@ -137,7 +137,7 @@
 | [ADR-151](0151-extended-native-delay.md) | Extended native delay, schema 3 compatibility and shared modulated delay line | Proposed, implemented, MIX-014 (#333) |
 | [ADR-152](0152-native-modulation-effect.md) | Native chorus/flanger modulation effect on the shared moving delay line | Proposed, implemented, MIX-015 (#334) |
 | [ADR-156](0156-mono-loudness-and-loops.md) | Mono fold-down, loudness/peak targets with true-peak ceiling and seamless loop export in the shared render contract | Proposed, #338 step 2 (mono/targets and loops implemented; batch stage pending) |
-| [ADR-157](0157-batch-asset-description.md) | One versioned JSON description for a batch of generated game assets | Proposed, #338 step 2, implementation follows |
+| [ADR-157](0157-batch-asset-description.md) | One versioned JSON description for a batch of generated game assets | Proposed, #338 step 2 stage 4 implemented |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "output": "out/batch",
+  "assets": [
+    {
+      "name": "impact",
+      "script": "skills/kj-headless/examples/impact.lua",
+      "args": {"pitch": 0},
+      "seed": 101,
+      "fileName": "impact.wav",
+      "tail": "trim",
+      "loudness": -18
+    },
+    {
+      "name": "interface-mono",
+      "script": "skills/kj-headless/examples/interface.lua",
+      "seed": 0,
+      "fileName": "interface-mono.wav",
+      "mono": true,
+      "tail": "trim",
+      "loudness": -24
+    },
+    {
+      "name": "loop",
+      "script": "skills/kj-headless/examples/loop.lua",
+      "seed": 0,
+      "fileName": "loop.wav",
+      "loop": true,
+      "section": "Loop",
+      "tail": "cut",
+      "loudness": -20
+    }
+  ]
+}

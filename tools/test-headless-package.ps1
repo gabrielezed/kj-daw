@@ -100,6 +100,7 @@ try {
             'skills/kj-headless/examples/impact.lua',
             'skills/kj-headless/examples/interface.lua',
             'skills/kj-headless/examples/loop.lua',
+            'skills/kj-headless/examples/batch.json',
             'skills/kj-headless/examples/layered.lua'
         )
         foreach ($file in $required) {
@@ -216,6 +217,22 @@ try {
             Assert-True ([Math]::Abs([double]$monoLoopReport.integratedLufs + 20) -le 0.05 -and $monoLoopReport.loopPassDifference -eq 0 -and $monoLoopReport.loopWarnings.Count -eq 0) "Mono loop target or steadiness failed"
             $hashes['loopMono'] = (Get-FileHash 'out/loop-mono.wav' -Algorithm SHA256).Hash
 
+            # Many assets from one description: ordered manifest, hashes and measures.
+            $batchReport = Invoke-Headless @('batch', 'skills/kj-headless/examples/batch.json', '--jobs', '2', '--overwrite') | ConvertFrom-Json -Depth 64
+            Assert-True ($batchReport.status -eq 'ok' -and $batchReport.counts.total -eq 3 -and $batchReport.counts.ok -eq 3 -and $batchReport.counts.failed -eq 0) "Batch did not succeed: $($batchReport | ConvertTo-Json -Compress -Depth 8)"
+            Assert-True ($batchReport.assets.Count -eq 3) "Batch manifest has the wrong asset count"
+            Assert-True (Test-Path -LiteralPath 'out/batch/manifest.json' -PathType Leaf) "Batch did not write out/batch/manifest.json"
+            foreach ($asset in $batchReport.assets) {
+                Assert-True ($asset.status -eq 'ok' -and $asset.sha256 -match '^[0-9a-f]{64}$') "Bad batch asset entry: $($asset.name)"
+                $batchFile = Join-Path $package ($asset.file.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                Assert-True (Test-Path -LiteralPath $batchFile -PathType Leaf) "Missing batch asset file: $batchFile"
+                $actual = (Get-FileHash -LiteralPath $batchFile -Algorithm SHA256).Hash.ToLowerInvariant()
+                Assert-True ($actual -eq $asset.sha256) "Batch manifest hash does not match $($asset.file)"
+                Assert-True ($asset.measures.frames -gt 0 -and $asset.warnings.Count -eq 0) "Batch measures or warnings are wrong for $($asset.name)"
+                $hashes["batch-$($asset.name)"] = $actual
+            }
+            $hashes['batchManifest'] = (Get-FileHash -LiteralPath 'out/batch/manifest.json' -Algorithm SHA256).Hash
+
             # One layered track: mix and one post-effects file per layer.
             Invoke-Headless @('script', 'work/empty.kj', 'skills/kj-headless/examples/layered.lua', 'work/layered.kj', '--overwrite') | Out-Null
             $mixReport = Invoke-Headless @('render', 'work/layered.kj', 'out/layered.wav', '--stereo', '--tail', 'trim', '--report', '--loudness', '--overwrite') | ConvertFrom-Json -Depth 32
@@ -248,7 +265,7 @@ try {
             }
         }
 
-        Write-Output "PASS package $($roots[0].Name): checksums, notices, version $version, four examples, mono delivery and stereo/mono loop export twice"
+        Write-Output "PASS package $($roots[0].Name): checksums, notices, version $version, four examples, mono delivery, stereo/mono loop export and batch manifest twice"
     } finally {
         Pop-Location
     }

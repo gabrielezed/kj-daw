@@ -149,7 +149,7 @@ target_include_directories(kj_media_services PUBLIC apps/composition/include)
 target_link_libraries(kj_media_services PUBLIC kj_commands kj_persistence PRIVATE kj_audio kj_media)
 kj_configure(kj_media_services)
 
-add_executable(kj-headless apps/headless/main.cpp)
+add_executable(kj-headless apps/headless/main.cpp apps/headless/batch.cpp)
 kj_configure(kj-headless)
 target_compile_definitions(kj-headless PRIVATE KJ_VERSION="${KJ_PRODUCT_VERSION}")
 target_link_libraries(kj-headless PRIVATE kj_api kj_persistence kj_media kj_audio kj_platform kj_application_devices kj_media_services kj_scripting)

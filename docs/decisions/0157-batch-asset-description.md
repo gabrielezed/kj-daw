@@ -43,10 +43,12 @@ truthful record.
   `export_wave`/`WaveExportOptions` contract. Nothing is shared between assets except the immutable device catalog
   and services, so results do not depend on scheduling order.
 - **Bounded parallelism, stable order.** `--jobs` (or `jobs`) runs at most that many assets concurrently with
-  independent worker state and cancellation tokens. Results are stored by description index and the manifest always
-  lists assets and fields in description order, so the same description and seeds produce the same manifest bytes
-  and files regardless of `--jobs`. Unavailable script isolation or a failed asset affects only that asset; the
-  remaining assets still run and appear in the manifest.
+  independent worker state and cancellation tokens. Script isolation and preparation overlap across assets; the
+  shared local export budget allows one export per process ([production export](../engineering/production-export.md)),
+  so `export_wave` calls serialize behind a process mutex while staying bounded. Results are stored by description
+  index and the manifest always lists assets and fields in description order, so the same description and seeds
+  produce the same manifest bytes and files regardless of `--jobs`. Unavailable script isolation or a failed asset
+  affects only that asset; the remaining assets still run and appear in the manifest.
 - **Per-asset errors and exit status.** A script failure, missing section, conflict, I/O error or render error is
   recorded on that asset as `{"code", "message", "stage", ...}` (including the script line and operation when
   known) and does not stop other assets. Exit status is 0 when every asset is `ok`, 1 when any asset failed or an
@@ -87,8 +89,9 @@ truthful record.
 
 - A batch description is a public versioned contract: adding fields requires a new version or a backwards-compatible
   optional field, and `docs/engineering/headless-audio.md` plus the `kj-headless` skill document the schema.
-- Each asset pays for one isolated script process and one export; `--jobs` speeds independent assets but multiplies
-  CPU and memory use, and each export may use its own mix workers. Defaults stay at 1 for predictable resources.
+- Each asset pays for one isolated script process and one export; `--jobs` overlaps script runs and preparation
+  across independent assets but multiplies CPU and memory use, while the export phase stays serialized by the shared
+  one-export-per-process budget. Defaults stay at 1 for predictable resources.
 - Scripts cannot read an existing project or saved script in this version; an asset starts from an empty project.
   A template project or cross-asset dependencies would be a later extension.
 - Hashing reads each published file once; very large files temporarily use file-sized memory in this version.

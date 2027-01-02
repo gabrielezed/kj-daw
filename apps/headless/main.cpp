@@ -24,6 +24,8 @@
 #include <kj/version_export.hpp>
 #include <kj/wave_export.hpp>
 
+#include "batch.hpp"
+
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -60,6 +62,7 @@ constexpr auto usage =
     "kj-headless versions PROJECT | checkpoint PROJECT NAME\n"
     "kj-headless diff PROJECT_A PROJECT_B\n"
     "kj-headless plan PROJECT DESCRIPTION.json [OUTPUT [--overwrite]]\n"
+    "kj-headless batch DESCRIPTION.json [--jobs N] [--overwrite]\n"
     "kj-headless combine BASE OURS THEIRS [--take ENTITY[,ENTITY...]]\n"
     "kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT\n"
     "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
@@ -1219,6 +1222,8 @@ int run(const std::vector<std::string>& args) {
             write_receipt(std::cout, revision, result, false, names);
             std::cout << '\n';
         }
+    } else if (op == "batch") {
+        return batch_command(args, devices);
     } else if (op == "script" && size >= 4) {
         return run_script(args, devices);
     } else if (op == "discover-script" && size == 1) {
