@@ -13,7 +13,23 @@ ctest --preset debug
 
 If multiple toolchain versions match, select one directory explicitly. For MSVC, enter a Visual Studio Developer Shell and select a fresh build directory or user preset. Linux requires a C++20 compiler, Ninja, CMake 3.24+ and git, which applies the Lua patches. The Linux sanitizer preset enables ASan and UBSan. `KJ_CLANG_TIDY=ON` is optional and requires clang-tidy. TSan and native device SDK setup remain platform-specific work.
 
-For a debug session, launch the Debug CLI with the fixture arguments in the [README](../../README.md) and set breakpoints in `Session::prepare` or `read_project`. `RelWithDebInfo` is intended for profiling. Use a user preset to configure per-machine compiler and IDE paths. The current CLI uses the chosen toolchain's shared runtimes if linked dynamically. Packaging, dependency bundling and runtime smoke tests on a clean machine are pending.
+For a debug session, launch the Debug CLI with the fixture arguments in the [README](../../README.md) and set breakpoints in `Session::prepare` or `read_project`. `RelWithDebInfo` is intended for profiling. Use a user preset to configure per-machine compiler and IDE paths. The CLI uses the chosen toolchain's shared runtimes by default.
+
+## Headless package
+
+Headless packages carry `kj-headless`, `kj-script`, the guide `GUIDE.md`, the agent skill `skills/kj-headless`, `VERSION.txt`, `SHA256SUMS.txt`, `LICENSE`, `THIRD_PARTY_NOTICES.md` and dependency notices in `licenses/`. Build with `KJ_STATIC_RUNTIME=ON` so Windows MSVC links the C runtime statically and Linux links libstdc++/libgcc statically. `CMakeLists.txt` copies the notices beside the binary.
+
+```powershell
+cmake -S . -B .local/build/headless-package -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
+  -DKJ_WARNINGS_AS_ERRORS=ON -DBUILD_TESTING=OFF -DKJ_STATIC_RUNTIME=ON
+cmake --build .local/build/headless-package
+./tools/package-headless.ps1 -Headless .local/build/headless-package/bin/kj-headless.exe `
+  -Script .local/build/headless-package/bin/kj-script.exe -Out .local/package -Platform windows-x64
+./tools/test-headless-package.ps1 -Archive .local/package/kj-headless-0.1.0-alpha.6-windows-x64.zip
+```
+
+On Linux use the native compiler (GCC with `-DKJ_STATIC_RUNTIME=ON`), `-Platform linux-x64`, no `.exe` suffix and the `.tar.gz` archive. CI runs build, clean-extraction checksum/license/version checks and the four guide examples for both platforms.
 
 ## Windows desktop
 
