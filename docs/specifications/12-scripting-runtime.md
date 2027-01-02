@@ -102,7 +102,7 @@ Commit replays the recorded commands through `Session::commit` on the control th
 | L2 | Operation parsers read only text records. A record is limited to 1,024 bytes and a note list to 128 notes, while the command itself accepts 8,192 | `note_list` in `modules/api/api.cpp`, `max_bulk_notes` | Let the same registry entry read from text or from typed values |
 | L3 | The registry does not say which created ID is the main result. `sources.duplicate` returns the new notes in `created` and the new source in `createdSources` | `clone_source` in `modules/commands/session.cpp` | Add `creates` to each operation, for example `clip`, and publish it in discovery |
 | L4 | A batch holds at most 1,024 commands | `max_batch` | Make the limit a parameter of the caller. Wire batches keep their limit |
-| L5 | A VST3 type is loaded on the control thread at first use | `load_offered` in `modules/ui/core/LiveSession.cpp` | A run asks the control thread and waits. The wait does not count as script time |
+| L5 | A hosted VST3 or CLAP type is loaded on the control thread at first use | `load_offered` in `modules/ui/core/LiveSession.cpp` | A run asks the control thread and waits. The wait does not count as script time |
 
 L1 to L4 are closed by [ADR-082](../decisions/0082-shared-typed-operations-and-queries.md). L1 to L3 help every client, not only scripts.
 

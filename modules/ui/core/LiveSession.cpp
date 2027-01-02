@@ -386,6 +386,7 @@ ValueMap selection_fields(const WorkspaceState& state, std::size_t most) {
 
 ValueMap offer_fields(const DeviceOffer& offer, const DeviceCatalog& devices) {
     return {{"type", {offer.type}}, {"name", {offer.name}}, {"publisher", {offer.publisher}},
+        {"format", {offer.format}},
         {"kind", {std::string(offer.instrument ? "instrument" : "effect")}}, {"loaded", {DeviceOffers::loaded(devices, offer.type)}}};
 }
 

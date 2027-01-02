@@ -1677,6 +1677,7 @@ void write_device_type(std::ostream& stream, const ListedDevice& device, bool in
         stream << ",\"category\":\"instrument\",\"events\":\"midi-notes\",\"outputs\":"
                << (provider.create_processor ? 2u : provider.outputs) << ",\"available\":true";
     if (!provider.publisher.empty()) stream << ",\"publisher\":" << std::quoted(provider.publisher);
+    if (!provider.format.empty()) stream << ",\"format\":" << std::quoted(provider.format);
     if (!provider.version.empty()) stream << ",\"version\":" << std::quoted(provider.version);
     if (!provider.fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(provider.fingerprint);
     contents();

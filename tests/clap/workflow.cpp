@@ -85,6 +85,8 @@ int verify_clap_workflow(const juce::File& instrument, const juce::File& effect,
         const auto* instrumentProvider = catalog.find(instrumentType);
         const auto* effectProvider = catalog.processor_effect(effectType);
         require(instrumentProvider && effectProvider, "CLAP fixtures were not admitted");
+        require(instrumentProvider->format == "CLAP" && effectProvider->format == "CLAP",
+                "CLAP providers do not expose their format metadata");
         require(instrumentProvider->timed_parameters && effectProvider->timed_parameters,
                 "CLAP providers do not opt in to timed automation points");
         require(instrumentProvider->isolated_processing && effectProvider->isolated_processing,

@@ -172,6 +172,7 @@ struct DeviceOffer {
     std::string type, name, publisher;
     bool instrument{};
     std::string fingerprint{};
+    std::string format{};
 };
 
 // Loading one offered type in two parts: `work` is slow and may run on any thread, then `finish` publishes the

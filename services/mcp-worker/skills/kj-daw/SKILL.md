@@ -28,7 +28,7 @@ If no `kj_*` tool is available, the server is not registered. In Claude Code the
   - `tracks`, `routing` (tracks, groups and the master as channel `0`, with inserts, and each track's audio items with fades, gain, mute, reverse, colour, group, take gain, takes and source `levels`: peak, RMS and the normalize take gain), `production` and `devices` (instruments and parameters)
   - `ordinary_clips` (parent track) and `pattern_placements` together give the whole arrangement. `notes` (parent clip) or `source_notes` (parent source) give the notes. `source_controls` (parent source) gives the pitch bend and controller points.
   - `assets` lists audio files and `resources` lists what tracks use.
-  - `plugins` lists discovered VST3 classes with `type`, `name`, `publisher`, `kind` and `loaded`.
+  - `plugins` lists discovered VST3 and CLAP classes with `type`, `name`, `publisher`, `format`, `kind` and `loaded`. The same class in both formats has distinct `vst3.` and `clap.` types; choose by format when it matters and keep each project's type stable.
   - `automation` lists every automation lane in the project (tracks, then groups, then the master as channel `"0"`), each with `channelId`, `channelKind`, `slotId`, `parameter`, unit and points. Pass `channel` (a track or group ID, `"0"` for the master) to read only that channel's lanes; long sessions should always filter.
   - `timing` converts a project tick to bar, beat, milliseconds and sample frame. `selection` gives what the musician has selected (no base needed).
 - To find one effect or instrument, prefer `kind: inserts` (optional `channel`, and `filter` on type or name) and `kind: instruments` to `routing`, `resources` and `devices`, which return every parameter of every device.
@@ -192,7 +192,7 @@ Native effects for loudness and grit: `kj.compressor` has `style`, automatic rel
 
 The master fader and its volume automation (channel `0`, slot `0`, `gain`) act after the master's effects, the limiter included. Raising them can push the mix over the limiter's ceiling: +3 dB of automation gives peaks up to 3 dB above it. To make a part louder, automate the `gain` of the limiter or the `makeup` of a compressor before it, and keep the master fader at 0 dB or lower. Then check the true peak in a render.
 
-A plug-in type that is discovered but not loaded is loaded by KJ when a preview or commit adds it. Windows runs retained VST3 instruments, effects and original editor windows in processes separate from KJ. Add a plug-in only when the musician asked for it. Plug-in editors and scanning stay in the desktop.
+A plug-in type that is discovered but not loaded is loaded by KJ when a preview or commit adds it. Windows runs retained VST3 and CLAP instruments, effects and original editor windows in processes separate from KJ. Add a plug-in only when the musician asked for it. Plug-in editors and scanning stay in the desktop. A project with a missing plug-in keeps its saved state; renders report the unavailable device instead of substituting another. CLAP supports stereo main ports without sidechains or extra outputs, and has no note expression, MPE, remote controls or thread pool.
 
 ## Playback and audio feedback
 

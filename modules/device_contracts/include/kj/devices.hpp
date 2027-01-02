@@ -664,6 +664,8 @@ struct InstrumentProvider {
     // A retained instrument whose notes do not depend on ProcessorEvent::occurrence. Its held notes go on when another
     // schedule at the same position takes over (ADR-123). Every instrument that is edited in place does this.
     bool keeps_notes{};
+    // Hosted plug-ins name their format for display and discovery; empty for native providers.
+    std::string_view format{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,

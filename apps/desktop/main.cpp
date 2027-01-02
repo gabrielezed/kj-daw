@@ -357,11 +357,11 @@ public:
             for (const auto& entry : external->offers())
                 offers.push_back({entry.type, entry.description.name.toStdString(),
                                   entry.description.manufacturerName.toStdString(), entry.description.isInstrument,
-                                  entry.fingerprint});
+                                  entry.fingerprint, "VST3"});
 #endif
 #ifdef KJ_CLAP_HOST
             for (const auto& entry : clap_external->offers())
-                offers.push_back({entry.type, entry.name, entry.publisher, entry.instrument, entry.fingerprint});
+                offers.push_back({entry.type, entry.name, entry.publisher, entry.instrument, entry.fingerprint, "CLAP"});
 #endif
             return offers;
         };

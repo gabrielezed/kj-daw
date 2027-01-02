@@ -4,7 +4,7 @@
 
 The arrangement has collapsible conductor lanes for tempo and meter with exact transactional editors and keyboard access. Its bars and beat grid follow the project meter. The transport displays elapsed time and active signature and shows one BPM value editable by double-click at the active tempo point. The [timing walkthrough](../engineering/timing-maps.md#desktop-walkthrough) describes the edit scope and source-local piano-roll grid.
 
-The selected track opens an on-demand instrument editor. An admitted external instrument can open its original editor before MIDI content exists. See the [Windows VST3 workflow](../engineering/vst3-instruments.md). The Mixer command opens a collapsible horizontal track strip area and master strip. Gain and pan display editable values, meter levels come from the live signal path, and mouse gestures commit one transaction on release. The arrangement, pattern library and piano roll remain available. [Instrument and mixer walkthrough](../engineering/native-production.md#desktop-walkthrough)
+The selected track opens an on-demand instrument editor. An admitted external instrument can open its original editor before MIDI content exists. See the [Windows VST3 workflow](../engineering/vst3-instruments.md) and [CLAP guide](../engineering/clap-instruments.md). The Mixer command opens a collapsible horizontal track strip area and master strip. Gain and pan display editable values, meter levels come from the live signal path, and mouse gestures commit one transaction on release. The arrangement, pattern library and piano roll remain available. [Instrument and mixer walkthrough](../engineering/native-production.md#desktop-walkthrough)
 
 **Approved direction and proposed full interface contract for REQ-01 and REQ-03.** Show global menu, persistent transport with beat/time, tempo and meter once backed by live state, track headers alongside a shared timeline, and a context editor beneath. The browser and inspector are collapsible. Mixer and device chains have dedicated reachable views. Audio editor, piano roll, step sequencer and automation operate on the selected object. Version history, agent status and optional collapsible agent panel use normal workspace affordances.
 
@@ -21,7 +21,7 @@ Options > Settings (Ctrl+,) opens one window for the preferences of this compute
 | Section | Settings |
 | --- | --- |
 | Audio | System, device, channels, rate and buffer, also from Options > Audio Settings. Choices wait for Apply, because opening a device stops playback. If the device does not open, KJ returns to the previous one and shows the reason. The defaults follow the system's default device. **Play the mix on several cores** is off by default and remembered for this computer. |
-| Plug-ins | Folders searched for VST3 plug-ins, with their state, rescan and scan report, also from Options > Plug-ins. It has no defaults to restore. |
+| Plug-ins | Folders searched for VST3 and CLAP plug-ins, with their state, rescan and scan report, also from Options > Plug-ins. It has no defaults to restore. |
 | Appearance | Theme and workspace layout. Its defaults are the dark theme and the panels of the first start. |
 | Editing | Snap, instrument mode (off at each start) and previews that follow automation. |
 | Projects | Whether KJ starts with a new project (default) or the one used last. Autosave interval, or off. The folder where KJ creates one folder for each project that an agent saves first. |

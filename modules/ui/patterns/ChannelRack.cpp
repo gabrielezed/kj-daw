@@ -133,8 +133,15 @@ void ChannelRack::track_menu(bool rebind) {
         menu.addItem(i + 1, juce::String(track.name) + " / " + juce::String(device_label(state.devices, track.instrument)));
     }
     if (!rebind) {
-        for (const auto* provider : state.devices.instruments()) choices.emplace_back(provider->id, provider->name);
-        for (const auto& offer : state.offers.pending(state.devices, true)) choices.emplace_back(offer.type, offer.name);
+        const auto label = [](std::string_view name, std::string_view format) {
+            auto text = std::string(name);
+            if (!format.empty()) text += "   /   " + std::string(format);
+            return text;
+        };
+        for (const auto* provider : state.devices.instruments())
+            choices.emplace_back(provider->id, label(provider->name, provider->format));
+        for (const auto& offer : state.offers.pending(state.devices, true))
+            choices.emplace_back(offer.type, label(offer.name, offer.format));
         int next = count;
         for (const auto& choice : choices) new_track.addItem(++next, juce::String(choice.second));
         // An instrument that sorts its sounds into groups also offers a track with one sound, and several sounds at once.
