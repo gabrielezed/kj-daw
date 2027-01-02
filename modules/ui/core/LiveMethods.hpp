@@ -191,7 +191,7 @@ inline constexpr struct MethodInfo {
     {"project.save", "project.save", "baseRevision"},
     {"project.save-as", "project.save", "baseRevision \"name\""},
     // ADR-061, ADR-111: the choices of the Render window, in this order and each optional.
-    {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [solo] [wav|flac|ogg|mp3] [quality|bitrateKbps]"},
+    {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [solo] [wav|flac|ogg|mp3] [quality|bitrateKbps] [mono] [lufs target] [peak target] [truePeak ceiling]"},
     // ADR-074, ADR-111: separate files of tracks and groups in one new folder.
     {"export.tracks", "audio.export", "baseRevision \"folder name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] before|after|both [trackOrGroupId,...] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [wav|flac|ogg|mp3] [quality|bitrateKbps]"},
     // ADR-131: whole mixes of several variants in one new folder. Without a list, the suggested ones.
@@ -464,6 +464,22 @@ inline juce::Array<var> method_fields(Method method) {
         fields.addArray({samples, field("dither", "flag", true), tail, silence});
         if (method == export_wav) fields.add(field("solo", "flag", true));
         fields.addArray({file_format, quality, bitrate});
+        if (method == export_wav) {
+            auto mono = field("mono", "flag", true);
+            auto lufs = field("targetLufs", "number", true);
+            lufs.getDynamicObject()->setProperty("minimum", wave_target_min_lufs);
+            lufs.getDynamicObject()->setProperty("maximum", wave_target_max_lufs);
+            lufs.getDynamicObject()->setProperty("prefix", "lufs");
+            auto peak = field("targetPeak", "number", true);
+            peak.getDynamicObject()->setProperty("minimum", wave_target_min_db);
+            peak.getDynamicObject()->setProperty("maximum", wave_target_max_db);
+            peak.getDynamicObject()->setProperty("prefix", "peak");
+            auto true_peak = field("truePeakCeiling", "number", true);
+            true_peak.getDynamicObject()->setProperty("minimum", wave_target_min_db);
+            true_peak.getDynamicObject()->setProperty("maximum", wave_target_max_db);
+            true_peak.getDynamicObject()->setProperty("prefix", "truePeak");
+            fields.addArray({mono, lufs, peak, true_peak});
+        }
         return fields;
     }
     case script_run: {

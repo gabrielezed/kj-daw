@@ -49,7 +49,7 @@ namespace {
 constexpr auto usage =
     "kj-headless --version | discover | discover-production | discover-devices | discover-assets | discover-patterns | discover-routing\n"
     "kj-headless discover-analyzers\n"
-    "kj-headless new OUTPUT NAME\n"
+    "kj-headless new OUTPUT NAME [--overwrite]\n"
     "kj-headless inspect PROJECT | validate PROJECT\n"
     "kj-headless recover PROJECT status|publish|keep-saved\n"
     "kj-headless recover PROJECT copy NEW_OUTPUT\n"
@@ -59,7 +59,7 @@ constexpr auto usage =
     "kj-headless migrate PROJECT NEW_OUTPUT\n"
     "kj-headless versions PROJECT | checkpoint PROJECT NAME\n"
     "kj-headless diff PROJECT_A PROJECT_B\n"
-    "kj-headless plan PROJECT DESCRIPTION.json [OUTPUT]\n"
+    "kj-headless plan PROJECT DESCRIPTION.json [OUTPUT [--overwrite]]\n"
     "kj-headless combine BASE OURS THEIRS [--take ENTITY[,ENTITY...]]\n"
     "kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT\n"
     "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
@@ -84,14 +84,14 @@ constexpr auto usage =
     "kj-headless library-analyze [SOUND_ID] | library-set-tag SOUND_ID kind|sound|class|root|key|tempo [VALUE|none]\n"
     "kj-headless import-audio PROJECT WAV NAME [--report]\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
-    "kj-headless import-midi PROJECT MIDI OUTPUT [--report]\n"
+    "kj-headless import-midi PROJECT MIDI OUTPUT [--report] [--overwrite]\n"
     "kj-headless export-midi PROJECT MIDI\n"
     "kj-headless preview PROJECT BATCH [--report [--short]]\n"
-    "kj-headless apply PROJECT BATCH OUTPUT\n"
-    "kj-headless script PROJECT SCRIPT.lua|saved:NAME OUTPUT [--args JSON] [--seed N] [--save NAME] [--report]\n"
+    "kj-headless apply PROJECT BATCH OUTPUT [--short] [--overwrite]\n"
+    "kj-headless script PROJECT SCRIPT.lua|saved:NAME OUTPUT [--args JSON] [--seed N] [--save NAME] [--report] [--overwrite]\n"
     "kj-headless script PROJECT SCRIPT.lua|saved:NAME --preview [--args JSON] [--seed N] [--save NAME]\n"
     "kj-headless discover-script\n"
-    "kj-headless render PROJECT OUTPUT [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--solo | --only-tracks ID[,ID...]] [--overwrite | --keep-both] [--report [--loudness]]\n"
+    "kj-headless render PROJECT OUTPUT [--stereo | --mono] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--lufs LUFS | --peak DBFS] [--true-peak DBTP] [--loop] [--solo | --only-tracks ID[,ID...]] [--overwrite | --keep-both] [--report [--loudness]]\n"
     "kj-headless render PROJECT FOLDER --stereo --tracks all|ID[,ID...] [--effects before|after|both] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--keep-both] [--report]\n"
     "kj-headless render PROJECT FOLDER --stereo --versions suggested|all|VARIANT_ID[,VARIANT_ID...] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--keep-both] [--solo] [--report [--loudness]]\n"
     "kj-headless render-to-audio PROJECT TRACK|GROUP|master [--before-effects] [--range START_TICK END_TICK | --section NAME] [--items ITEM[,ITEM...]] [--cut-tail] [--rate HZ] [--name NAME] [--asset-only] [--mute-original] [--report]\n"
@@ -144,6 +144,15 @@ std::uint64_t number(const std::string& value) {
     const auto parsed = std::from_chars(value.data(), end, result);
     if (parsed.ec != std::errc{} || parsed.ptr != end)
         throw kj::Error(kj::ErrorCode::invalid, "Expected an unsigned decimal number");
+    return result;
+}
+
+double real_number(const std::string& value) {
+    double result{};
+    const auto* end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, result);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(result))
+        throw kj::Error(kj::ErrorCode::invalid, "Expected a finite decimal number");
     return result;
 }
 
@@ -267,6 +276,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     RenderConfig config;
     WaveExportOptions options;
     bool replace{}, keep_both{}, report{}, set_rate{}, set_file_format{}, set_format{}, set_quality{}, set_bitrate{}, set_tail{}, set_silence{};
+    bool stereo_flag{}, mono_flag{}, set_lufs{}, set_peak{}, set_true_peak{}, loop_flag{};
     std::optional<std::string> section;
     std::optional<TrackExportOptions> tracks;
     std::optional<std::string> versions;
@@ -291,7 +301,18 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
             tracks->after = effects != "before";
             set_effects = true;
         }
-        else if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
+        else if (option == "--stereo" && !stereo_flag) stereo_flag = true;
+        else if (option == "--mono" && !mono_flag) mono_flag = true;
+        else if (option == "--lufs" && !set_lufs && args.size() - index >= 2) {
+            options.target_lufs = real_number(args[++index]);
+            set_lufs = true;
+        } else if (option == "--peak" && !set_peak && args.size() - index >= 2) {
+            options.target_peak = real_number(args[++index]);
+            set_peak = true;
+        } else if (option == "--true-peak" && !set_true_peak && args.size() - index >= 2) {
+            options.true_peak_ceiling = real_number(args[++index]);
+            set_true_peak = true;
+        } else if (option == "--loop" && !loop_flag) loop_flag = true;
         else if (option == "--overwrite" && !replace && !keep_both) replace = true;
         else if (option == "--keep-both" && !replace && !keep_both) keep_both = true;
         else if (option == "--report" && !report) report = true;
@@ -346,6 +367,11 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
         }
     }
     if (section && config.range) throw Error(ErrorCode::invalid, "Choose --range or --section, not both");
+    if (stereo_flag && mono_flag) throw Error(ErrorCode::invalid, "Choose --stereo or --mono, not both");
+    if (loop_flag && !config.range && !section) throw Error(ErrorCode::invalid, "--loop requires --range or --section");
+    options.mono = mono_flag;
+    options.loop = loop_flag;
+    config.production_stereo = stereo_flag || mono_flag;
     if (set_silence && options.tail != WaveTail::trim)
         throw Error(ErrorCode::invalid, "--silence-db requires --tail trim");
     if (set_format && options.format == AudioFileFormat::ogg)
@@ -356,10 +382,18 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     validate_wave_options(options, config.production_stereo, config.sample_rate);
     if (!config.tracks.empty() && tracks) throw Error(ErrorCode::invalid, "Choose --tracks or --only-tracks, not both");
     if (!config.tracks.empty() && options.solo) throw Error(ErrorCode::invalid, "Choose --solo or --only-tracks, not both");
+    if (tracks && mono_flag) throw Error(ErrorCode::invalid, "--mono applies to one mix, not separate tracks");
+    if (tracks && loop_flag) throw Error(ErrorCode::invalid, "--loop applies to one mix, not separate tracks");
+    if (tracks && (has_wave_level_target(options) || options.true_peak_ceiling))
+        throw Error(ErrorCode::invalid, "Level targets apply to one mix, not separate tracks");
     if (tracks && !config.production_stereo) throw Error(ErrorCode::invalid, "--tracks requires --stereo");
     if (tracks && replace) throw Error(ErrorCode::invalid, "--tracks writes a new folder. Use --keep-both instead of --overwrite");
     if (tracks && options.measure) throw Error(ErrorCode::invalid, "--loudness measures one file, not separate tracks");
     if (versions && (tracks || !config.tracks.empty())) throw Error(ErrorCode::invalid, "--versions writes whole mixes, not tracks");
+    if (versions && mono_flag) throw Error(ErrorCode::invalid, "--mono applies to one mix, not versions");
+    if (versions && loop_flag) throw Error(ErrorCode::invalid, "--loop applies to one mix, not versions");
+    if (versions && (has_wave_level_target(options) || options.true_peak_ceiling))
+        throw Error(ErrorCode::invalid, "Level targets apply to one mix, not versions");
     if (versions && !config.production_stereo) throw Error(ErrorCode::invalid, "--versions requires --stereo");
     if (versions && replace) throw Error(ErrorCode::invalid, "--versions writes a new folder. Use --keep-both instead of --overwrite");
     const auto input = path(args[1]);
@@ -406,9 +440,11 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     const auto watch = watch_interrupt([&control] { control.cancel(); });
     const auto result = export_wave(project, config, devices, destination, replace, control, {}, {}, options);
     if (report) {
+        const auto& applied = result.options;
         const auto peak = std::max(result.left_peak, result.right_peak);
+        const bool targeted = has_wave_level_target(applied) || applied.true_peak_ceiling.has_value();
         std::cout << std::setprecision(15)
-                  << "{\"renderer\":\"" << (config.production_stereo ? "native-stereo" : "reference-sine")
+                  << "{\"renderer\":\"" << (applied.mono ? "native-mono" : config.production_stereo ? "native-stereo" : "reference-sine")
                   << "\",\"rendererVersion\":1,\"sampleRate\":" << result.sample_rate
                   << ",\"channels\":" << result.channels << ",\"frames\":" << result.frames
                   << ",\"durationSeconds\":" << static_cast<double>(result.frames) / result.sample_rate
@@ -422,24 +458,42 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
                   << ",\"preClampOverRangeByChannel\":[" << result.left_over_range;
         if (result.channels == 2) std::cout << ',' << result.right_over_range;
         std::cout << ']';
-        if (result.channels == 2) {
-            std::cout << ",\"fileFormat\":\"" << audio_file_format_name(options.format)
-                      << "\",\"format\":\"" << wave_samples_name(options.samples) << '"';
-            if (options.format == AudioFileFormat::ogg)
-                std::cout << ",\"quality\":" << options.quality.value_or(vorbis_quality_default);
-            if (options.format == AudioFileFormat::mp3)
-                std::cout << ",\"bitrateKbps\":" << options.bitrate_kbps.value_or(mp3_bitrate_default_kbps);
-            std::cout << ",\"dither\":" << (options.dither ? "true" : "false")
-                      << ",\"tail\":\"" << wave_tail_name(options.tail) << "\",\"solo\":" << (options.solo ? "true" : "false") << ",\"trimmedFrames\":" << result.trimmed_frames
+        if (config.production_stereo) {
+            std::cout << ",\"fileFormat\":\"" << audio_file_format_name(applied.format)
+                      << "\",\"format\":\"" << wave_samples_name(applied.samples) << '"';
+            if (applied.format == AudioFileFormat::ogg)
+                std::cout << ",\"quality\":" << applied.quality.value_or(vorbis_quality_default);
+            if (applied.format == AudioFileFormat::mp3)
+                std::cout << ",\"bitrateKbps\":" << applied.bitrate_kbps.value_or(mp3_bitrate_default_kbps);
+            std::cout << ",\"dither\":" << (applied.dither ? "true" : "false")
+                      << ",\"tail\":\"" << wave_tail_name(applied.tail) << "\",\"solo\":" << (applied.solo ? "true" : "false") << ",\"trimmedFrames\":" << result.trimmed_frames
                       << ",\"measurementsStage\":\"" << result.measurements_stage
                       << "\",\"peakDbfs\":" << decibels(peak > 0 ? std::optional{20 * std::log10(peak)} : std::nullopt)
                       << ",\"clippedSamples\":" << result.clipped_samples()
                       << ",\"effectTailFrames\":" << result.effect_tail_frames
                       << ",\"effectTailTruncated\":" << (result.effect_tail_truncated ? "true" : "false");
         }
-        if (options.measure)
+        if (applied.measure || targeted)
             std::cout << ",\"truePeakDbtp\":" << decibels(result.true_peak_dbtp)
                       << ",\"integratedLufs\":" << decibels(result.loudness_lufs);
+        if (applied.mono) std::cout << ",\"mono\":true";
+        if (targeted) {
+            if (applied.target_lufs) std::cout << ",\"targetLufs\":" << *applied.target_lufs;
+            if (applied.target_peak) std::cout << ",\"targetPeakDbfs\":" << *applied.target_peak;
+            if (applied.true_peak_ceiling) std::cout << ",\"truePeakCeilingDbtp\":" << *applied.true_peak_ceiling;
+            std::cout << ",\"gainDb\":" << result.gain_db << ",\"targetCapped\":" << (result.target_capped ? "true" : "false");
+        }
+        if (applied.loop) {
+            std::cout << ",\"loop\":true,\"loopFrames\":" << result.loop_frames
+                      << ",\"loopBoundaryStep\":" << result.loop_boundary_step
+                      << ",\"loopPassDifference\":" << result.loop_pass_difference
+                      << ",\"loopWarnings\":[";
+            for (std::size_t index = 0; index < result.loop_warnings.size(); ++index) {
+                if (index) std::cout << ',';
+                std::cout << json_quote(result.loop_warnings[index]);
+            }
+            std::cout << ']';
+        }
         write_external_warnings(warnings);
         std::cout << ",\"fileName\":" << json_quote(utf8(destination.path().filename())) << "}\n";
     }
@@ -707,19 +761,28 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
     std::cout << "}\n";
 }
 
+void save_output_project(const std::filesystem::path& destination, const kj::Project& project, bool overwrite) {
+    kj::save_project(destination, project,
+        overwrite ? kj::ProjectSaveMode::replace_existing : kj::ProjectSaveMode::refuse_existing);
+}
+
 // SCRIPT-001: runs a Lua program on a project. The result goes to a new file, or nowhere for a preview.
 int run_script(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
     using namespace kj;
     script::Request request;
     const bool preview = args[3] == "--preview";
     bool report = preview;
+    bool overwrite = false;
     for (std::size_t i = 4; i < args.size(); ++i) {
         if (args[i] == "--report") report = true;
+        else if (args[i] == "--overwrite" && !overwrite) overwrite = true;
         else if (args[i] == "--args" && i + 1 < args.size()) request.args = read_json(args[++i]);
         else if (args[i] == "--seed" && i + 1 < args.size()) request.seed = static_cast<std::int64_t>(std::min(number(args[++i]), std::uint64_t{INT64_MAX}));
         else if (args[i] == "--save" && i + 1 < args.size()) request.save = args[++i];
-        else throw Error(ErrorCode::format, "Usage: script PROJECT SCRIPT.lua|saved:NAME OUTPUT|--preview [--args JSON] [--seed N] [--save NAME] [--report]");
+        else throw Error(ErrorCode::format, "Usage: script PROJECT SCRIPT.lua|saved:NAME OUTPUT|--preview [--args JSON] [--seed N] [--save NAME] [--report] [--overwrite]");
     }
+    if (preview && overwrite)
+        throw Error(ErrorCode::invalid, "--overwrite requires an output project; --preview writes no file");
     if (!script::isolation_available()) throw Error(ErrorCode::version, "Scripts cannot run on this system yet, because their isolation is not available");
     constexpr std::string_view saved = "saved:";
     const auto source = path(args[1]);
@@ -748,7 +811,7 @@ int run_script(const std::vector<std::string>& args, const kj::DeviceCatalog& de
     const auto& failure = result.outcome.failure;
     if (!failure && !preview) {
         if (!result.commands.empty()) (void)session.commit(base.revision, result.commands, {script::max_created, script::max_commands});
-        save_project(path(args[3]), *session.snapshot().project);
+        save_output_project(path(args[3]), *session.snapshot().project, overwrite);
     }
     if (report) {
         script::write_report(std::cout, result, base.revision);
@@ -827,8 +890,8 @@ int run(const std::vector<std::string>& args) {
             op == "discover-routing" ? Discovery::routing :
             op == "discover-patterns" ? Discovery::patterns :
             op == "discover-assets" ? Discovery::assets : Discovery::timing);
-    } else if (size == 3 && op == "new") {
-        save_project(path(args[1]), Project{args[2], 120'000, 1, {}});
+    } else if (op == "new" && (size == 3 || (size == 4 && args[3] == "--overwrite"))) {
+        save_output_project(path(args[1]), Project{args[2], 120'000, 1, {}}, size == 4);
     } else if (size == 2 && op == "inspect") {
         write_project(std::cout, load_project(path(args[1])));
     } else if (size == 2 && op == "validate") {
@@ -983,7 +1046,13 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 4 && op == "restore-audio") {
         ProjectStorage project(path(args[1]));
         project.restore_asset({number(args[2])}, AssetMedia::import(path(args[3])));
-    } else if (op == "import-midi" && (size == 4 || (size == 5 && args[4] == "--report"))) {
+    } else if (op == "import-midi" && size >= 4 && size <= 6) {
+        bool print_report = false, overwrite = false;
+        for (std::size_t i = 4; i < size; ++i) {
+            if (args[i] == "--report" && !print_report) print_report = true;
+            else if (args[i] == "--overwrite" && !overwrite) overwrite = true;
+            else throw Error(ErrorCode::format, "Usage: import-midi PROJECT MIDI OUTPUT [--report] [--overwrite]");
+        }
         const auto project_path = path(args[1]);
         const auto midi_path = path(args[2]);
         const auto output_path = path(args[3]);
@@ -1004,8 +1073,8 @@ int run(const std::vector<std::string>& args) {
         if (midi_file.bad()) throw Error(ErrorCode::io, "Failed reading MIDI file");
         Session session(load_project(project_path), devices, application_media_services());
         const auto report = import_midi_file(session, midi_bytes);
-        save_project(output_path, *session.snapshot().project);
-        if (size == 5) {
+        save_output_project(output_path, *session.snapshot().project, overwrite);
+        if (print_report) {
             write_midi_import_report(std::cout, report);
             std::cout << '\n';
         }
@@ -1101,8 +1170,18 @@ int run(const std::vector<std::string>& args) {
             throw Error(ErrorCode::conflict, "Migration requires a new output file");
         destination.save(project);
     } else if ((op == "preview" && (size == 3 || (size >= 4 && args[3] == "--report" && (size == 4 || (size == 5 && args[4] == "--short"))))) ||
-               (op == "apply" && (size == 4 || (size == 5 && args[4] == "--short")))) {
-        const auto write_receipt = size == 5 ? write_short_receipt : write_edit_receipt;
+               (op == "apply" && size >= 4 && size <= 6)) {
+        bool short_receipt = false, overwrite = false;
+        if (op == "apply") {
+            for (std::size_t i = 4; i < size; ++i) {
+                if (args[i] == "--short" && !short_receipt) short_receipt = true;
+                else if (args[i] == "--overwrite" && !overwrite) overwrite = true;
+                else throw Error(ErrorCode::format, "Usage: apply PROJECT BATCH OUTPUT [--short] [--overwrite]");
+            }
+        } else {
+            short_receipt = size == 5;
+        }
+        const auto write_receipt = short_receipt ? write_short_receipt : write_edit_receipt;
         Session session(load_project(path(args[1])), devices, application_media_services());
         std::ifstream batch(path(args[2]), std::ios::binary);
         if (!batch) throw Error(ErrorCode::io, "Cannot open edit batch");
@@ -1136,7 +1215,7 @@ int run(const std::vector<std::string>& args) {
                 throw Error(ErrorCode::invalid, "Apply requires a separate output file");
             }
             const auto result = located([&] { return session.commit(revision, commands); });
-            save_project(output, *result.state.project);
+            save_output_project(output, *result.state.project, overwrite);
             write_receipt(std::cout, revision, result, false, names);
             std::cout << '\n';
         }
@@ -1144,7 +1223,7 @@ int run(const std::vector<std::string>& args) {
         return run_script(args, devices);
     } else if (op == "discover-script" && size == 1) {
         script::write_annotations(std::cout);
-    } else if (op == "plan" && (size == 3 || size == 4)) {
+    } else if (op == "plan" && (size == 3 || (size == 4 && args[3] != "--overwrite") || (size == 5 && args[4] == "--overwrite"))) {
         // AGENT-002: the operations that reach the described project; with OUTPUT, one edit that applies them.
         std::ifstream file(path(args[2]), std::ios::binary);
         if (!file) throw Error(ErrorCode::io, "Cannot open the project description");
@@ -1153,14 +1232,14 @@ int run(const std::vector<std::string>& args) {
         document.resize(static_cast<std::size_t>(file.gcount()));
         const auto project = load_project(path(args[1]));
         const auto plan = plan_project(project, document, devices);
-        if (size == 4) {
+        if (size >= 4) {
             const auto output = path(args[3]);
             if (same_file(path(args[1]), output) || same_file(path(args[2]), output))
                 throw Error(ErrorCode::invalid, "A plan requires a separate output file");
             Session session(project, devices, application_media_services());
             const auto commands = plan_commands(plan);
             if (!commands.empty()) (void)session.commit(session.snapshot().revision, commands);
-            save_project(output, *session.snapshot().project);
+            save_output_project(output, *session.snapshot().project, size == 5);
         }
         write_project_plan(std::cout, plan);
         std::cout << '\n';

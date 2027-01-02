@@ -22,7 +22,7 @@ public:
     WaveFileEncoder(StagedFile& file, const WaveExportOptions& options, unsigned rate, std::uint64_t max_frames,
                     std::uint64_t dither_stream, std::size_t flush_bytes)
         : max_frames_(max_frames), use_dither_(options.dither), dither_(dither_stream),
-          writer_(file, options.samples, rate, 2, max_frames, flush_bytes) {}
+          writer_(file, options.samples, rate, options.mono ? 1u : 2u, max_frames, flush_bytes, options.loop) {}
 
     void write(std::span<const float> left, std::span<const float> right, std::stop_token stop) override {
         if (left.empty()) return;
@@ -51,11 +51,11 @@ private:
 class FlacFileEncoder final : public AudioFileEncoder {
 public:
     FlacFileEncoder(StagedFile& file, const WaveExportOptions& options, unsigned rate, std::uint64_t dither_stream)
-        : file_(file), samples_(options.samples), use_dither_(options.dither), dither_(dither_stream),
-          encoder_(FLAC__stream_encoder_new()) {
+        : file_(file), samples_(options.samples), channels_(options.mono ? 1u : 2u), use_dither_(options.dither),
+          dither_(dither_stream), encoder_(FLAC__stream_encoder_new()) {
         if (!encoder_) throw Error(ErrorCode::io, "Cannot allocate FLAC encoder");
         const unsigned bits = samples_ == WaveSamples::pcm16 ? 16u : 24u;
-        bool ok = FLAC__stream_encoder_set_channels(encoder_, 2) &&
+        bool ok = FLAC__stream_encoder_set_channels(encoder_, channels_) &&
                   FLAC__stream_encoder_set_bits_per_sample(encoder_, bits) &&
                   FLAC__stream_encoder_set_sample_rate(encoder_, rate) &&
                   FLAC__stream_encoder_set_compression_level(encoder_, 5) &&
@@ -77,11 +77,12 @@ public:
     void write(std::span<const float> left, std::span<const float> right, std::stop_token stop) override {
         check_audio_stop(stop);
         if (left.empty()) return;
-        pcm_.resize(left.size() * 2);
+        pcm_.resize(left.size() * channels_);
         Dither* d = use_dither_ ? &dither_ : nullptr;
         for (std::size_t i = 0; i < left.size(); ++i) {
-            pcm_[2 * i] = static_cast<FLAC__int32>(quantize_integer_sample(left[i], samples_, d));
-            pcm_[2 * i + 1] = static_cast<FLAC__int32>(quantize_integer_sample(right[i], samples_, d));
+            pcm_[channels_ * i] = static_cast<FLAC__int32>(quantize_integer_sample(left[i], samples_, d));
+            if (channels_ == 2)
+                pcm_[channels_ * i + 1] = static_cast<FLAC__int32>(quantize_integer_sample(right[i], samples_, d));
         }
         if (!FLAC__stream_encoder_process_interleaved(encoder_, pcm_.data(), static_cast<std::uint32_t>(left.size())))
             throw Error(ErrorCode::io, "FLAC encode failed. Check free space and destination access.");
@@ -105,6 +106,7 @@ public:
 private:
     StagedFile& file_;
     WaveSamples samples_;
+    unsigned channels_;
     bool use_dither_;
     Dither dither_;
     FLAC__StreamEncoder* encoder_{};
@@ -147,11 +149,11 @@ private:
 class VorbisFileEncoder final : public AudioFileEncoder {
 public:
     VorbisFileEncoder(StagedFile& file, const WaveExportOptions& options, unsigned rate)
-        : file_(file) {
+        : file_(file), channels_(options.mono ? 1u : 2u) {
         vorbis_info_init(&vi_);
         const int quality = options.quality.value_or(vorbis_quality_default);
         const float q = static_cast<float>(quality) * 0.1f;
-        if (vorbis_encode_init_vbr(&vi_, 2, static_cast<long>(rate), q) != 0) {
+        if (vorbis_encode_init_vbr(&vi_, static_cast<long>(channels_), static_cast<long>(rate), q) != 0) {
             vorbis_info_clear(&vi_);
             throw Error(ErrorCode::invalid, "Unsupported OGG Vorbis sample rate or quality");
         }
@@ -192,7 +194,7 @@ public:
         if (left.empty()) return;
         float** buffer = vorbis_analysis_buffer(&vd_, static_cast<int>(left.size()));
         std::memcpy(buffer[0], left.data(), left.size() * sizeof(float));
-        std::memcpy(buffer[1], right.data(), right.size() * sizeof(float));
+        if (channels_ == 2) std::memcpy(buffer[1], right.data(), right.size() * sizeof(float));
         if (vorbis_analysis_wrote(&vd_, static_cast<int>(left.size())) != 0)
             throw Error(ErrorCode::io, "OGG Vorbis encode failed");
         drain(stop, false);
@@ -219,6 +221,7 @@ public:
 
 private:
     StagedFile& file_;
+    unsigned channels_;
     ogg_stream_state os_{};
     vorbis_info vi_{};
     vorbis_comment vc_{};
@@ -265,16 +268,16 @@ private:
 class Mp3FileEncoder final : public AudioFileEncoder {
 public:
     Mp3FileEncoder(StagedFile& file, const WaveExportOptions& options, unsigned rate)
-        : file_(file), gfp_(lame_init()) {
+        : file_(file), channels_(options.mono ? 1u : 2u), gfp_(lame_init()) {
         if (!gfp_) throw Error(ErrorCode::io, "Cannot allocate MP3 encoder");
         const auto bitrate = options.bitrate_kbps.value_or(mp3_bitrate_default_kbps);
         lame_set_errorf(gfp_, silent_lame_report);
         lame_set_debugf(gfp_, silent_lame_report);
         lame_set_msgf(gfp_, silent_lame_report);
-        lame_set_num_channels(gfp_, 2);
+        lame_set_num_channels(gfp_, static_cast<int>(channels_));
         lame_set_in_samplerate(gfp_, static_cast<int>(rate));
         lame_set_out_samplerate(gfp_, static_cast<int>(rate));
-        lame_set_mode(gfp_, JOINT_STEREO);
+        lame_set_mode(gfp_, channels_ == 1 ? MONO : JOINT_STEREO);
         lame_set_VBR(gfp_, vbr_off);
         lame_set_brate(gfp_, static_cast<int>(bitrate));
         lame_set_quality(gfp_, 2);
@@ -294,7 +297,7 @@ public:
         const std::size_t need = std::max<std::size_t>(8192, left.size() * 5 / 4 + 7200);
         if (buffer_.size() < need) buffer_.resize(need);
         const int written = lame_encode_buffer_ieee_float(
-            gfp_, left.data(), right.data(), static_cast<int>(left.size()),
+            gfp_, left.data(), channels_ == 2 ? right.data() : left.data(), static_cast<int>(left.size()),
             buffer_.data(), static_cast<int>(buffer_.size()));
         if (written < 0) throw Error(ErrorCode::io, "MP3 encode failed");
         if (written > 0 && !file_.stream().write(reinterpret_cast<const char*>(buffer_.data()),
@@ -337,6 +340,7 @@ public:
 
 private:
     StagedFile& file_;
+    unsigned channels_;
     lame_t gfp_{};
     std::vector<unsigned char> buffer_;
     std::uint64_t encoded_{};
@@ -352,9 +356,10 @@ private:
 } // namespace
 
 std::uint64_t estimated_file_bytes(const WaveExportOptions& options, unsigned rate, std::uint64_t frames) {
-    if (options.format == AudioFileFormat::wav) return wave_file_bytes(options.samples, 2, frames);
+    const auto channels = options.mono ? 1u : 2u;
+    if (options.format == AudioFileFormat::wav) return wave_file_bytes(options.samples, channels, frames, options.loop);
     if (options.format == AudioFileFormat::flac) {
-        const auto pcm = std::uint64_t{2} * sample_bytes(options.samples) * frames;
+        const auto pcm = std::uint64_t{channels} * sample_bytes(options.samples) * frames;
         return pcm * 6 / 10 + 4096;
     }
     const auto kbps = options.format == AudioFileFormat::mp3
@@ -366,9 +371,10 @@ std::uint64_t estimated_file_bytes(const WaveExportOptions& options, unsigned ra
 }
 
 std::uint64_t staging_space_bytes(const WaveExportOptions& options, unsigned rate, std::uint64_t frames) {
-    if (options.format == AudioFileFormat::wav) return wave_file_bytes(options.samples, 2, frames);
+    const auto channels = options.mono ? 1u : 2u;
+    if (options.format == AudioFileFormat::wav) return wave_file_bytes(options.samples, channels, frames, options.loop);
     if (options.format == AudioFileFormat::flac)
-        return std::uint64_t{2} * sample_bytes(options.samples) * frames + 65536;
+        return std::uint64_t{channels} * sample_bytes(options.samples) * frames + 65536;
     return estimated_file_bytes(options, rate, frames) * 2 + 65536;
 }
 
@@ -389,9 +395,11 @@ std::unique_ptr<AudioFileEncoder> make_audio_encoder(StagedFile& file, const Wav
 }
 
 BoundedTailSink::BoundedTailSink(std::unique_ptr<AudioFileEncoder> encoder, std::filesystem::path spill_path,
-                                 std::size_t max_mem_frames)
+                                 std::size_t max_mem_frames, unsigned channels)
     : encoder_(std::move(encoder)), spill_path_(std::move(spill_path)),
-      max_mem_frames_(std::max<std::size_t>(playback_block, max_mem_frames)) {}
+      max_mem_frames_(std::max<std::size_t>(playback_block, max_mem_frames)), channels_(channels) {
+    if (channels_ != 1 && channels_ != 2) throw Error(ErrorCode::invalid, "A tail sink takes one or two channels");
+}
 
 BoundedTailSink::~BoundedTailSink() { close_spill(); }
 
@@ -399,10 +407,15 @@ void BoundedTailSink::push(std::span<const float> left, std::span<const float> r
                            std::stop_token stop) {
     check_audio_stop(stop);
     if (left.empty()) return;
+    if (channels_ == 2 && right.size() != left.size())
+        throw Error(ErrorCode::invalid, "A stereo tail sink requires equal channel lengths");
+    const auto right_part = [&](std::size_t from, std::size_t count) {
+        return channels_ == 2 ? right.subspan(from, count) : std::span<const float>{};
+    };
     if (held_frames() > 0 && guaranteed_end > flushed_) flush_up_to(guaranteed_end, stop);
 
     if (held_frames() == 0 && received_ + left.size() <= guaranteed_end) {
-        encoder_->write(left, right, stop);
+        encoder_->write(left, right_part(0, left.size()), stop);
         flushed_ += left.size();
         received_ += left.size();
         return;
@@ -411,14 +424,14 @@ void BoundedTailSink::push(std::span<const float> left, std::span<const float> r
     std::size_t offset = 0;
     if (held_frames() == 0 && received_ < guaranteed_end) {
         const auto direct = static_cast<std::size_t>(std::min<std::uint64_t>(left.size(), guaranteed_end - received_));
-        encoder_->write(left.subspan(0, direct), right.subspan(0, direct), stop);
+        encoder_->write(left.subspan(0, direct), right_part(0, direct), stop);
         flushed_ += direct;
         received_ += direct;
         offset = direct;
     }
 
     if (offset < left.size()) {
-        buffer_frames(left.subspan(offset), right.subspan(offset));
+        buffer_frames(left.subspan(offset), right_part(offset, left.size() - offset));
         received_ += left.size() - offset;
     }
     if (guaranteed_end > flushed_) flush_up_to(guaranteed_end, stop);
@@ -433,7 +446,8 @@ void BoundedTailSink::flush_up_to(std::uint64_t target_frame, std::stop_token st
         check_audio_stop(stop);
         const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>({need, mem_frames(), playback_block}));
         encoder_->write(std::span(mem_left_).subspan(mem_offset_, chunk),
-                        std::span(mem_right_).subspan(mem_offset_, chunk), stop);
+                        channels_ == 2 ? std::span<const float>(mem_right_).subspan(mem_offset_, chunk)
+                                       : std::span<const float>{}, stop);
         mem_offset_ += chunk;
         flushed_ += chunk;
         need -= chunk;
@@ -450,16 +464,17 @@ void BoundedTailSink::flush_up_to(std::uint64_t target_frame, std::stop_token st
         while (need > 0 && spill_frames() > 0) {
             check_audio_stop(stop);
             const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>({need, spill_frames(), playback_block}));
-            const auto byte_offset = static_cast<std::streamoff>(spill_read_frames_ * 2 * sizeof(float));
+            const auto byte_offset = static_cast<std::streamoff>(spill_read_frames_ * channels_ * sizeof(float));
             spill_.seekg(byte_offset, std::ios::beg);
             if (!spill_.read(reinterpret_cast<char*>(interleaved.data()),
-                             static_cast<std::streamsize>(chunk * 2 * sizeof(float))))
+                             static_cast<std::streamsize>(chunk * channels_ * sizeof(float))))
                 throw Error(ErrorCode::io, "Cannot read staged tail hold-back audio");
             for (std::size_t i = 0; i < chunk; ++i) {
-                l[i] = interleaved[2 * i];
-                r[i] = interleaved[2 * i + 1];
+                l[i] = interleaved[channels_ * i];
+                if (channels_ == 2) r[i] = interleaved[2 * i + 1];
             }
-            encoder_->write(std::span(l).first(chunk), std::span(r).first(chunk), stop);
+            encoder_->write(std::span(l).first(chunk),
+                            channels_ == 2 ? std::span<const float>(r).first(chunk) : std::span<const float>{}, stop);
             spill_read_frames_ += chunk;
             flushed_ += chunk;
             need -= chunk;
@@ -483,14 +498,14 @@ void BoundedTailSink::buffer_frames(std::span<const float> left, std::span<const
         // Reclaim consumed prefix if needed so mem_frames() can use the full RAM budget.
         if (mem_offset_ > 0 && mem_left_.size() + left.size() > max_mem_frames_) {
             mem_left_.erase(mem_left_.begin(), mem_left_.begin() + static_cast<std::ptrdiff_t>(mem_offset_));
-            mem_right_.erase(mem_right_.begin(), mem_right_.begin() + static_cast<std::ptrdiff_t>(mem_offset_));
+            if (channels_ == 2) mem_right_.erase(mem_right_.begin(), mem_right_.begin() + static_cast<std::ptrdiff_t>(mem_offset_));
             mem_offset_ = 0;
         }
         const auto room = max_mem_frames_ > mem_frames() ? max_mem_frames_ - static_cast<std::size_t>(mem_frames()) : 0;
         const auto fit = std::min(left.size(), room);
         if (fit > 0) {
             mem_left_.insert(mem_left_.end(), left.begin(), left.begin() + static_cast<std::ptrdiff_t>(fit));
-            mem_right_.insert(mem_right_.end(), right.begin(), right.begin() + static_cast<std::ptrdiff_t>(fit));
+            if (channels_ == 2) mem_right_.insert(mem_right_.end(), right.begin(), right.begin() + static_cast<std::ptrdiff_t>(fit));
             pos = fit;
         }
     }
@@ -503,18 +518,18 @@ void BoundedTailSink::write_spill(std::span<const float> left, std::span<const f
         if (!spill_) throw Error(ErrorCode::io, "Cannot open staged tail hold-back file");
         spill_write_frames_ = spill_read_frames_ = 0;
     }
-    const auto byte_offset = static_cast<std::streamoff>(spill_write_frames_ * 2 * sizeof(float));
+    const auto byte_offset = static_cast<std::streamoff>(spill_write_frames_ * channels_ * sizeof(float));
     spill_.seekp(byte_offset, std::ios::beg);
     std::array<float, playback_block * 2> interleaved{};
     std::size_t pos = 0;
     while (pos < left.size()) {
         const auto chunk = std::min<std::size_t>(left.size() - pos, playback_block);
         for (std::size_t i = 0; i < chunk; ++i) {
-            interleaved[2 * i] = left[pos + i];
-            interleaved[2 * i + 1] = right[pos + i];
+            interleaved[channels_ * i] = left[pos + i];
+            if (channels_ == 2) interleaved[2 * i + 1] = right[pos + i];
         }
         if (!spill_.write(reinterpret_cast<const char*>(interleaved.data()),
-                          static_cast<std::streamsize>(chunk * 2 * sizeof(float))))
+                          static_cast<std::streamsize>(chunk * channels_ * sizeof(float))))
             throw Error(ErrorCode::io, "Cannot write staged tail hold-back audio. Check free space.");
         pos += chunk;
         spill_write_frames_ += chunk;

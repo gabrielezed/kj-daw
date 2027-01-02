@@ -41,7 +41,7 @@ func knownField(f obj) bool {
 		return f["follows"] == editBatch || f["follows"] == importBatch
 	case "document":
 		return f["follows"] == planDocument
-	case "id", "revision", "integer", "offset", "limit", "tick", "string", "digest", "target", "enum", "csv", "ids", "keys", "object", "flag", "text", "u32", "i32", "u64", "automationPoints", "noteList":
+	case "id", "revision", "integer", "number", "offset", "limit", "tick", "string", "digest", "target", "enum", "csv", "ids", "keys", "object", "flag", "text", "u32", "i32", "u64", "automationPoints", "noteList":
 		return true
 	default:
 		return strings.HasSuffix(t, "Id") || strings.HasSuffix(t, "Ids")
@@ -54,6 +54,8 @@ func schema(f obj) obj {
 	switch kind {
 	case "integer", "offset", "limit", "tick", "u32", "i32", "u64":
 		s = typ("integer")
+	case "number":
+		s = typ("number")
 	case "batch":
 		if f["follows"] == importBatch {
 			s = obj{"type": "array", "items": object(obj{"path": str(), "name": str()}, "path", "name"), "description": "Absolute local audio files and the asset name for each. One musician confirmation covers the whole list."}
@@ -107,7 +109,7 @@ func schema(f obj) obj {
 	for _, key := range []string{"minimum", "maximum", "enum", "pattern", "default", "minItems", "maxItems"} {
 		if value, ok := f[key]; ok {
 			if key == "minimum" || key == "maximum" {
-				if s["type"] != "integer" {
+				if s["type"] != "integer" && s["type"] != "number" {
 					continue
 				}
 				if bound, ok := value.(string); ok {
@@ -241,6 +243,7 @@ func argument(f obj, query bool) string {
 }
 
 var integer = regexp.MustCompile("^-?(0|[1-9][0-9]*)$")
+var decimal = regexp.MustCompile("^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$")
 var unsigned = regexp.MustCompile("^(0|[1-9][0-9]*)$")
 var word = regexp.MustCompile("^[a-zA-Z0-9_.-]+$")
 
@@ -369,8 +372,29 @@ func encode(kind string, value any) string {
 		return strings.Join(parts, ",")
 	case kind == "integer" || kind == "tick" || kind == "offset" || kind == "limit" || kind == "u32" || kind == "i32" || kind == "u64":
 		return numeric(value)
+	case kind == "number":
+		if n, ok := value.(json.Number); ok && decimal.MatchString(n.String()) {
+			if _, err := strconv.ParseFloat(n.String(), 64); err == nil {
+				return n.String()
+			}
+		}
 	}
 	return ""
+}
+
+// A field's record words, including an optional leading keyword the live method declares.
+func fieldPart(f obj, value any) string {
+	part := encode(get(f, "type"), value)
+	if part == "" {
+		return ""
+	}
+	if prefix := get(f, "prefix"); prefix != "" {
+		if !word.MatchString(prefix) {
+			return ""
+		}
+		return prefix + " " + part
+	}
+	return part
 }
 
 const maxReceivedLen = 80
@@ -553,6 +577,13 @@ func describeField(f obj) string {
 			return fmt.Sprintf("integer (%v..%v)", minVal, maxVal)
 		}
 		return "integer"
+	case kind == "number":
+		minVal, hasMin := f["minimum"]
+		maxVal, hasMax := f["maximum"]
+		if hasMin && hasMax {
+			return fmt.Sprintf("number (%v..%v)", minVal, maxVal)
+		}
+		return "number"
 	case kind == "batch" && f["follows"] == importBatch:
 		return fmt.Sprintf(`non-empty array of at most %v {"path", "name"} files`, f["maxItems"])
 	case kind == "batch":
@@ -685,7 +716,7 @@ func ordered(operation string, command *int, fields []any, values obj) ([]string
 			}
 			return nil, argError("arguments", command, operation, name, received, describeField(f), reason)
 		}
-		value := encode(get(f, "type"), raw)
+		value := fieldPart(f, raw)
 		if value == "" {
 			return nil, valueError(command, operation, name, f, raw)
 		}

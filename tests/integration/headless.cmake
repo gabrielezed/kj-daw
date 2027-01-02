@@ -575,7 +575,7 @@ execute_process(COMMAND "${KJ}" analyze "${FIXTURES}/copper-coast.kj" --analyzer
 if(status EQUAL 0 OR NOT error MATCHES "^invalid: The stereo analyzer requires a production-stereo render")
     message(FATAL_ERROR "The stereo analyzer must refuse a mono reference render: ${error}")
 endif()
-execute_process(COMMAND "${KJ}" new "${WORK}/legacy.kj" "Forbidden overwrite"
+execute_process(COMMAND "${KJ}" new "${WORK}/legacy.kj" "Forbidden overwrite" --overwrite
     RESULT_VARIABLE status ERROR_VARIABLE error)
 file(SHA256 "${WORK}/legacy.kj" after)
 if(status EQUAL 0 OR NOT error MATCHES "^version:" OR NOT after STREQUAL legacy_sha)
