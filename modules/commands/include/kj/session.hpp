@@ -136,6 +136,9 @@ struct SetTrackGain { TrackId track; int gain; };
 struct SetTrackPan { TrackId track; int pan; };
 struct SetTrackMute { TrackId track; bool mute; };
 struct SetTrackPolarity { TrackId track; bool inverted; };
+// ADR-154: moves the source windows of all plain items of a track in the range so that their sound moves by
+// shiftFrames (positive later, negative earlier) at the recordings' sample rate, without changing the format.
+struct AlignTrackPhase { TrackId track, reference; Tick start, end; int shift_frames{}; };
 struct SetTrackInput { TrackId track; TrackInput input; };
 // Listening state (ADR-073): a batch of only these keeps the revision and adds no undo step.
 struct SetTrackSolo { TrackId track; bool solo; };
@@ -287,7 +290,7 @@ using CommandVariant = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackP
                              AddTempoPoint, EditTempoPoint, MoveTempoPoint, RemoveTempoPoint, SetTempoRamp,
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
                              AssignInstrument, RemoveInstrument, SetDeviceParameter, CheckpointDeviceState, SetTrackGain, SetTrackPan,
-                             SetTrackMute, SetTrackSolo, SetTrackPolarity, SetTrackInput, SetMasterGain, ResetDeviceParameters,
+                             SetTrackMute, SetTrackSolo, SetTrackPolarity, AlignTrackPhase, SetTrackInput, SetMasterGain, ResetDeviceParameters,
                              AdmitAudioAsset, AddLibrarySound, RenameAudioAsset, SetAssetTempo, ClearAssetTempo, RemoveAudioAsset, BindDeviceAudio, ReattachAudioAsset,
                              AddPattern, RenamePattern, ResizePattern, DuplicatePattern, RemovePattern,
                              AddPatternLane, RenamePatternLane, BindPatternLane, ReorderPatternLane, RemovePatternLane,

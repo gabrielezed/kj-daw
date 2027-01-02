@@ -4,7 +4,7 @@ Preserve projects, archives and builds.
 
 ## In flight
 
-- **PLUGIN-002** [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) cover crashes, hangs, checkpoints and audio continuity. Editors, WebView2 under the job limit, physical input, mixed DPI, samplers over 768 MiB.
+- **PLUGIN-002** [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) cover crashes, hangs, checkpoints and audio continuity. Editors, WebView2 job limit, physical input, mixed DPI, samplers over 768 MiB.
 
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and track table ([ADR-056](../decisions/0056-track-table.md)): VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md): owner listening.
@@ -13,12 +13,11 @@ Preserve projects, archives and builds.
 - **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)).
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)): listening, tempo-following lengths.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check chains under load.
-- **MIX-014** [Delay](../engineering/native-delay.md).
-- **MIX-015** [Modulation](../engineering/native-modulation.md).
+- **MIX-013** [phase analysis](../decisions/0153-phase-analysis.md), [Align](../decisions/0154-align-a-track-in-time.md): owner check. **MIX-014** [Delay](../engineering/native-delay.md), **MIX-015** [Modulation](../engineering/native-modulation.md).
 
 - **API-004-EXPORT, TIME-003** (#78, #82, #255): check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), [FLAC/OGG/MP3](../decisions/0111-audio-export-formats.md) in independent players.
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133), [listening, saved scripts](../decisions/0132-scripts-that-listen-and-stay.md): agent use.
-- **CHOP-002, AGENT-003** (#222, #223, #228, #243-#245): owner check with commercial editors.
+- **CHOP-002, AGENT-003** (#222, #223, #228, #243-#245): owner check, commercial editors.
 - **LIBRARY-001** [sample library](../decisions/0115-sample-library.md) (#249): owner check.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 - **ENGINE-002** [CPU load](../decisions/0103-cpu-load-of-devices.md) (#156): owner check.
@@ -43,4 +42,4 @@ Preserve projects, archives and builds.
 
 ## Owner checks still open
 
-Windows listening: Sampler loops, crossfades, slices, VST3 effects and compensation. Workspace: DPI, keyboard and mouse. [Details](../verification/owner-acceptance.md).
+Windows listening: Sampler loops, crossfades, slices, VST3 effects, compensation. Workspace: DPI, keyboard, mouse. [Details](../verification/owner-acceptance.md).

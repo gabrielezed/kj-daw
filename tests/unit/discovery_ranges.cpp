@@ -56,7 +56,7 @@ std::vector<Published> published_operations(const DeviceCatalog& devices) {
 // Where the ends are valid depends on what the project holds: which entities exist, how long the material is, which
 // notes would move. Every other field takes both of its published ends in any project.
 bool depends_on_project(std::string_view name, std::string_view type) {
-    constexpr std::array material{"offset", "frames", "firstBeat", "fadeIn", "fadeOut", "snap", "position", "index", "times", "semitones", "slices", "first", "end", "firstSource", "endSource"};
+    constexpr std::array material{"offset", "frames", "firstBeat", "fadeIn", "fadeOut", "snap", "position", "index", "times", "semitones", "slices", "first", "end", "firstSource", "endSource", "shiftFrames"};
     return type.ends_with("Id") || type == "tick" || std::ranges::find(material, name) != material.end();
 }
 

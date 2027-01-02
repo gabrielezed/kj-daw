@@ -22,7 +22,7 @@ Older profiles stay for older clients. New clients use the widest.
 | `discover-devices` | 46 | 1 |
 | `discover-assets` | 51 | 3 |
 | `discover-patterns` | 66 | 7 |
-| `discover-routing` | 166 | 20 |
+| `discover-routing` | 167 | 20 |
 
 ## Operations in `discover-routing`
 
@@ -48,7 +48,7 @@ An arrow names the entity whose ID is the main result.
 - **scripts**: add → script, append-source, remove, rename, set-arguments, set-results, set-source
 - **sources**: add → source, add-note → note, add-notes → note, duplicate → source, duplicate-notes → note, move-notes, quantize-notes, remove, remove-unused, rename, replace-control-range, replace-notes → note, resize, set-control
 - **tempo**: add-point → tempoPoint, edit-point, move-point, remove-point, set-ramp
-- **tracks**: add → track, add-child → track, add-from-item → track, move, remove, rename, set-audio → audioRegion, set-gain, set-input, set-midi-input, set-midi-output, set-mute, set-pan, set-parent, set-polarity, set-role, set-solo
+- **tracks**: add → track, add-child → track, add-from-item → track, align-phase, move, remove, rename, set-audio → audioRegion, set-gain, set-input, set-midi-input, set-midi-output, set-mute, set-pan, set-parent, set-polarity, set-role, set-solo
 - **variants**: forget-audio, keep-audio, put-away, remove, rename, select, select-sound, send-settings, set-colour, try → variant, try-sound → variant
 
 Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, `markers.list`, `relations.list`, `tracks.connections`, `scripts.list`, `scripts.text`, `scripts.results`, `variants.list`, `variants.parts`, `variants.content`, `variants.sounds`, `variants.sound-content`, `variants.sound-differences`, `patterns.list`, `pattern-lanes.list`, `pattern-placements.list`, `clips.list-ordinary`.
@@ -122,4 +122,4 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 
 ## Desktop actions
 
-The desktop constructs 141 command types; 137 map to registered operations. The [desktop action manifest](../engineering/desktop-actions.md) lists them per source file. Local commands, each a [justified exception](../specifications/05-universal-api.md#full-api-coverage-invariant): `AdmitAudioAsset`, `ReattachAudioAsset`, `CheckpointDeviceState`, `CheckpointInsertState`.
+The desktop constructs 142 command types; 138 map to registered operations. The [desktop action manifest](../engineering/desktop-actions.md) lists them per source file. Local commands, each a [justified exception](../specifications/05-universal-api.md#full-api-coverage-invariant): `AdmitAudioAsset`, `ReattachAudioAsset`, `CheckpointDeviceState`, `CheckpointInsertState`.

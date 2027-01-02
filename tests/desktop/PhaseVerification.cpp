@@ -53,10 +53,15 @@ AudioAsset asset(AudioAssetId id, const char* name, const std::shared_ptr<const 
 }
 
 Project grid_project(std::size_t frames, int mics) {
+    constexpr std::size_t pad = 200, delay = 48;
     const auto source = drums(frames, 195, 11);
-    const auto later = delayed(source, 48, true);
+    std::vector<float> file_a(pad + frames + pad, 0.0f), file_b(pad + delay + frames + pad, 0.0f);
+    std::copy(source.begin(), source.end(), file_a.begin() + pad);
+    for (std::size_t i = 0; i < frames; ++i) file_b[pad + delay + i] = -0.85f * source[i];
     const auto other = drums(frames, 55, 12);
-    auto first = content(source), second = content(later), third = content(other);
+    std::vector<float> file_c(pad + frames + pad, 0.0f);
+    std::copy(other.begin(), other.end(), file_c.begin() + pad);
+    auto first = content(file_a), second = content(file_b), third = content(file_c);
     Project project{"Phase verification", 120'000, 1000, {}};
     project.assets.push_back(asset({1}, "Top", first));
     project.assets.push_back(asset({2}, "Bottom", second));
@@ -76,7 +81,7 @@ Project grid_project(std::size_t frames, int mics) {
         mic.parent = {1};
         mic.output = {1};
         const auto asset_id = static_cast<std::uint64_t>(index % 3 + 1);
-        mic.regions.push_back({{region_id++}, {asset_id}, {0}, 0, static_cast<std::uint64_t>(frames)});
+        mic.regions.push_back({{region_id++}, {asset_id}, {0}, pad, static_cast<std::uint64_t>(frames)});
         project.tracks.push_back(std::move(mic));
     }
     Track scratch;
@@ -202,6 +207,32 @@ int Workspace::verify_phase(const juce::File& folder) {
         need(phase_panel->stale(), "An edit of an analyzed track did not mark the result out of date");
         need(phase_panel->result() == before_edit && phase_panel->job().empty(),
              "An edit started a new analysis by itself");
+
+        // Analyze the edited project, then Align through the public operation and check again.
+        need(phase_panel->startAnalysisForTest(), "Could not start the analysis before aligning");
+        const auto align_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (std::chrono::steady_clock::now() < align_deadline) {
+            live.tick();
+            phase_panel->refreshNow();
+            if (!phase_panel->runningForTest() && phase_panel->result() && !phase_panel->stale()) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        need(phase_panel->result() && !phase_panel->stale(), "The edited project did not analyze");
+        const auto align_before = *state.view.project;
+        phase_panel->pressAlignForTest();
+        phase_panel->refreshNow();
+        need(*state.view.project != align_before, "Align did not change the track");
+        need(state.view.project->tracks[2].regions.front().offset == 248, "Align did not move the offset by -delay");
+        need(phase_panel->stale(), "Align did not mark the result out of date");
+        need(phase_panel->job().empty(), "Align started an analysis by itself");
+        const auto after_align = analyze_phase(*state.view.project, PhaseRequest{{TrackId{2}, TrackId{3}}, TrackId{2},
+            {Tick{0}, Tick{1920}}, state.view.revision, {{TrackId{2}, TrackId{3}}}});
+        need(!after_align.pairs.empty() && !after_align.pairs.front().measurements.empty(), "No measurement after Align");
+        need(std::abs(after_align.pairs.front().measurements.front().heard_delay_frames) <= 1.0,
+             "Alignment did not bring the pair within one frame");
+        state.history(false);
+        phase_panel->refreshNow();
+        need(*state.view.project == align_before, "Undo did not restore the project after Align");
 
         // Cancel stops a running job and leaves the project alone.
         state.replace(grid_project(phase_rate * 6, 8));

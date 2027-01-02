@@ -17,7 +17,7 @@
 
 namespace kj::ui {
 
-// MIX-013 (ADR-153): phase analysis of multi-microphone tracks and the corrections that existing operations offer.
+// MIX-013 (ADR-153): phase analysis of multi-microphone tracks and the two corrections that existing operations offer.
 // The same measurement functions, job and JSON are used by the panel, the live gateway, MCP and kj-headless.
 class PhasePanel final : public juce::Component, private juce::ListBoxModel, private juce::Timer {
 public:
@@ -50,8 +50,10 @@ public:
         invert.onClick = [this] { invertPolarity(); };
         save.setTooltip("Save delay and polarity to an existing relation through relations.measure, only when you press this");
         save.onClick = [this] { saveToRelations(); };
-        for (auto* child : std::array<juce::Component*, 11>{&tracks, &reference, &range, &startTick, &endTick, &mics,
-                                                           &analyze, &cancelButton, &invert, &save, &sections})
+        align.setTooltip("Align the other track to the reference with frame precision through tracks.align-phase, only when you press this");
+        align.onClick = [this] { alignTime(); };
+        for (auto* child : std::array<juce::Component*, 12>{&tracks, &reference, &range, &startTick, &endTick, &mics,
+                                                           &analyze, &cancelButton, &invert, &save, &align, &sections})
             addAndMakeVisible(child);
         sections.setTitle("Section");
         sections.setTextWhenNothingSelected("Choose a section");
@@ -97,6 +99,7 @@ public:
     void quickMicrophonesForTest() { chooseParentMicrophones(); }
     void pressInvertForTest() { invertPolarity(); }
     void pressSaveForTest() { saveToRelations(); }
+    void pressAlignForTest() { alignTime(); }
     bool pressKeyForTest(int keyCode) { return keyPressed(juce::KeyPress(keyCode)); }
     int gridCellForTest() const {
         const auto ids = gridTracks();
@@ -128,7 +131,7 @@ private:
     juce::ComboBox reference, range, sections;
     juce::TextEditor startTick, endTick;
     juce::TextButton mics{"Parent's mics"}, analyze{"Analyze"}, cancelButton{"Cancel"}, invert{"Invert Polarity"},
-        save{"Save to Relations"};
+        save{"Save to Relations"}, align{"Align"};
     std::string jobId;
     unsigned progressPermille{};
     bool jobRunning{};
@@ -310,6 +313,7 @@ private:
         const bool usable = currentClear() && measurement && measurement->clear;
         invert.setEnabled(usable && measurement->heard_inverted);
         save.setEnabled(usable);
+        align.setEnabled(usable && std::llround(measurement->heard_delay_frames) != 0);
         mics.setEnabled(!rows.empty());
         rangeChanged();
     }
@@ -333,6 +337,30 @@ private:
     std::uint64_t referenceSelectedId() const {
         const int id = reference.getSelectedId();
         return id > 0 && static_cast<std::size_t>(id) <= rows.size() ? rows[static_cast<std::size_t>(id - 1)].id.value : 0;
+    }
+    void alignTime() {
+        const auto* pair = currentPair();
+        const auto* found = result();
+        const auto* measurement = chosenMeasurement();
+        if (!pair || !found || !measurement || !measurement->clear || stale() || !apply) return;
+        const auto wanted = -static_cast<int>(std::llround(measurement->heard_delay_frames));
+        if (!wanted) return;
+        auto move = pair->to, refTrack = pair->from;
+        if (move.value == referenceSelectedId()) {
+            move = pair->from;
+            refTrack = pair->to;
+        }
+        const auto before = state.view.revision;
+        try {
+            apply(std::array<Command, 1>{Command{AlignTrackPhase{move, refTrack, found->analysed_range.start,
+                found->analysed_range.end, wanted}}}, before);
+            if (state.view.revision != before && report)
+                report("Aligned by " + juce::String(wanted) + " frames; analyze again to check");
+        } catch (const std::exception& error) {
+            if (report) report(juce::String::fromUTF8(error.what()));
+        }
+        enable();
+        repaint();
     }
     void saveToRelations() {
         const auto* pair = currentPair();
@@ -536,6 +564,8 @@ private:
         invert.setBounds(buttons.removeFromLeft(130));
         buttons.removeFromLeft(4);
         save.setBounds(buttons.removeFromLeft(130));
+        left.removeFromTop(4);
+        align.setBounds(left.removeFromTop(26).removeFromLeft(130));
         statusArea = left;
         bottom.removeFromLeft(12);
         valuesArea = bottom.removeFromTop(std::max(70, std::min(118, bottom.getHeight() / 3)));
@@ -708,6 +738,10 @@ private:
                 lines.push_back("No correction offered: the measurement is not clear (weak match, low clarity, stereo cancellation or silence).");
             else if (measurement->heard_inverted)
                 lines.push_back("Suggested correction: invert polarity on one track. Listen before and after; nothing changes until you press.");
+            if (std::llround(measurement->heard_delay_frames) != 0)
+                lines.push_back("Suggested correction: align the other track by " +
+                                juce::String(static_cast<juce::int64>(std::llround(-measurement->heard_delay_frames))) +
+                                " frames. Preview and listen before and after; nothing changes until you press.");
         }
         auto area = valuesArea.reduced(6, 4);
         for (const auto& line : lines) {
