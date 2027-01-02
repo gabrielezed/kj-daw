@@ -4,7 +4,7 @@ Preserve projects, archives and builds.
 
 ## In flight
 
-- **PLUGIN-002** [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) cover crashes, hangs, checkpoints and audio continuity. Editors, WebView2 under the job limit, physical input, mixed DPI, samplers over 768 MiB.
+- **PLUGIN-002** [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Tests](../verification/windows-vst3-isolation.md) cover crashes, hangs, checkpoints, audio continuity. Editors, WebView2 limits, physical input, mixed DPI, samplers over 768 MiB.
 
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and track table ([ADR-056](../decisions/0056-track-table.md)): VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md): owner listening.
@@ -30,8 +30,9 @@ Preserve projects, archives and builds.
 
 ## Next candidates
 
+- **HEADLESS-001** #338 step 1: [verification](../verification/headless-package.md), owner listening.
 - **HISTORY-006, VARIANT-002** [variants](../specifications/19-variants-and-history.md), [plan](https://github.com/gabrielezed/kj-daw/issues/286): [switch measured](../verification/song-switch.md), [in the session](../decisions/0120-song-switch-in-the-open-session.md).
-- **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56) (VERIFY): agent task passed ([record](../verification/windows-mcp.md)). Next: native consent, owner listening.
+- **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56): agent task passed ([record](../verification/windows-mcp.md)). Next: consent, listening.
 - **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
 - **Fixed bugs** from #124 to #242, [#219](../decisions/0094-a-folder-for-each-new-project.md). Owner checks: alerts, tails, slices, plug-ins (#150), Alt+Tab.
 - **#111** [readable values](../decisions/0078-readable-device-values.md), [presets](../decisions/0079-device-presets.md), [files](../decisions/0080-preset-files.md): vendors.
