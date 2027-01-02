@@ -134,14 +134,14 @@ struct ObjectReader {
     bool present(std::string_view name) const { return raw(name) != nullptr; }
 
     void unknown(std::initializer_list<std::string_view> allowed) const {
-        for (const auto& [name, value] : values) {
+        for (const auto& entry : values) {
             bool known = false;
             for (const auto item : allowed)
-                if (name == item) {
+                if (entry.first == item) {
                     known = true;
                     break;
                 }
-            if (!known) validation.add(child(name), "unknown field");
+            if (!known) validation.add(child(entry.first), "unknown field");
         }
     }
 
@@ -645,6 +645,9 @@ BatchSpec validate_description(const std::string& text, const std::string& descr
 }
 
 struct BatchError {
+    BatchError() = default;
+    BatchError(std::string code_, std::string message_, std::string stage_)
+        : code(std::move(code_)), message(std::move(message_)), stage(std::move(stage_)) {}
     std::string code, message, stage;
     std::string operation, field, expected, received;
     std::int64_t line{};
