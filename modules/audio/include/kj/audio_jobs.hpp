@@ -3,6 +3,7 @@
 #include <kj/analysis.hpp>
 #include <kj/fit.hpp>
 #include <kj/listening.hpp>
+#include <kj/phase.hpp>
 #include <kj/render_limits.hpp>
 #include <kj/sample_analysis.hpp>
 
@@ -81,6 +82,10 @@ struct AudioJobInfo {
     std::shared_ptr<const SignalAnalysis> right_analysis{};
     std::shared_ptr<const std::string> listening{}; // JSON from write_listening, _comparison or _stems.
     std::string_view listening_key{"listening"};      // "listening", "comparison", "stems", "table", "sample" or "fit".
+    std::shared_ptr<const PhaseResult> phase{}; // MIX-013 track phase analysis.
+    bool phase_job{};
+    std::uint64_t phase_revision{};
+    unsigned progress_permille{}; // 0 to 1000 while a job runs and when it finishes.
     std::string compare_render_id{};
     std::optional<SampleSource> sample{}; // Set instead of `render` when the job analyzes an asset.
     std::string error;         // Stable code, empty unless the job failed.
@@ -128,6 +133,8 @@ public:
     // Compares several recordings at one place, rendering the base once (ADR-110).
     AudioJobInfo submit_fit_candidates(std::string owner, std::string id, std::shared_ptr<const Project>, SampleSource source,
                                        FitCandidatesRequest request, ProcessorDomain* domain);
+    // MIX-013 (ADR-153): phase analysis of chosen tracks over a tick range. Reads the recordings without a render.
+    AudioJobInfo submit_phase(std::string owner, std::string id, std::shared_ptr<const Project>, PhaseRequest request);
     // The immutable project a completed render of this owner was made from, to derive stem candidates.
     std::shared_ptr<const Project> render_project(const std::string& owner, const std::string& render_id) const;
     AudioJobInfo status(const std::string& owner, const std::string& id, AudioJobKind kind) const;

@@ -6,6 +6,7 @@
 
 #include <kj/api.hpp>
 #include <kj/asset_media.hpp>
+#include <kj/audio_jobs.hpp>
 #include <kj/media_services.hpp>
 #include <kj/phase.hpp>
 #include <kj/sample_pair.hpp>
@@ -21,6 +22,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace kj {
@@ -526,6 +528,144 @@ TEST_CASE("PHASE-001 punched takes stay separate and gaps carry their reasons", 
         CHECK(item.curve.bands.size() == 31);
         CHECK(item.curve.windows > 0);
     }
+}
+
+TEST_CASE("PHASE-002 the phase job runs off the message thread, reports progress and cancels", "[contract]") {
+    constexpr unsigned rate = 48'000;
+    ProjectWork work;
+    const auto mono = drum(rate * 3, rate, 195, 0.05, 71);
+    auto opposite = delayed(mono, 12.0);
+    for (auto& sample : opposite) sample = -sample;
+    const auto first_asset = work.admit("A", rate, 1, mono);
+    const auto second_asset = work.admit("B", rate, 1, opposite);
+    const auto a = work.edit("tracks.add \"A\"");
+    const auto b = work.edit("tracks.add \"B\"");
+    work.edit("audio-regions.add " + a + " " + std::to_string(first_asset) + " 0 0 " + std::to_string(mono.size()));
+    work.edit("audio-regions.add " + b + " " + std::to_string(second_asset) + " 0 0 " + std::to_string(mono.size()));
+    PhaseRequest request;
+    request.tracks = {TrackId{std::stoull(a)}, TrackId{std::stoull(b)}};
+    request.reference = request.tracks.front();
+    request.range = {Tick{0}, Tick{5760}};
+    request.curves = {{request.tracks[0], request.tracks[1]}};
+    request.revision = work.session.snapshot().revision;
+    const auto before = work.session.snapshot();
+    AudioJobs jobs(test::devices());
+    const auto admitted = jobs.submit_phase("owner", "phase-one", work.session.snapshot().project, request);
+    CHECK(admitted.phase_job);
+    CHECK(admitted.phase_revision == request.revision);
+    AudioJobInfo done;
+    for (int i = 0; i < 3000; ++i) {
+        done = jobs.status("owner", "phase-one", AudioJobKind::analysis);
+        if (done.state != AudioJobState::queued && done.state != AudioJobState::running) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(done.state == AudioJobState::completed);
+    REQUIRE(done.phase);
+    CHECK(done.progress_permille == 1000);
+    const auto direct = analyze_phase(*before.project, request);
+    std::ostringstream first_text, second_text;
+    write_phase_result(first_text, *done.phase);
+    write_phase_result(second_text, direct);
+    CHECK(first_text.str() == second_text.str());
+    const auto text = first_text.str();
+    CHECK(text.find("\"algorithm\":{\"name\":\"track-phase\",\"version\":1}") != std::string::npos);
+    CHECK(text.find("\"levels\":\"recorded\"") != std::string::npos);
+    CHECK(text.find("\"channels\":\"mono-sum\"") != std::string::npos);
+    CHECK(text.find("\"order\":") != std::string::npos);
+    CHECK(text.find("\"curveRequested\":true") != std::string::npos);
+    CHECK(text.find("\"status\":\"needs-correction\"") != std::string::npos);
+    // Other owners cannot see this result; running and cancelling leave the project unchanged.
+    CHECK_THROWS_AS(jobs.status("other", "phase-one", AudioJobKind::analysis), Error);
+    CHECK(work.session.snapshot().revision == before.revision);
+    CHECK(work.session.snapshot().project == before.project);
+
+    const auto cancelled = jobs.submit_phase("owner", "phase-two", work.session.snapshot().project, request);
+    jobs.cancel("owner", cancelled.id, AudioJobKind::analysis);
+    const auto state = jobs.status("owner", cancelled.id, AudioJobKind::analysis);
+    CHECK(state.state == AudioJobState::cancelled);
+    CHECK(work.session.snapshot().project == before.project);
+}
+
+TEST_CASE("PHASE-002 the summary is ordered worst first and higher levels are clear", "[unit][audio]") {
+    constexpr unsigned rate = 48'000;
+    const auto frames = std::size_t{rate} * 2;
+    const auto source = drum(frames, rate, 195, 0.05, 81);
+    auto good = delayed(source, 1.0);
+    auto bad = delayed(source, 480.0);
+    for (auto& sample : bad) sample = -sample;
+    const auto unrelated = drum(frames, rate, 55, 0.05, 82);
+    const auto clean = std::array<PlacedSignal, 4>{placed_mono(source), placed_mono(good), placed_mono(bad),
+                                                   placed_mono(unrelated)};
+    const auto plan = [&](std::size_t first, std::size_t second) {
+        return PhasePairPlan{first, second, {FrameRange{0, frames}}};
+    };
+    const std::array<PhasePairPlan, 3> plans{plan(0, 1), plan(0, 2), plan(0, 3)};
+    const auto summaries = measure_phase_summaries(clean, rate, plans);
+    REQUIRE(summaries.size() == 3);
+    CHECK(summaries[0].clear);
+    CHECK(summaries[1].clear);
+    CHECK(summaries[1].inverted);
+    CHECK_FALSE(summaries[2].clear);
+
+    // Build a project with the same three pairs and check the ordering and status in the JSON result.
+    ProjectWork work;
+    const auto a = work.admit("A", rate, 1, source);
+    const auto b = work.admit("B", rate, 1, good);
+    const auto c = work.admit("C", rate, 1, bad);
+    const auto d = work.admit("D", rate, 1, unrelated);
+    const auto ta = work.edit("tracks.add \"A\"");
+    const auto tb = work.edit("tracks.add \"B\"");
+    const auto tc = work.edit("tracks.add \"C\"");
+    const auto td = work.edit("tracks.add \"D\"");
+    for (const auto& [track, asset] : std::array<std::pair<std::string, std::uint64_t>, 4>{{{ta, a}, {tb, b}, {tc, c}, {td, d}}})
+        work.edit("audio-regions.add " + track + " " + std::to_string(asset) + " 0 0 " + std::to_string(frames));
+    PhaseRequest request;
+    request.tracks = {TrackId{std::stoull(ta)}, TrackId{std::stoull(tb)}, TrackId{std::stoull(tc)}, TrackId{std::stoull(td)}};
+    request.range = {Tick{0}, Tick{3840}};
+    const auto result = analyze_phase(work.project(), request);
+    std::ostringstream text;
+    write_phase_result(text, result);
+    const auto json = text.str();
+    const auto bad_position = json.find("\"from\":\"" + ta + "\",\"to\":\"" + tc + "\"");
+    const auto good_position = json.find("\"from\":\"" + ta + "\",\"to\":\"" + tb + "\"");
+    const auto unrelated_position = json.find("\"from\":\"" + ta + "\",\"to\":\"" + td + "\"");
+    REQUIRE(bad_position != std::string::npos);
+    REQUIRE(good_position != std::string::npos);
+    REQUIRE(unrelated_position != std::string::npos);
+    CHECK(bad_position < good_position);
+    CHECK(good_position < unrelated_position);
+}
+
+TEST_CASE("PHASE-002 stale results follow edits of the analyzed tracks only", "[unit]") {
+    constexpr unsigned rate = 48'000;
+    ProjectWork work;
+    const auto mono = drum(rate, rate, 195, 0.05, 91);
+    const auto first_asset = work.admit("A", rate, 1, mono);
+    const auto second_asset = work.admit("B", rate, 1, mono);
+    const auto a = work.edit("tracks.add \"A\"");
+    const auto b = work.edit("tracks.add \"B\"");
+    const auto c = work.edit("tracks.add \"C\"");
+    (void) c;
+    work.edit("audio-regions.add " + a + " " + std::to_string(first_asset) + " 0 0 " + std::to_string(mono.size()));
+    work.edit("audio-regions.add " + b + " " + std::to_string(second_asset) + " 0 0 " + std::to_string(mono.size()));
+    PhaseRequest request;
+    request.tracks = {TrackId{std::stoull(a)}, TrackId{std::stoull(b)}};
+    request.range = {Tick{0}, Tick{1920}};
+    const auto snapshot = std::make_shared<const Project>(work.project());
+    const auto result = analyze_phase(*snapshot, request);
+    CHECK_FALSE(phase_result_stale(*snapshot, *snapshot, result));
+    const auto solo_edit = work.edit("tracks.set-solo " + a + " 1");
+    (void) solo_edit;
+    CHECK_FALSE(phase_result_stale(work.project(), *snapshot, result));
+    work.edit("tracks.set-gain " + a + " -300");
+    CHECK(phase_result_stale(work.project(), *snapshot, result));
+    const auto after_gain = std::make_shared<const Project>(work.project());
+    const auto again = analyze_phase(*after_gain, request);
+    CHECK_FALSE(phase_result_stale(*after_gain, *after_gain, again));
+    work.edit("tracks.set-gain " + c + " -300");
+    CHECK_FALSE(phase_result_stale(work.project(), *after_gain, again));
+    work.edit("tracks.set-polarity " + b + " 1");
+    CHECK(phase_result_stale(work.project(), *after_gain, again));
 }
 
 TEST_CASE("PHASE-001 stereo cancellation, mixed sample rates, overlaps and the time limit are reported", "[contract]") {

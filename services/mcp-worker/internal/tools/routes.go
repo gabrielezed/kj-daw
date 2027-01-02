@@ -91,6 +91,14 @@ func (c *catalog) definitions() map[string]*definition {
 			d := &definition{description: "Render a track, a group or the master (channel 0) into a new audio asset of this project, to resample it (" + get(m, "permission") + " and project.write). By default it takes the sound after effects, volume and pan, keeps the tail and places the audio on a new track where it was rendered. before_effects takes the instrument and items alone, items hears only those clips and audio items of the track, asset_only adds no track, and mute_original mutes the whole source track, or turns a group's fader down. keep_variant (a variant ID, or 0 for Original), with channel 0 and asset_only, renders the whole song in that version and keeps the audio with it, so that it can be heard later without its plug-ins; ask first, because a song takes tens of megabytes. Solo and the source's own mute are ignored. The project changes once, at the end, in one undo step. Poll kj_audio_job with kind bounce and action status; a completed job holds assetId, trackId and regionId", props: obj{}}
 			d.run = d.ranged(c, m)
 			defs["kj_render_to_audio"] = d
+		case name == "analysis.phase":
+			d := &definition{description: "Analyze phase between chosen tracks over the whole song, a tick range or a named section in one cancellable job, reading the original recordings as placed (before gains, faders, pan and effects; track polarity is included as heard; stereo is summed to mono and marked if its sides cancel). Returns a summary of every pair ordered worst first by lowest predicted sum level from 20 Hz to 20 kHz over clear measurements (unassessable pairs last), delay and polarity as recorded and as heard, reliability strength/clarity/clear, and per-band sum level and coherence only for pairs listed in curves. Results state revision, range, units, algorithm version and every omitted item or gap with its reason. Changes nothing and needs no write permission. Poll kj_audio_job with kind analysis and action status/result/cancel; the completed result holds phase. Pairs with unreliable measurements offer no correction.", props: obj{}}
+			d.run = d.ranged(c, m)
+			defs["kj_analyze_phase"] = d
+		case name == "analysis.phase-latest":
+			d := &definition{description: "Read the latest phase analysis of the open project, whoever started it (startedBy, agent, startedAtUnixMs, finishedAtUnixMs) and its result in phase, or null when none ran yet. Needs audio.analyze; cleared when the project closes or another opens. Never opens another client's jobs.", props: obj{}}
+			d.run = func(ctx context.Context, a obj) (obj, live.Error) { return c.invoke(ctx, m, a, false) }
+			defs["kj_phase_latest"] = d
 		case m["sequence"] == "runtime":
 			controls[suffix] = m
 		case name == "render.submit" || name == "analysis.submit":

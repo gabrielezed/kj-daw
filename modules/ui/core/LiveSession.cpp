@@ -21,6 +21,7 @@
 
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <future>
 #include <set>
@@ -295,6 +296,11 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
         {"state", states[static_cast<std::size_t>(job.state)]}, {"queueMicros", number(job.queue_us)},
         {"runMicros", number(job.run_us)}});
     auto* out = result.getDynamicObject();
+    if (job.phase_job || job.progress_permille) {
+        out->setProperty("progress", static_cast<double>(job.progress_permille) / 1000.0);
+        out->setProperty("progressPermille", int(job.progress_permille));
+    }
+    if (job.phase_job) out->setProperty("phaseRevision", number(job.phase_revision));
     if (!job.error.empty()) {
         auto error = object({{"code", juce::String(job.error)},
             {"message", juce::String::fromUTF8(job.error_message.c_str())}});
@@ -317,6 +323,12 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
         if (job.listening) out->setProperty(juce::String(std::string(job.listening_key)),
                                             juce::JSON::parse(juce::String::fromUTF8(job.listening->c_str())));
     };
+    if (job.phase) {
+        std::ostringstream text;
+        write_phase_result(text, *job.phase);
+        out->setProperty("phase", juce::JSON::parse(juce::String::fromUTF8(text.str().c_str())));
+        return result;
+    }
     if (!job.analysis) {
         listening();
         return result;
@@ -498,6 +510,8 @@ struct LiveSession::Request {
     std::optional<SamplePage> phrases, cuts;
     FitRequest fit;
     FitCandidatesRequest fit_candidates_req;
+    PhaseRequest phase_request;
+    std::string phase_range_kind, phase_section;
     ChannelRenderRequest bounce;
     RenderPlacement placement;
     std::optional<std::string> section; // Named range, resolved against the project that is rendered.
@@ -1070,6 +1084,40 @@ struct LiveSession::Request {
         } else if (method == bounce_status || method == bounce_cancel) {
             audio_id = header.word();
             if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid audio job ID");
+        } else if (method == analysis_phase) {
+            base = header.integer<Revision>();
+            phase_request.tracks = read_tracks(header, phase_max_tracks);
+            phase_request.reference = {header.integer<std::uint64_t>()};
+            phase_range_kind = header.word();
+            if (phase_range_kind == "ticks") {
+                phase_request.range = TickRange{Tick{header.integer<std::int64_t>()}, Tick{header.integer<std::int64_t>()}};
+            } else if (phase_range_kind == "section") {
+                phase_section = header.name();
+            } else if (phase_range_kind != "full") {
+                throw Error(ErrorCode::invalid, "Invalid phase range type");
+            }
+            if (header.more()) {
+                const auto list = header.word();
+                if (list != "-") {
+                    std::istringstream tokens(list);
+                    const auto parse_id = [](std::string_view text) {
+                        std::uint64_t value{};
+                        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+                        if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || !value)
+                            throw Error(ErrorCode::invalid, "Invalid curve track ID");
+                        return TrackId{value};
+                    };
+                    for (std::string token; std::getline(tokens, token, ',');) {
+                        if (phase_request.curves.size() == phase_max_curves)
+                            throw Error(ErrorCode::limit, "Ask for at most " + std::to_string(phase_max_curves) + " curves");
+                        const auto colon = token.find(':');
+                        if (colon == std::string::npos || colon == 0 || colon + 1 >= token.size())
+                            throw Error(ErrorCode::invalid, "A curve is two track IDs joined by a colon");
+                        phase_request.curves.emplace_back(parse_id(std::string_view(token).substr(0, colon)),
+                                                          parse_id(std::string_view(token).substr(colon + 1)));
+                    }
+                }
+            }
         } else if (method == analysis_submit || (method >= render_status && method <= render_release) ||
                    (method >= analysis_status && method <= analysis_release)) {
             audio_id = header.word();
@@ -1278,6 +1326,7 @@ void LiveSession::drop_requests_for(const std::string& owner) {
     // The workspace owns the render. A finished one ignores the stop.
     scripts.drop(owner);
     std::erase_if(bounces, [&](const Bounce& job) { return same_ticket(job.owner, owner) && (job.task->stop.request_stop(), true); });
+    std::erase_if(phase_jobs, [&](const PhaseJob& job) { return same_ticket(job.owner, owner); });
     for (auto* outcomes : {&import_outcomes, &file_outcomes})
         std::erase_if(*outcomes, [&](const RequestOutcome& item) { return same_ticket(item.owner, owner); });
 }
@@ -1354,6 +1403,7 @@ void LiveSession::revoke() {
     if (pairing) remember_loss(pairing->ticket, "revoked");
     grants.clear();
     pairing.reset();
+    phase_jobs.clear();
     drop_requests();
 }
 
@@ -1363,6 +1413,7 @@ void LiveSession::synchronize() {
         audio.clear();
         grants.clear();
         pairing.reset();
+        phase_jobs.clear();
         drop_requests();
         lost.clear();
         home.clear();
@@ -1865,7 +1916,44 @@ std::string LiveSession::receive(std::string bytes, std::uint32_t pid, const pla
     return juce::JSON::toString(reply, true).toStdString();
 }
 
+void LiveSession::service_phase() {
+    for (auto it = phase_jobs.begin(); it != phase_jobs.end();) {
+        try {
+            const auto info = audio.status(it->owner, it->id, AudioJobKind::analysis);
+            if (info.state == AudioJobState::completed) {
+                if (info.phase)
+                    state.shared_phase = SharedPhaseAnalysis{info.phase, it->project, it->label, it->agent,
+                                                              it->startedUnixMs, juce::Time::currentTimeMillis()};
+                it = phase_jobs.erase(it);
+            } else if (info.state == AudioJobState::failed || info.state == AudioJobState::cancelled ||
+                       info.state == AudioJobState::expired) {
+                it = phase_jobs.erase(it);
+            } else ++it;
+        } catch (const Error&) {
+            it = phase_jobs.erase(it);
+        }
+    }
+}
+
+std::string LiveSession::start_phase(std::shared_ptr<const Project> project, PhaseRequest request, std::string startedBy,
+                                     bool agent) {
+    const auto snapshot = project;
+    const auto admitted = audio.submit_phase({}, platform::LocalPipe::random_id(), std::move(project), std::move(request));
+    phase_jobs.push_back({admitted.id, {}, std::move(startedBy), snapshot, juce::Time::currentTimeMillis(), agent});
+    if (phase_jobs.size() > 64) phase_jobs.pop_front();
+    return admitted.id;
+}
+
+void LiveSession::cancel_phase(const std::string& id, const std::string& owner) {
+    audio.cancel(owner, id, AudioJobKind::analysis);
+}
+
+AudioJobInfo LiveSession::phase_status(const std::string& id) const {
+    return audio.status({}, id, AudioJobKind::analysis);
+}
+
 void LiveSession::tick() {
+    service_phase();
     if (!pipe) return;
     std::shared_ptr<Exchange> job;
     {
@@ -1890,6 +1978,7 @@ void LiveSession::tick() {
     advance_import();
     advance_file();
     advance_export();
+    service_phase();
 }
 
 namespace {
@@ -3037,6 +3126,19 @@ juce::var LiveSession::dispatch_bounce(Request& r, Grant& grant) {
 juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
     if (r.method >= bounce_submit) return dispatch_bounce(r, grant);
     const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
+    if (r.method == analysis_phase_latest) {
+        auto result = object({});
+        if (state.shared_phase && state.shared_phase->result) {
+            std::ostringstream text;
+            write_phase_result(text, *state.shared_phase->result);
+            result.getDynamicObject()->setProperty("phase", juce::JSON::parse(juce::String::fromUTF8(text.str().c_str())));
+            result.getDynamicObject()->setProperty("startedBy", juce::String(state.shared_phase->startedBy));
+            result.getDynamicObject()->setProperty("agent", state.shared_phase->agent);
+            result.getDynamicObject()->setProperty("startedAtUnixMs", number(static_cast<std::uint64_t>(state.shared_phase->startedAtUnixMs)));
+            result.getDynamicObject()->setProperty("finishedAtUnixMs", number(static_cast<std::uint64_t>(state.shared_phase->finishedAtUnixMs)));
+        }
+        return reply(result);
+    }
     if (r.method == audio_discover)
         return reply(object({{"audioVersion", 1}, {"methods", methods_for(grant.scopes, audio_discover)},
             {"renderProfiles", render_profiles()},
@@ -3057,7 +3159,8 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
     const auto& owner = grant.client.ticket;
     const auto kind = r.method < analysis_submit ? AudioJobKind::render : AudioJobKind::analysis;
     if (r.method == render_submit || r.method == analysis_submit || r.method == analysis_tracks ||
-        r.method == analysis_asset || r.method == analysis_fit || r.method == analysis_fit_candidates) {
+        r.method == analysis_asset || r.method == analysis_fit || r.method == analysis_fit_candidates ||
+        r.method == analysis_phase) {
         if (r.candidate && !(grant.scopes & project_write))
             throw missing_scope("project.write", grant.scopes, "Candidate validation requires project.write");
         if ((!r.stem_tracks.empty() || r.method == analysis_tracks) && !(grant.scopes & audio_render_scope))
@@ -3141,6 +3244,21 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
                 admitted = audio.submit_fit_candidates(owner, platform::LocalPipe::random_id(), state.view.project,
                                                        {session_id, r.base, {}}, r.fit_candidates_req, &transport.domain());
+            } else if (r.method == analysis_phase) {
+                if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+                auto request = r.phase_request;
+                request.revision = r.base;
+                if (r.phase_range_kind == "full") {
+                    const auto extent = playback_extent(*state.view.project);
+                    if (extent.value <= 0) throw Error(ErrorCode::invalid, "The project has no audio or music to analyze");
+                    request.range = {Tick{0}, extent};
+                } else if (r.phase_range_kind == "section") {
+                    request.range = section_range(*state.view.project, r.phase_section);
+                }
+                admitted = audio.submit_phase(owner, platform::LocalPipe::random_id(), state.view.project, std::move(request));
+                phase_jobs.push_back({admitted.id, owner, grant.client.label, state.view.project,
+                                      juce::Time::currentTimeMillis(), true});
+                if (phase_jobs.size() > 64) phase_jobs.pop_front();
             } else {
                 auto listening = r.listening;
                 auto config = r.analysis_config;

@@ -151,6 +151,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME a-cappella-workflow COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/integration/a_cappella.py" "$<TARGET_FILE:kj-headless>")
     set_tests_properties(a-cappella-workflow PROPERTIES LABELS "audio;integration" TIMEOUT 600 COST 80)
+    add_test(NAME phase-workflow COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/phase_workflow.py" "$<TARGET_FILE:kj-headless>")
+    set_tests_properties(phase-workflow PROPERTIES LABELS "audio;integration" TIMEOUT 120)
     add_executable(kj-export-probe integration/export_probe.cpp)
     kj_configure(kj-export-probe)
     target_link_libraries(kj-export-probe PRIVATE kj_audio kj_persistence kj_platform kj_application_devices Threads::Threads)

@@ -36,6 +36,8 @@ struct JobWork {
     std::shared_ptr<const SignalAnalysis> analysis;
     std::shared_ptr<const SignalAnalysis> right_analysis;
     std::shared_ptr<const std::string> listening;
+    std::shared_ptr<const PhaseResult> phase;
+    std::atomic<unsigned>* progress{};
     // The rendered project and its configuration, for bar segments and stems.
     std::shared_ptr<const Project> project;
     RenderConfig config{};
@@ -46,6 +48,7 @@ struct Job {
     AudioJobInfo info;
     std::stop_source stop;
     Clock::time_point admitted{Clock::now()}, expires{admitted + AudioJobs::lifetime};
+    std::shared_ptr<std::atomic<unsigned>> progress{std::make_shared<std::atomic<unsigned>>(0)};
     JobWork work;
 
     void cancel() {
@@ -54,6 +57,7 @@ struct Job {
         info.analysis.reset();
         info.right_analysis.reset();
         info.listening.reset();
+        info.phase.reset();
         info.render.reset();
     }
 };
@@ -131,6 +135,7 @@ struct AudioJobs::Impl {
             job->info.state = AudioJobState::running;
             job->info.queue_us = elapsed(job->admitted, start);
             running = true;
+            job->work.progress = job->progress.get();
             auto work = std::move(job->work);
             const auto stop = job->stop.get_token();
             lock.unlock();
@@ -181,10 +186,16 @@ struct AudioJobs::Impl {
                     job->info.analysis = std::move(work.analysis);
                     job->info.right_analysis = std::move(work.right_analysis);
                     job->info.listening = std::move(work.listening);
+                    job->info.phase = std::move(work.phase);
                     job->work.signal = std::move(work.signal);
                     job->work.project = std::move(work.project);
                     job->work.config = work.config;
                     job->work.reservation = std::move(work.reservation);
+                    if (job->info.phase_job) job->progress->store(1000, std::memory_order_relaxed);
+                }
+                if (job->info.phase_job) {
+                    if (outcome == AudioJobState::completed) job->info.progress_permille = 1000;
+                    else job->info.progress_permille = job->progress->load(std::memory_order_relaxed);
                 }
                 job->expires = published + lifetime;
             }
@@ -481,6 +492,28 @@ AudioJobInfo AudioJobs::submit_fit_candidates(std::string owner, std::string id,
     return impl_->enqueue(std::move(job));
 }
 
+AudioJobInfo AudioJobs::submit_phase(std::string owner, std::string id, std::shared_ptr<const Project> project,
+                                    PhaseRequest request) {
+    if (!project) throw Error(ErrorCode::invalid, "Invalid phase source");
+    validate_phase_request(*project, request);
+    std::scoped_lock lock(impl_->mutex);
+    impl_->check();
+    auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
+    job.info.phase_job = true;
+    job.info.phase_revision = request.revision;
+    job.work.project = project;
+    job.work.process = [snapshot = std::move(project), request = std::move(request)](JobWork& work, std::stop_token stop) {
+        const auto update = [&](double fraction) {
+            if (work.progress)
+                work.progress->store(static_cast<unsigned>(std::lround(std::clamp(fraction, 0.0, 1.0) * 1000.0)),
+                                     std::memory_order_relaxed);
+        };
+        auto result = analyze_phase(*snapshot, request, stop, update);
+        work.phase = std::make_shared<const PhaseResult>(std::move(result));
+    };
+    return impl_->enqueue(std::move(job));
+}
+
 std::shared_ptr<const Project> AudioJobs::render_project(const std::string& owner, const std::string& render_id) const {
     std::scoped_lock lock(impl_->mutex);
     const auto& input = **impl_->find(owner, render_id, AudioJobKind::render);
@@ -490,14 +523,23 @@ std::shared_ptr<const Project> AudioJobs::render_project(const std::string& owne
 
 AudioJobInfo AudioJobs::status(const std::string& owner, const std::string& id, AudioJobKind kind) const {
     std::scoped_lock lock(impl_->mutex);
-    return (*impl_->find(owner, id, kind))->info;
+    const auto& job = **impl_->find(owner, id, kind);
+    auto info = job.info;
+    if (info.phase_job && (info.state == AudioJobState::queued || info.state == AudioJobState::running))
+        info.progress_permille = job.progress->load(std::memory_order_relaxed);
+    return info;
 }
 
 std::vector<AudioJobInfo> AudioJobs::list(const std::string& owner, AudioJobKind kind) const {
     std::scoped_lock lock(impl_->mutex);
     std::vector<AudioJobInfo> result;
-    for (const auto& job : impl_->jobs)
-        if (job->owner == owner && job->info.kind == kind) result.push_back(job->info);
+    for (const auto& job : impl_->jobs) {
+        if (job->owner != owner || job->info.kind != kind) continue;
+        auto info = job->info;
+        if (info.phase_job && (info.state == AudioJobState::queued || info.state == AudioJobState::running))
+            info.progress_permille = job->progress->load(std::memory_order_relaxed);
+        result.push_back(std::move(info));
+    }
     return result;
 }
 
