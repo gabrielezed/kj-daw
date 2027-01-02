@@ -136,7 +136,7 @@ struct ObjectReader {
     void unknown(std::initializer_list<std::string_view> allowed) const {
         for (const auto& entry : values) {
             bool known = false;
-            for (const auto item : allowed)
+            for (const auto& item : allowed)
                 if (entry.first == item) {
                     known = true;
                     break;
@@ -369,7 +369,8 @@ AssetSpec parse_asset(const Value& item, std::size_t index, Validation& validati
     }
     if (reader.present("rate")) {
         if (auto rate = reader.integer("rate")) {
-            if (*rate < render_min_rate || *rate > render_max_rate)
+            if (*rate < static_cast<std::int64_t>(render_min_rate) ||
+                *rate > static_cast<std::int64_t>(render_max_rate))
                 validation.add(reader.child("rate"), "expected an integer from 8000 to 192000");
             else
                 asset.rate = static_cast<unsigned>(*rate);
@@ -499,7 +500,7 @@ AssetSpec parse_asset(const Value& item, std::size_t index, Validation& validati
             validation.add(reader.child("dither"), "dither applies to 16-bit and 24-bit WAV and FLAC files only");
         if (asset.options.quality)
             validation.add(reader.child("quality"), "quality applies to OGG Vorbis only (0 to 10)");
-        if (asset.rate != 44'100 && asset.rate != 48'000)
+        if (asset.rate != 44'100u && asset.rate != 48'000u)
             validation.add(reader.child("rate"), "MP3 supports 44100 and 48000 Hz only");
     }
     if (silence_set && asset.options.tail != WaveTail::trim)
