@@ -232,7 +232,8 @@ int verify_clap_editor(const juce::File& instrument, const juce::File& effect, j
             clap::Host host(devices);
             const auto type = host.admit(instrumentScan.front());
             const auto* provider = devices.find(type);
-            require(provider != nullptr && host.has_editor(provider), "CLAP instrument editor was not advertised");
+            require(provider != nullptr && provider->format == "CLAP" && host.has_editor(provider),
+                    "CLAP instrument editor or format metadata was not advertised");
             Recorder recorder;
             const auto sink = recorder.sink();
             auto session = host.open_editor(devices.defaults(type), main.hwnd,

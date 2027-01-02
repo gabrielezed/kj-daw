@@ -38,7 +38,7 @@ struct FolderWords {
     const char* rescan_help;
     const char *extra, *extra_help; // The third button.
 };
-inline constexpr FolderWords plugin_folder_words{"Plug-in folders", "Plug-in folder status", "plug-in", "plug-ins", "VST3 plug-ins",
+inline constexpr FolderWords plugin_folder_words{"Plug-in folders", "Plug-in folder status", "plug-in", "plug-ins", "plug-ins",
     "Standard location", "Not on this computer", "Scan every plug-in again, also those that did not change",
     "Scan Report", "Show the plug-ins that were rejected or could not load, and why"};
 inline constexpr FolderWords sample_folder_words{"Sample folders", "Sample folder status", "sound", "sounds", "sounds",

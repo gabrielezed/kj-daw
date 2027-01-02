@@ -4158,7 +4158,7 @@ void Workspace::show_settings(const juce::String& section) {
     pages.push_back(std::make_unique<AudioSettings>(theme, transport, [this] { remember_audio_device(); }, [this] { store_input_timing(); },
         [this] { return transport.multicore_enabled(); }, [this](bool value) { set_multicore_playback(value); }));
     if (plugin_host.folders.list) {
-        auto page = std::make_unique<FolderSettings>(theme, "Plug-ins", "vst vst3 report", plugin_host.folders, plugin_folder_words);
+        auto page = std::make_unique<FolderSettings>(theme, "Plug-ins", "plug-in report", plugin_host.folders, plugin_folder_words);
         page->folders.rescan = [this] { rescan_project_plugins(); };
         page->folders.extra = plugin_host.show_report;
         pages.push_back(std::move(page));

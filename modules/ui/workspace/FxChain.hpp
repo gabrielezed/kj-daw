@@ -373,13 +373,16 @@ private:
         const auto statics = state.devices.effects();
         // Loaded plug-in effects first, then discovered ones that load when chosen.
         std::vector<std::pair<std::string, juce::String>> plugins;
-        const auto label = [](std::string_view name, std::string_view publisher) {
-            return juce::String(std::string(name)) +
-                   (publisher.empty() ? juce::String() : "   /   " + juce::String(std::string(publisher)));
+        const auto label = [](std::string_view name, std::string_view publisher, std::string_view format) {
+            auto text = juce::String(std::string(name)) +
+                        (publisher.empty() ? juce::String() : "   /   " + juce::String(std::string(publisher)));
+            if (!format.empty()) text << "   /   " << juce::String(std::string(format));
+            return text;
         };
-        for (const auto* p : state.devices.processor_effects()) plugins.emplace_back(p->id, label(p->name, p->publisher));
+        for (const auto* p : state.devices.processor_effects())
+            plugins.emplace_back(p->id, label(p->name, p->publisher, p->format));
         for (const auto& offer : state.offers.pending(state.devices, false))
-            plugins.emplace_back(offer.type, label(offer.name, offer.publisher));
+            plugins.emplace_back(offer.type, label(offer.name, offer.publisher, offer.format));
         std::ranges::stable_sort(plugins, [](const auto& a, const auto& b) {
             return a.second.compareIgnoreCase(b.second) < 0;
         });

@@ -12,7 +12,7 @@ Structural validation is independent of installed implementations. The catalog r
 
 ## Control and audio lifecycle
 
-The desktop and CLI receive catalogs from their composition roots. Static native descriptors retain their existing lifetimes. Admitted runtime registrations append immutable owned descriptors. Each catalog copy pins the view and storage seen by a preparation or job. No project file, transaction, API tool or device ID installs code. Providers are explicitly trusted native C++ modules or locally admitted adapter registrations. A provider with an opaque configuration can supply its initial state and opt into sparse overrides. [Windows VST3 contract](vst3-instruments.md)
+The desktop and CLI receive catalogs from their composition roots. Static native descriptors retain their existing lifetimes. Admitted runtime registrations append immutable owned descriptors. Each catalog copy pins the view and storage seen by a preparation or job. No project file, transaction, API tool or device ID installs code. Providers are explicitly trusted native C++ modules or locally admitted adapter registrations. A provider with an opaque configuration can supply its initial state and opt into sparse overrides. [Windows VST3 contract](vst3-instruments.md) and [CLAP contract](clap-instruments.md)
 
 The engine resolves and prepares instruments outside the callback. A provider receives sample rate, pitch, velocity and held frames and returns a prepared operation with a declared total frame count. The host supplies the exact TIME-001 note start and end, enforces each device's declared tail bound, and admits at most 64 concurrent occurrences. Playback and local production export support 262,144 sounding occurrences in the prepared schedule. Retained analysis jobs keep the 8,192-occurrence bound. The existing tail default is two seconds and the maximum opt-in is 120 seconds. Cancellation remains checked around offline preparation and blocks. The mixer invokes a provider operation once per intersecting voice and block, with blocks bounded to 256 frames in the production path. Providers add to the supplied mono span at an absolute occurrence offset. They may keep immutable prepared resources and bounded working state inside a block. Seek, replacement and excerpts reconstruct from that offset. A future retained track processor must define preparation, reset, reconstruction and independently owned mutable runtime state before joining this path.
 
@@ -49,7 +49,7 @@ Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.m
 | --- | --- | --- |
 | Stable identifier | `id`, unique per provider and schema | Met |
 | Human-readable name | `label` | Met |
-| Semantics | `description`, plus `group` and `binding` hints and the `note` unit ([ADR-039](../decisions/0039-device-parameter-semantics.md)) | Met for native providers; hosted VST3 parameters have no description |
+| Semantics | `description`, plus `group` and `binding` hints and the `note` unit ([ADR-039](../decisions/0039-device-parameter-semantics.md)) | Met for native providers; hosted VST3 and CLAP parameters have no description |
 | Data type | `type`: boolean, integer, continuous, choice | Met |
 | Current value | `devices.tracks` and `resources.tracks` instrument state; `routing.list` processor insert state | Met |
 | Default value | `default` | Met |

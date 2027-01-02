@@ -199,13 +199,18 @@ public:
             offered = std::move(pending);
             type.clear(juce::dontSendNotification);
             item_count = 0;
+            const auto label = [](std::string_view name, std::string_view format) {
+                auto text = juce::String(std::string(name));
+                if (!format.empty()) text << "   /   " << juce::String(std::string(format));
+                return text;
+            };
             type.addItem("None (audio only)", audio_only_item);
             type.addSeparator();
             for (const auto* entry : available)
-                type.addItem(juce::String(std::string(entry->name)), ++item_count);
+                type.addItem(label(entry->name, entry->format), ++item_count);
             if (!offered.empty()) type.addSectionHeading("Plug-ins, load when chosen");
             for (const auto& offer : offered)
-                type.addItem(juce::String(offer.name), ++item_count);
+                type.addItem(label(offer.name, offer.format), ++item_count);
         }
         const auto& tracks = state.view.project->tracks;
         const auto found = std::ranges::find(tracks, track, &Track::id);

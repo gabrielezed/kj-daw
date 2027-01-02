@@ -41,7 +41,7 @@ Runtime side effects use a request sequence separate from musical writes. Per gr
 
 ## Device hosting v1
 
-The hello and discovery metadata advertise `hostingVersion: 1`. With `project.read` the current `session.describe`, `resources.tracks`, `routing.list` and `plugins.list` replies carry that flag and a top-level `hosting` array. It covers the live schedule independently of page boundaries. Historical snapshots never borrow current health. Read again even at the same revision. A bypassed or inactive insert has no running instance. The array excludes offline processors, transient auditions and editor windows. Windows VST3 processors report `isolated`. See the independent editor read below.
+The hello and discovery metadata advertise `hostingVersion: 1`. With `project.read` the current `session.describe`, `resources.tracks`, `routing.list` and `plugins.list` replies carry that flag and a top-level `hosting` array. It covers the live schedule independently of page boundaries. Historical snapshots never borrow current health. Read again even at the same revision. A bypassed or inactive insert has no running instance. The array excludes offline processors, transient auditions and editor windows. Windows VST3 and CLAP processors report `isolated`. See the independent editor read below.
 
 | Field | Meaning |
 | --- | --- |

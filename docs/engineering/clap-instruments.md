@@ -1,0 +1,63 @@
+# Windows CLAP instruments and effects
+
+The Windows x64 desktop hosts CLAP 1.2.11 instruments and effects beside native devices and VST3 ([ADR-155](../decisions/0155-clap-plugin-hosting.md)). At startup and after **Rescan Plug-ins** or a folder edit it searches the standard CLAP locations and added folders in the background, and the status bar shows progress and the result. Menus list found plug-ins with their format beside the native devices; choose one to load it on first use. **Track Instrument** assigns an instrument, the FX chain adds an effect, and the editor LED opens the original window. Playback, parameters, automation, presets, labels, undo, save/reopen and rendering use the same generic device surface as VST3. No project format change is needed.
+
+## Discovery and folders
+
+Standard locations are `%COMMONPROGRAMFILES%\CLAP`, `%LOCALAPPDATA%\Programs\Common\CLAP` and directories in `CLAP_PATH`; **Options > Plug-ins > Plug-in Folders** adds musician folders. Each `.clap` module is a single Windows x64 DLL. The shared folder file `plugin-folders.xml` keeps a `format` column (`VST3` or `CLAP`) so each adapter edits only its own rows and preserves the other format's rows.
+
+Scanning runs in a constrained `--scan-clap-child` process with the shared job limits: one process, 768 MiB private commit, a 12-second module deadline, a 128 KiB result limit and cancellation. Discovery reads shallow metadata and never loads a class into KJ. The `clap-library-v1.xml` cache records a module's path, size, modification time and either its admitted/refused classes with the SHA-256 of the binary or the rejection reason. **Scan Report** lists searched folders, rejected modules and classes that failed to load. A crash, hang, malformed entry or refusal in the scanner is reported by name and does not stop other modules. At most 4,096 modules are searched, 64 classes per module and 32 instrument plus 64 effect classes are admitted in one session.
+
+A class loads on first choice, when an opened project needs it or when an authoring client names its offered type. The adapter rehashes the current binary and refuses a changed digest since discovery. `adopt` for a preset can switch the provenance digest while keeping the payload and requiring the same device type. Missing or differently built plug-ins keep their opaque `DeviceState` bytes unchanged and stay silent until the matching build is supplied.
+
+## Admission and supported CLAP surface
+
+CLAP identity is `clap.<id>` when the descriptor id is already a valid lowercase suffix, otherwise `clap.h.<sha256-of-id>`. Both forms satisfy the generic device ID rule and keep VST3 types (`vst3.<32 hex>`) distinct, so the same class offered in two formats is two independent devices.
+
+Admission checks the CLAP entry/factory, creates the class in a child process, negotiates ports and captures defaults and metadata. Refusals name the reason:
+
+- Audio: instruments need one stereo main output and no audio input; effects need one stereo main input and one stereo main output. Sidechain inputs, auxiliary outputs, extra ports, non-stereo main ports, dynamic audio-port configuration and surround/ambisonic layouts are refused.
+- Notes: instruments need a main note input supporting the CLAP and MIDI dialects. Notes use `CLAP_EVENT_NOTE_ON`/`OFF` with a host-provided note id at exact sample offsets; pitch bend, channel pressure and controllers travel as `CLAP_EVENT_MIDI` per [ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md). Effects with note input, note outputs, note expression, polyphonic modulation, MPE and MIDI 2.0 are refused or left as follow-ups.
+- Parameters: `clap.params` may expose at most 8,192 hosted and 2,048 editable automatable parameters. Hidden, readonly and non-automatable controls stay in the original editor. Continuous parameters keep their plain minimum and maximum with a linear scale within ±1,000,000 (wider ranges use normalized scale); stepped parameters are integers (0..1 without the enum flag is boolean); small enums up to 16 values become choices when their labels are valid names. Exposed IDs are stable `p<decimal clap_id>` identifiers. A parameter rescan that changes identity or range is refused.
+- State: `clap.state` is required. The raw stream sits inside `opaque` as the 64-byte binary SHA-256 digest, a 56-byte `KJCLAP01` header (version 1, payload length, reserved zeros) and the payload, bounded to 120..262,144 bytes. A save above the bound fails without modifying committed state or truncating the stream. Dynamic state contexts are not used.
+- Timing: `clap.latency` fixes latency at activation. Instruments must fit the 256-frame priming budget and inserts the 65,536-frame serial budget; missing latency is zero. `clap.tail` honors up to 120 seconds; missing/zero means no tail and values at or above `INT32_MAX` use the five-second infinite-tail cutoff. A later `latency.changed` marks timing invalid, invalidates the mix plan and aborts offline publication.
+- Refused extensions and modes: hard real-time render requirements, more than 64 classes per module, missing `clap.state`, dynamic ports, state contexts, note inputs on effects, unknown event spaces and the thread-pool or remote-control features outside the implementation. Unsupported host extensions return null as CLAP defines.
+
+## Playback, automation and state
+
+Each admitted instrument or effect instance runs in its own constrained `--clap-processor-child` process. The shared [isolation protocol](../decisions/0155-clap-plugin-hosting.md) version 6 carries blocks of up to 256 stereo frames, conductor context, reset, up to 512 ordered note events and up to 4,608 timed parameter points. The child owns all CLAP calls with a persistent main thread and a dedicated audio thread; `clap_host_thread_check` reports the two identities and `start_processing`, `process`, `stop_processing`, `reset` and active `flush` run on the audio thread.
+
+Process clips feed the main stereo input and output. Notes use exact sample offsets, repeated pitches retrigger, and the final release sends a note-off. Transport carries playing/looping flags, seconds and beats at block start, tempo and active meter; seeks reset the processor. Reset sends a fresh block with reset state, releases held pitches and calls `clap_plugin.reset` on the audio thread; clear discards DSP history. Bypass remains a host lane decision. Latency changes invalidate compensation like VST3.
+
+The provider opts into timed automation: the host's 32-frame automation points reach the plug-in as `CLAP_EVENT_PARAM_VALUE` at exact sample offsets, while live changes use `process()` events at offset 0 and `flush()` when inactive. A block-partition change cannot move an automation point. Values outside the descriptor range are clamped, never silently wrapped. `deliver` uses bounded lock-free storage, never vendor calls on the callback.
+
+Readable values, text matching and units come from an offline inspection child through `clap.params` ([ADR-078](../decisions/0078-readable-device-values.md)). Presets, preset files, labels and the generic device API use the same `DeviceState` envelope as VST3; a project with a missing plug-in keeps its bytes and reports the missing provider on render. Offline export uses fresh instances, checks processing failure before publishing, and deterministic double renders compare equal for the test fixture.
+
+## Isolation, faults and CPU load
+
+The shared child job, locked read-only binary, handle list, parent/process checks, free-commit check and 128-child reservation are shared with VST3. A child crash, hang or protocol failure produces silence for that processor, latches a fault for the same channel, slot and type, and leaves other processors running. The footer, Track Instrument panel and FX row show the fault and an explicit **Restart** uses committed state; restart never replays elapsed onsets and never edits the project. Offline render aborts before publication. **CPU load** reports the device's average and worst share of buffer time through the same hosting reads as VST3.
+
+## Original editor window
+
+The original CLAP GUI runs only in its own `--clap-editor-child` presentation process, launched with the shared job/channel/editor protocol ([ADR-049](../decisions/0049-vst3-process-isolation.md)). It is hidden until the workspace presents it and never loads vendor code in the desktop. **Apply to track** and **Apply and audition** sit in the footer; closing the window, project save/export, undo/redo and destructive edits follow the same pending-edit, conflict and refusal rules as VST3.
+
+`clap.gui` is optional. Win32 embedding in a host child container is preferred; the host applies DPI scale from the window and resizes with `adjust_size`/`set_size` or accepts `request_resize`. When embedding is unavailable the adapter falls back to a floating plugin-created window using `set_transient` and `suggest_title`; its close callback closes the presentation window and host GUI callbacks handle show/hide/resize. A missing GUI makes **Open Plug-in Editor** unavailable without affecting playback.
+
+Editor protocol version 3 carries typed continuous preview values and an explicit verified-inverse flag so CLAP's plain values outside 0..1 use the same validated protocol as VST3 normalized values. The adapter keeps the input-cause rule of [ADR-125](../decisions/0125-a-plug-in-edit-needs-a-cause.md): a state change made by the plug-in before any input, gesture or Apply belongs to the plug-in and is not committed; it travels with the next real edit. A single continuous change previews through the workspace `ParameterSink`; a private reference instance restored at the committed baseline verifies exact replay and the inverse before the session offers a withdrawable preview. Changes settle on Apply or after five quiet service ticks. Effect editors send monitor audio through an audio-thread instance of the same plug-in so meters follow playback. Each editor can lose uncommitted edits if its child exits; the committed project and audio host stay intact.
+
+## Host extensions and verification
+
+The host provides `clap.thread-check`, `clap.params` (`rescan`, `clear`, `request_flush`), `clap.latency.changed`, `clap.tail.changed`, `clap.state.mark_dirty`, `clap.gui` callbacks, `clap.audio-ports` capability queries (dynamic changes refused), `clap.note-ports` queries advertising only the CLAP/MIDI dialects and `clap.log` dropped without logging from audio. The `clap.render` extension is ignored; process mode serves live and offline renders.
+
+Automated checks on Windows x64 desktop builds:
+
+- `clap-scan-workflow` — discovery, standard locations and `CLAP_PATH`, constrained scan faults, cache reuse/change, folder persistence preserving VST3 rows, admission bounds, identity, state limits, provenance and `adopt`.
+- `clap-workflow` — stereo instrument/effect playback, exact notes/bend/pressure/controllers, transport/tempo/meter, timed automation points and block-partition determinism, reset/clear, latency compensation, finite/infinite/over tail, over latency/tail refusals, bypass/parameter edits, checkpoints, undo/redo, save/reopen, presets, labels, missing provider state, offline WAV export, deterministic double render and CPU load.
+- `clap-isolation` — crash and hang isolation with committed-state restart, endless latency invalidation and healthy neighbour.
+- `clap-editor` — embedded instrument editor, own-change cause, checkpoint, minimize/restore follow, preview and verified inverse, commit, restore, plug-in resize, close; effect monitor and gain editing; floating-only fallback and close; missing GUI playback; editor create crash, capture crash with inverse preservation and capture hang timeout/reap.
+- `isolation-protocol` — protocol v6 timed points and editor protocol v3 typed preview encoding/validation.
+- `tools/check-docs.ps1` and the full `ctest --preset desktop-release` suite on the project CI; local release evidence and known environment failures are recorded in the stage PRs.
+
+## Limitations and owner acceptance
+
+CLAP on Linux and macOS, VST2, 32-bit plug-ins, sidechains, extra outputs, note expression, polyphonic modulation/MPE, MIDI 2.0, note outputs, state contexts, the CLAP thread pool and remote controls are outside this work. VST3 and CLAP are separate devices when the same class is offered in both. Headless CLI builds do not host plug-ins; the desktop and its authorized live/MCP surface do. CLAP tests use controlled Windows fixtures; real commercial CLAP plug-ins remain an owner check with two makers, including embedded and floating editors, physical input, mixed DPI, crashes, missing plug-ins and listening.

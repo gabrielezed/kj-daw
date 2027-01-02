@@ -998,6 +998,7 @@ std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolat
     if (valid_name(definition->publisher)) provider.publisher = definition->publisher;
     if (valid_name(definition->version)) provider.version = definition->version;
     provider.fingerprint = binary->digest;
+    provider.format = "VST3";
     provider.parameters = definition->descriptors;
     provider.post_note_seconds = device_max_tail_seconds;
     provider.validate = [definition](const DeviceState& state) { definition->validate(state); };
