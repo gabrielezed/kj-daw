@@ -381,3 +381,95 @@ jobs:
           path: .local/package/
           retention-days: 14
           if-no-files-found: error
+
+  headless-package:
+    # Self-contained headless KJ for Windows and Linux x64, verified from a clean extraction.
+    needs: scope
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x64
+            archive: kj-headless-*-linux-x64.tar.gz
+          - os: windows-2022
+            platform: windows-x64
+            archive: kj-headless-*-windows-x64.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.local/ccache
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - name: Install ccache
+        shell: pwsh
+        run: ./tools/ci-install-ccache.ps1
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-headless-${{ matrix.platform }}-${{ github.sha }}
+          restore-keys: ccache-headless-${{ matrix.platform }}-
+      - name: Build the Release headless tools
+        shell: pwsh
+        run: |
+          if ($IsWindows) {
+            ./tools/ci-enter-msvc.ps1
+            cmake -S . -B .local/build/headless-package -G Ninja -DCMAKE_BUILD_TYPE=Release `
+              -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache `
+              -DKJ_WARNINGS_AS_ERRORS=ON -DBUILD_TESTING=OFF -DKJ_STATIC_RUNTIME=ON
+          } else {
+            cmake -S . -B .local/build/headless-package -G Ninja -DCMAKE_BUILD_TYPE=Release `
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache `
+              -DKJ_WARNINGS_AS_ERRORS=ON -DBUILD_TESTING=OFF -DKJ_STATIC_RUNTIME=ON
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build .local/build/headless-package --target kj-headless kj-script --parallel ([Environment]::ProcessorCount)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($IsLinux) {
+            $deps = (& ldd .local/build/headless-package/bin/kj-headless | Out-String) + (& ldd .local/build/headless-package/bin/kj-script | Out-String)
+            $deps
+            if ($deps -match 'libstdc\+\+|libgcc_s') { throw 'Headless package still depends on a compiler runtime' }
+          }
+          ccache --show-stats
+      - name: Package headless tools
+        shell: pwsh
+        run: |
+          $bin = '.local/build/headless-package/bin'
+          $suffix = if ($IsWindows) { '.exe' } else { '' }
+          ./tools/package-headless.ps1 `
+            -Headless (Join-Path $bin "kj-headless$suffix") `
+            -Script (Join-Path $bin "kj-script$suffix") `
+            -Out .local/package -Platform ${{ matrix.platform }}
+      - name: Verify the headless package from a clean extraction
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem -LiteralPath .local/package -File | Where-Object { $_.Name -like '${{ matrix.archive }}' })
+          if ($archives.Count -ne 1) { throw "Expected one package archive, found $($archives.Count)" }
+          $archive = $archives[0].FullName
+          $sumFile = "$archive.sha256"
+          if (!(Test-Path -LiteralPath $sumFile)) { throw 'Missing archive checksum' }
+          $sum = (Get-Content -LiteralPath $sumFile -Raw).Trim()
+          if ($sum -notmatch '^([0-9a-f]{64})  (.+)$') { throw 'Malformed archive checksum' }
+          if ($Matches[2] -ne (Split-Path -Leaf $archive)) { throw 'Archive checksum names another file' }
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $Matches[1]) { throw 'Archive checksum mismatch' }
+          ./tools/test-headless-package.ps1 -Archive $archive
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: always()
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-headless-${{ matrix.platform }}-${{ github.sha }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kj-headless-${{ matrix.platform }}
+          path: |
+            .local/package/${{ matrix.archive }}
+            .local/package/${{ matrix.archive }}.sha256
+          retention-days: 14
+          if-no-files-found: error
