@@ -49,7 +49,7 @@ namespace {
 constexpr auto usage =
     "kj-headless --version | discover | discover-production | discover-devices | discover-assets | discover-patterns | discover-routing\n"
     "kj-headless discover-analyzers\n"
-    "kj-headless new OUTPUT NAME\n"
+    "kj-headless new OUTPUT NAME [--overwrite]\n"
     "kj-headless inspect PROJECT | validate PROJECT\n"
     "kj-headless recover PROJECT status|publish|keep-saved\n"
     "kj-headless recover PROJECT copy NEW_OUTPUT\n"
@@ -59,7 +59,7 @@ constexpr auto usage =
     "kj-headless migrate PROJECT NEW_OUTPUT\n"
     "kj-headless versions PROJECT | checkpoint PROJECT NAME\n"
     "kj-headless diff PROJECT_A PROJECT_B\n"
-    "kj-headless plan PROJECT DESCRIPTION.json [OUTPUT]\n"
+    "kj-headless plan PROJECT DESCRIPTION.json [OUTPUT [--overwrite]]\n"
     "kj-headless combine BASE OURS THEIRS [--take ENTITY[,ENTITY...]]\n"
     "kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT\n"
     "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
@@ -84,11 +84,11 @@ constexpr auto usage =
     "kj-headless library-analyze [SOUND_ID] | library-set-tag SOUND_ID kind|sound|class|root|key|tempo [VALUE|none]\n"
     "kj-headless import-audio PROJECT WAV NAME [--report]\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
-    "kj-headless import-midi PROJECT MIDI OUTPUT [--report]\n"
+    "kj-headless import-midi PROJECT MIDI OUTPUT [--report] [--overwrite]\n"
     "kj-headless export-midi PROJECT MIDI\n"
     "kj-headless preview PROJECT BATCH [--report [--short]]\n"
-    "kj-headless apply PROJECT BATCH OUTPUT\n"
-    "kj-headless script PROJECT SCRIPT.lua|saved:NAME OUTPUT [--args JSON] [--seed N] [--save NAME] [--report]\n"
+    "kj-headless apply PROJECT BATCH OUTPUT [--short] [--overwrite]\n"
+    "kj-headless script PROJECT SCRIPT.lua|saved:NAME OUTPUT [--args JSON] [--seed N] [--save NAME] [--report] [--overwrite]\n"
     "kj-headless script PROJECT SCRIPT.lua|saved:NAME --preview [--args JSON] [--seed N] [--save NAME]\n"
     "kj-headless discover-script\n"
     "kj-headless render PROJECT OUTPUT [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--solo | --only-tracks ID[,ID...]] [--overwrite | --keep-both] [--report [--loudness]]\n"
@@ -707,19 +707,28 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
     std::cout << "}\n";
 }
 
+void save_output_project(const std::filesystem::path& destination, const kj::Project& project, bool overwrite) {
+    kj::save_project(destination, project,
+        overwrite ? kj::ProjectSaveMode::replace_existing : kj::ProjectSaveMode::refuse_existing);
+}
+
 // SCRIPT-001: runs a Lua program on a project. The result goes to a new file, or nowhere for a preview.
 int run_script(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
     using namespace kj;
     script::Request request;
     const bool preview = args[3] == "--preview";
     bool report = preview;
+    bool overwrite = false;
     for (std::size_t i = 4; i < args.size(); ++i) {
         if (args[i] == "--report") report = true;
+        else if (args[i] == "--overwrite" && !overwrite) overwrite = true;
         else if (args[i] == "--args" && i + 1 < args.size()) request.args = read_json(args[++i]);
         else if (args[i] == "--seed" && i + 1 < args.size()) request.seed = static_cast<std::int64_t>(std::min(number(args[++i]), std::uint64_t{INT64_MAX}));
         else if (args[i] == "--save" && i + 1 < args.size()) request.save = args[++i];
-        else throw Error(ErrorCode::format, "Usage: script PROJECT SCRIPT.lua|saved:NAME OUTPUT|--preview [--args JSON] [--seed N] [--save NAME] [--report]");
+        else throw Error(ErrorCode::format, "Usage: script PROJECT SCRIPT.lua|saved:NAME OUTPUT|--preview [--args JSON] [--seed N] [--save NAME] [--report] [--overwrite]");
     }
+    if (preview && overwrite)
+        throw Error(ErrorCode::invalid, "--overwrite requires an output project; --preview writes no file");
     if (!script::isolation_available()) throw Error(ErrorCode::version, "Scripts cannot run on this system yet, because their isolation is not available");
     constexpr std::string_view saved = "saved:";
     const auto source = path(args[1]);
@@ -748,7 +757,7 @@ int run_script(const std::vector<std::string>& args, const kj::DeviceCatalog& de
     const auto& failure = result.outcome.failure;
     if (!failure && !preview) {
         if (!result.commands.empty()) (void)session.commit(base.revision, result.commands, {script::max_created, script::max_commands});
-        save_project(path(args[3]), *session.snapshot().project);
+        save_output_project(path(args[3]), *session.snapshot().project, overwrite);
     }
     if (report) {
         script::write_report(std::cout, result, base.revision);
@@ -827,8 +836,8 @@ int run(const std::vector<std::string>& args) {
             op == "discover-routing" ? Discovery::routing :
             op == "discover-patterns" ? Discovery::patterns :
             op == "discover-assets" ? Discovery::assets : Discovery::timing);
-    } else if (size == 3 && op == "new") {
-        save_project(path(args[1]), Project{args[2], 120'000, 1, {}});
+    } else if (op == "new" && (size == 3 || (size == 4 && args[3] == "--overwrite"))) {
+        save_output_project(path(args[1]), Project{args[2], 120'000, 1, {}}, size == 4);
     } else if (size == 2 && op == "inspect") {
         write_project(std::cout, load_project(path(args[1])));
     } else if (size == 2 && op == "validate") {
@@ -983,7 +992,13 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 4 && op == "restore-audio") {
         ProjectStorage project(path(args[1]));
         project.restore_asset({number(args[2])}, AssetMedia::import(path(args[3])));
-    } else if (op == "import-midi" && (size == 4 || (size == 5 && args[4] == "--report"))) {
+    } else if (op == "import-midi" && size >= 4 && size <= 6) {
+        bool print_report = false, overwrite = false;
+        for (std::size_t i = 4; i < size; ++i) {
+            if (args[i] == "--report" && !print_report) print_report = true;
+            else if (args[i] == "--overwrite" && !overwrite) overwrite = true;
+            else throw Error(ErrorCode::format, "Usage: import-midi PROJECT MIDI OUTPUT [--report] [--overwrite]");
+        }
         const auto project_path = path(args[1]);
         const auto midi_path = path(args[2]);
         const auto output_path = path(args[3]);
@@ -1004,8 +1019,8 @@ int run(const std::vector<std::string>& args) {
         if (midi_file.bad()) throw Error(ErrorCode::io, "Failed reading MIDI file");
         Session session(load_project(project_path), devices, application_media_services());
         const auto report = import_midi_file(session, midi_bytes);
-        save_project(output_path, *session.snapshot().project);
-        if (size == 5) {
+        save_output_project(output_path, *session.snapshot().project, overwrite);
+        if (print_report) {
             write_midi_import_report(std::cout, report);
             std::cout << '\n';
         }
@@ -1101,8 +1116,18 @@ int run(const std::vector<std::string>& args) {
             throw Error(ErrorCode::conflict, "Migration requires a new output file");
         destination.save(project);
     } else if ((op == "preview" && (size == 3 || (size >= 4 && args[3] == "--report" && (size == 4 || (size == 5 && args[4] == "--short"))))) ||
-               (op == "apply" && (size == 4 || (size == 5 && args[4] == "--short")))) {
-        const auto write_receipt = size == 5 ? write_short_receipt : write_edit_receipt;
+               (op == "apply" && size >= 4 && size <= 6)) {
+        bool short_receipt = false, overwrite = false;
+        if (op == "apply") {
+            for (std::size_t i = 4; i < size; ++i) {
+                if (args[i] == "--short" && !short_receipt) short_receipt = true;
+                else if (args[i] == "--overwrite" && !overwrite) overwrite = true;
+                else throw Error(ErrorCode::format, "Usage: apply PROJECT BATCH OUTPUT [--short] [--overwrite]");
+            }
+        } else {
+            short_receipt = size == 5;
+        }
+        const auto write_receipt = short_receipt ? write_short_receipt : write_edit_receipt;
         Session session(load_project(path(args[1])), devices, application_media_services());
         std::ifstream batch(path(args[2]), std::ios::binary);
         if (!batch) throw Error(ErrorCode::io, "Cannot open edit batch");
@@ -1136,7 +1161,7 @@ int run(const std::vector<std::string>& args) {
                 throw Error(ErrorCode::invalid, "Apply requires a separate output file");
             }
             const auto result = located([&] { return session.commit(revision, commands); });
-            save_project(output, *result.state.project);
+            save_output_project(output, *result.state.project, overwrite);
             write_receipt(std::cout, revision, result, false, names);
             std::cout << '\n';
         }
@@ -1144,7 +1169,7 @@ int run(const std::vector<std::string>& args) {
         return run_script(args, devices);
     } else if (op == "discover-script" && size == 1) {
         script::write_annotations(std::cout);
-    } else if (op == "plan" && (size == 3 || size == 4)) {
+    } else if (op == "plan" && (size == 3 || (size == 4 && args[3] != "--overwrite") || (size == 5 && args[4] == "--overwrite"))) {
         // AGENT-002: the operations that reach the described project; with OUTPUT, one edit that applies them.
         std::ifstream file(path(args[2]), std::ios::binary);
         if (!file) throw Error(ErrorCode::io, "Cannot open the project description");
@@ -1153,14 +1178,14 @@ int run(const std::vector<std::string>& args) {
         document.resize(static_cast<std::size_t>(file.gcount()));
         const auto project = load_project(path(args[1]));
         const auto plan = plan_project(project, document, devices);
-        if (size == 4) {
+        if (size >= 4) {
             const auto output = path(args[3]);
             if (same_file(path(args[1]), output) || same_file(path(args[2]), output))
                 throw Error(ErrorCode::invalid, "A plan requires a separate output file");
             Session session(project, devices, application_media_services());
             const auto commands = plan_commands(plan);
             if (!commands.empty()) (void)session.commit(session.snapshot().revision, commands);
-            save_project(output, *session.snapshot().project);
+            save_output_project(output, *session.snapshot().project, size == 5);
         }
         write_project_plan(std::cout, plan);
         std::cout << '\n';
