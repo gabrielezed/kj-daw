@@ -204,12 +204,23 @@ if(WIN32)
                     ARCHIVE_OUTPUT_DIRECTORY "${clap_fixture_dir}"
                     PDB_OUTPUT_DIRECTORY "${clap_fixture_dir}")
             endforeach()
-            target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/tests/clap/verification.cpp")
+            target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/tests/clap/verification.cpp"
+                "${PROJECT_SOURCE_DIR}/tests/clap/workflow.cpp" "${PROJECT_SOURCE_DIR}/tests/clap/isolation.cpp")
             add_test(NAME clap-scan-workflow COMMAND kj-desktop --verify-clap-scan
                 "${clap_fixture_dir}/kj-clap-instrument.clap"
                 "${clap_fixture_dir}/kj-clap-effect.clap"
                 "${CMAKE_BINARY_DIR}/clap-verification")
             set_tests_properties(clap-scan-workflow PROPERTIES LABELS "desktop;integration;clap" TIMEOUT 180)
+            add_test(NAME clap-workflow COMMAND kj-desktop --verify-clap-workflow
+                "${clap_fixture_dir}/kj-clap-instrument.clap"
+                "${clap_fixture_dir}/kj-clap-effect.clap"
+                "${CMAKE_BINARY_DIR}/clap-workflow-verification")
+            set_tests_properties(clap-workflow PROPERTIES LABELS "desktop;integration;clap" TIMEOUT 240)
+            add_test(NAME clap-isolation COMMAND kj-desktop --verify-clap-isolation
+                "${clap_fixture_dir}/kj-clap-instrument.clap"
+                "${clap_fixture_dir}/kj-clap-effect.clap"
+                "${CMAKE_BINARY_DIR}/clap-isolation-verification")
+            set_tests_properties(clap-isolation PROPERTIES LABELS "desktop;integration;clap" TIMEOUT 120)
         endif()
     endif()
     target_link_libraries(kj-desktop PRIVATE kj_platform)

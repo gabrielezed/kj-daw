@@ -98,7 +98,8 @@ public:
         if (outstanding && !finish(port.read(result, Wait::poll))) return silence();
         if (changed) return silence();
 
-        if (left.size() != right.size() || left.empty() || left.size() > block || events.size() > event_limit) {
+        if (left.size() != right.size() || left.empty() || left.size() > block || events.size() > event_limit ||
+            context.parameters.size() > parameter_point_limit) {
             fail(Reason::protocol);
             return silence();
         }
@@ -116,6 +117,8 @@ public:
             const auto& e = events[i];
             request.events[i] = {e.occurrence, e.offset, e.pitch, e.velocity, (static_cast<U32>(e.kind) << 1) | U32{e.on}};
         }
+        request.parameter_count = static_cast<U32>(context.parameters.size());
+        for (std::size_t i = 0; i < context.parameters.size(); ++i) request.parameters[i] = context.parameters[i];
         std::ranges::copy(left, request.pcm.left.begin());
         std::ranges::copy(right, request.pcm.right.begin());
         if (!valid(request, sequence, block, instrument)) {

@@ -27,6 +27,8 @@ int verify_effect_determinism(const juce::File&, juce::File);
 #include "clap_library.hpp"
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
 int verify_clap_scan(const juce::File& instrument, const juce::File& effect, juce::File directory);
+int verify_clap_workflow(const juce::File& instrument, const juce::File& effect, juce::File directory);
+int verify_clap_isolation(const juce::File& instrument, const juce::File& effect, juce::File directory);
 #endif
 #endif
 
@@ -92,6 +94,16 @@ public:
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
         if (args.size() == 4 && args[0] == "--verify-clap-scan") {
             setApplicationReturnValue(verify_clap_scan(juce::File(args[1]), juce::File(args[2]), juce::File(args[3])));
+            quit();
+            return;
+        }
+        if (args.size() == 4 && args[0] == "--verify-clap-workflow") {
+            setApplicationReturnValue(verify_clap_workflow(juce::File(args[1]), juce::File(args[2]), juce::File(args[3])));
+            quit();
+            return;
+        }
+        if (args.size() == 4 && args[0] == "--verify-clap-isolation") {
+            setApplicationReturnValue(verify_clap_isolation(juce::File(args[1]), juce::File(args[2]), juce::File(args[3])));
             quit();
             return;
         }

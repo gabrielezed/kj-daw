@@ -454,8 +454,9 @@ int run_child_process(const juce::StringArray& args, const BinaryResolver& resol
             }
             Result output{header<Result>(Kind::result, sequence), r.frames, 0, 0, r.pcm};
             if (r.reset) instance->reset();
-            instance->process({r.frame, {r.tick}, r.tempo, r.numerator, r.denominator, r.loop != 0},
-                              {events.data(), r.count}, {output.pcm.left.data(), r.frames},
+            ProcessorContext time{r.frame, {r.tick}, r.tempo, r.numerator, r.denominator, r.loop != 0};
+            time.parameters = std::span<const ProcessorParameter>(r.parameters.data(), r.parameter_count);
+            instance->process(time, {events.data(), r.count}, {output.pcm.left.data(), r.frames},
                               {output.pcm.right.data(), r.frames});
             output.timing_changed = instance->timing_changed();
             view.data->results[slot] = output;
