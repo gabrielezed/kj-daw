@@ -39,6 +39,12 @@ void write_band(std::ostream& out, const PhaseBand& band) {
         << ",\"correctedMinDb\":" << real(band.corrected_min_db) << ",\"coherence\":" << real(band.coherence, 10000) << '}';
 }
 
+void write_band_level(std::ostream& out, const PhaseBandLevel& band) {
+    out << "{\"lowHz\":" << real(band.low, 100) << ",\"highHz\":" << real(band.high, 100)
+        << ",\"assessable\":" << flag(band.assessable) << ",\"nowDb\":" << real(band.now_db)
+        << ",\"correctedDb\":" << real(band.corrected_db) << ",\"coherence\":" << real(band.coherence, 10000) << '}';
+}
+
 void write_curve(std::ostream& out, const PhaseCurve& curve) {
     out << "{\"windows\":" << curve.windows << ",\"windowSeconds\":" << real(curve.window_seconds, 100000)
         << ",\"resolutionHz\":" << real(curve.resolution_hz, 1000)
@@ -74,7 +80,15 @@ void write_measurement(std::ostream& out, const PhaseMeasurement& measurement) {
         << ",\"strength\":" << real(measurement.strength, 10000) << ",\"clarity\":" << real(measurement.clarity, 10000)
         << ",\"clear\":" << flag(measurement.clear) << ",\"windows\":" << measurement.windows
         << ",\"stereoCancels\":" << flag(measurement.stereo_cancels)
-        << ",\"curveRequested\":" << flag(measurement.curve_requested);
+        << ",\"sumDb\":";
+    if (measurement.has_level) out << real(measurement.sum_level_db);
+    else out << "null";
+    out << ",\"bands\":[";
+    for (std::size_t i = 0; i < measurement.bands.size(); ++i) {
+        if (i) out << ',';
+        write_band_level(out, measurement.bands[i]);
+    }
+    out << "],\"curveRequested\":" << flag(measurement.curve_requested);
     if (measurement.curve_requested) {
         out << ",\"curve\":";
         write_curve(out, measurement.curve);
@@ -97,8 +111,8 @@ void write_phase_result(std::ostream& target, const PhaseResult& result) {
         << "\"channelsNote\":\"Stereo recordings are summed to mono; a recording whose sides cancel is marked stereo_cancel and not judged.\","
         << "\"maxSeconds\":" << result.max_seconds << ",\"limited\":" << flag(result.limited) << ",\"omitted\":";
     write_omissions(out, result.omitted);
-    out << ",\"order\":{\"key\":\"worstDb\",\"direction\":\"ascending: lowest predicted level first\","
-           "\"basis\":\"lowest predicted sum level from 20 Hz to 20 kHz over clear measurements, assuming equal levels and full coherence\","
+    out << ",\"order\":{\"key\":\"worstDb\",\"direction\":\"ascending: lowest sum level first\","
+           "\"basis\":\"energy-weighted mean sum level of A+B relative to the power sum over assessable third-octave bands, at recorded levels, over clear measurements; lower means more cancellation\","
            "\"unassessable\":\"last\"},\"tracks\":[";
     for (std::size_t i = 0; i < result.tracks.size(); ++i) {
         if (i) out << ',';
@@ -116,9 +130,7 @@ void write_phase_result(std::ostream& target, const PhaseResult& result) {
     std::vector<bool> needs(result.pairs.size(), false);
     for (std::size_t i = 0; i < result.pairs.size(); ++i) {
         worst[i] = phase_pair_worst_level_db(result.pairs[i]);
-        for (const auto& measurement : result.pairs[i].measurements)
-            if (measurement.clear && (measurement.heard_inverted || std::llround(measurement.heard_delay_frames) != 0))
-                needs[i] = true;
+        needs[i] = phase_pair_needs_correction(result.pairs[i]);
     }
     std::ranges::sort(order, [&](std::size_t a, std::size_t b) {
         const auto& first = result.pairs[a];
@@ -136,7 +148,8 @@ void write_phase_result(std::ostream& target, const PhaseResult& result) {
         if (worst[position]) out << real(*worst[position]);
         else out << "null";
         out << ",\"status\":\""
-            << (!worst[position] ? "not-assessable" : needs[position] ? "needs-correction" : "clear")
+            << (!worst[position] ? (needs[position] ? "needs-correction" : "not-assessable")
+                                 : needs[position] ? "needs-correction" : "clear")
             << "\",\"omitted\":";
         write_omissions(out, pair.omitted);
         out << ",\"measurements\":[";

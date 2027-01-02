@@ -7,10 +7,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <limits>
+#include <locale>
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <utility>
 
 namespace kj {
@@ -89,6 +92,7 @@ struct Apply {
     Trace trace{};
     std::size_t measurements{}, library_sounds{};
     std::vector<std::string> missing_sounds{};
+    std::vector<AlignTrackPhaseReport> alignments{};
     static constexpr auto deferred = DeviceCatalog::Check::deferred;
 
     void defer(TrackId track) { defer(track.value, {}); }
@@ -1002,15 +1006,13 @@ struct Apply {
         struct Plan {
             AudioRegion* region{};
             Tick oldStart;
-            std::uint64_t frames{};
-            std::uint64_t oldOffset{}, oldSnap{};
+            std::uint64_t oldOffset{}, oldFrames{}, oldSnap{};
             std::vector<AudioTake> oldTakes;
-            std::int64_t minOffset{}, maxTail{};
-            std::int64_t oldFrameStart{};
+            std::int64_t minOffset{}, maxTail{}, oldFrameStart{};
+            bool fixedFrames{};
         };
-        std::vector<Plan> plans;
-        std::set<AudioRegionId> targetIds;
         std::vector<AudioRegion*> targets;
+        std::set<AudioRegionId> targetIds;
         for (auto& region : track.regions)
             if (region.start < cmd.end && cmd.start < region_end(project, region)) targets.push_back(&region);
         if (targets.empty()) throw Error(ErrorCode::missing, "There are no audio items of this track in the range to align");
@@ -1027,12 +1029,14 @@ struct Apply {
             targetIds.insert(region->id);
         }
         TempoIndex clock(project.tempos, rate);
+        std::vector<Plan> plans;
+        plans.reserve(targets.size());
         for (auto* region : targets) {
             Plan plan;
             plan.region = region;
             plan.oldStart = region->start;
-            plan.frames = region->frames;
             plan.oldOffset = region->offset;
+            plan.oldFrames = region->frames;
             plan.oldSnap = region->snap;
             plan.oldTakes = region->takes;
             plan.oldFrameStart = static_cast<std::int64_t>(clock.frame(region->start).value);
@@ -1052,126 +1056,28 @@ struct Apply {
             }
             plans.push_back(std::move(plan));
         }
-        const auto shift = static_cast<std::int64_t>(cmd.shift_frames);
-        std::vector<std::int64_t> frameShifts(plans.size()), offsetDeltas(plans.size());
-        const auto try_delta = [&](std::int64_t deltaTick) {
-            for (std::size_t i = 0; i < plans.size(); ++i) {
-                const auto tick = plans[i].region->start.value + deltaTick;
-                if (tick < 0 || tick >= max_tick) return false;
-                const auto newFrame = static_cast<std::int64_t>(clock.frame(Tick{tick}).value);
-                frameShifts[i] = newFrame - plans[i].oldFrameStart;
-                offsetDeltas[i] = frameShifts[i] - shift;
-                if (offsetDeltas[i] < -plans[i].minOffset || offsetDeltas[i] > plans[i].maxTail) return false;
-            }
-            return true;
-        };
-        bool solved = try_delta(0);
-        std::int64_t chosenTickShift = 0;
-        if (!solved) {
-            const auto direction = shift > 0 ? 1 : -1;
-            for (std::int64_t step = 1; step <= 100'000; ++step) {
-                const auto delta = step * direction;
-                bool anyTickValid = true;
-                for (const auto& plan : plans)
-                    if (plan.region->start.value + delta < 0 || plan.region->start.value + delta >= max_tick) anyTickValid = false;
-                if (!anyTickValid) break;
-                if (try_delta(delta)) {
-                    solved = true;
-                    chosenTickShift = delta;
-                    break;
-                }
-                // Movement only grows with whole ticks; stop when every plan has passed its upper bound.
-                bool allTooLarge = true;
-                for (std::size_t i = 0; i < plans.size(); ++i) {
-                    const auto tick = plans[i].region->start.value + delta;
-                    if (tick < 0 || tick >= max_tick) { allTooLarge = false; break; }
-                    const auto frame = static_cast<std::int64_t>(clock.frame(Tick{tick}).value);
-                    const auto deltaOffset = frame - plans[i].oldFrameStart - shift;
-                    if (deltaOffset <= plans[i].maxTail) allTooLarge = false;
-                }
-                if (allTooLarge) break;
-            }
-        }
-        if (!solved) throw Error(ErrorCode::invalid, "The recordings have no material left before or after the window for this alignment");
-        if (!try_delta(chosenTickShift)) throw Error(ErrorCode::invalid, "Alignment bounds changed");
-
-        // ADR-154: frames dropped from the start or end of a take must not hold sound. A contiguous cut that moves with
-        // the item still carries those frames, so only the unshared edges are checked.
-        for (std::size_t i = 0; i < plans.size(); ++i) {
-            const auto delta = offsetDeltas[i];
-            if (!delta) continue;
-            auto& plan = plans[i];
-            const bool atStart = delta > 0;
-            bool covered = false;
-            for (std::size_t j = 0; j < plans.size() && !covered; ++j) {
-                if (j == i) continue;
-                const auto& other = plans[j];
-                if (atStart) {
-                    covered = other.region->asset == plan.region->asset && other.region->fade_out == 0 &&
-                              plan.region->fade_in == 0 && plan.oldOffset == other.oldOffset + other.frames &&
-                              plan.oldFrameStart == other.oldFrameStart + static_cast<std::int64_t>(other.frames);
-                } else {
-                    covered = other.region->asset == plan.region->asset && plan.region->fade_out == 0 &&
-                              other.region->fade_in == 0 && other.oldOffset == plan.oldOffset + plan.frames &&
-                              other.oldFrameStart == plan.oldFrameStart + static_cast<std::int64_t>(plan.frames);
-                }
-            }
-            if (covered) continue;
-            const auto dropped = std::min<std::uint64_t>(static_cast<std::uint64_t>(atStart ? delta : -delta), plan.frames);
-            if (!dropped) continue;
-            const auto check = [&](AudioAssetId assetId, std::uint64_t offset) {
-                const auto* asset = find_asset(project, assetId);
-                if (!asset || !asset->content)
-                    throw Error(ErrorCode::missing, "Cannot check the edge of the recording while its audio is unavailable; restore it first");
-                const auto& content = *asset->content;
-                const auto& media = content.metadata();
-                const auto samples = content.samples();
-                const auto channels = media.channels;
-                const auto first = atStart ? offset : offset + plan.frames - dropped;
-                for (std::uint64_t frame = 0; frame < dropped; ++frame) {
-                    const auto source = first + frame;
-                    if (source >= media.frames) break;
-                    for (unsigned channel = 0; channel < channels; ++channel)
-                        if (std::abs(samples[static_cast<std::size_t>(source) * channels + channel]) > 1e-4f)
-                            throw Error(ErrorCode::invalid, atStart
-                                ? "Aligning would cut sound at the start of the recording; keep the start or trim it first"
-                                : "Aligning would cut sound at the end of the recording; keep the end or trim it first");
-                }
-            };
-            for (const auto& take : plan.oldTakes) check(take.asset, take.offset);
-            check(plan.region->asset, plan.oldOffset);
-        }
-        // Snap follows the same sound.
-        for (std::size_t i = 0; i < plans.size(); ++i) {
-            auto& plan = plans[i];
-            if (plan.oldSnap == 0) {
-                plan.region->snap = 0;
-                continue;
-            }
-            const auto shiftedSnap = static_cast<std::int64_t>(plan.oldSnap) - offsetDeltas[i];
-            if (shiftedSnap < 0 || static_cast<std::uint64_t>(shiftedSnap) >= plan.frames)
-                throw Error(ErrorCode::invalid, "The snap point would fall outside the shifted window");
-            plan.region->snap = static_cast<std::uint64_t>(shiftedSnap);
-        }
-        // Crossfades and overlaps with items outside the range, and continuity of cuts of one recording.
-        for (auto* target : targets) {
-            for (const auto& other : track.regions) {
-                if (targetIds.contains(other.id)) continue;
-                if (target->start < region_end(project, other) && other.start < region_end(project, *target))
-                    throw Error(ErrorCode::invalid, "An item in the range overlaps or crossfades with an item outside it; align the whole track");
-            }
-        }
         const auto contiguous = [&](const AudioRegion& before, const AudioRegion& after) {
             if (before.asset != after.asset || before.reversed || after.reversed || before.fade_out || after.fade_in) return false;
             return after.offset == before.offset + before.frames &&
                    clock.frame(after.start).value == clock.frame(before.start).value + before.frames;
         };
-        std::vector<std::pair<std::size_t, std::size_t>> chains;
-        for (std::size_t a = 0; a < targets.size(); ++a)
-            for (std::size_t b = 0; b < targets.size(); ++b) {
+        const auto overlaps = [&](const AudioRegion& first, const AudioRegion& second) {
+            return first.start < region_end(project, second) && second.start < region_end(project, first);
+        };
+        for (std::size_t i = 0; i < plans.size(); ++i) {
+            if (plans[i].region->group) plans[i].fixedFrames = true;
+            for (std::size_t j = 0; j < plans.size(); ++j) {
+                if (i == j) continue;
+                if (overlaps(*plans[i].region, *plans[j].region) || contiguous(*plans[i].region, *plans[j].region) ||
+                    contiguous(*plans[j].region, *plans[i].region))
+                    plans[i].fixedFrames = true;
+            }
+        }
+        std::vector<std::pair<std::size_t, std::size_t>> chainPairs;
+        for (std::size_t a = 0; a < plans.size(); ++a)
+            for (std::size_t b = 0; b < plans.size(); ++b) {
                 if (a == b) continue;
-                if (!contiguous(*targets[a], *targets[b])) continue;
-                chains.emplace_back(a, b);
+                if (contiguous(*plans[a].region, *plans[b].region)) chainPairs.emplace_back(a, b);
             }
         for (std::size_t a = 0; a < track.regions.size(); ++a)
             for (std::size_t b = 0; b < track.regions.size(); ++b) {
@@ -1182,7 +1088,6 @@ struct Apply {
                 if (firstTarget != secondTarget)
                     throw Error(ErrorCode::invalid, "An item in the range is cut from the same recording as an item outside it; align them together");
             }
-        // Every item of a non-zero group must be among the moved items.
         for (auto* target : targets) {
             if (!target->group) continue;
             for (const auto& otherTrack : project.tracks)
@@ -1190,32 +1095,270 @@ struct Apply {
                     if (other.group == target->group && !targetIds.contains(other.id))
                         throw Error(ErrorCode::invalid, "Grouped items move together; ungroup them or align all of them in the range");
         }
-
-        // All checks passed: apply the mutation to every target at once.
-        for (auto& plan : plans) {
+        const auto shift = static_cast<std::int64_t>(cmd.shift_frames);
+        std::set<std::int64_t> deltaTicks;
+        const auto maxStartTick = max_tick - 1;
+        const auto maxStartFrame = static_cast<std::int64_t>(clock.frame(Tick{maxStartTick}).value);
+        for (const auto& plan : plans) {
+            const auto ideal = plan.oldFrameStart + shift;
+            if (ideal <= 0) deltaTicks.insert(-plan.oldStart.value);
+            else if (ideal >= maxStartFrame) deltaTicks.insert(maxStartTick - plan.oldStart.value);
+            else {
+                auto tick = clock.tick(SampleFrame{static_cast<std::uint64_t>(ideal)}).value;
+                if (tick >= max_tick) tick = maxStartTick;
+                deltaTicks.insert(tick - plan.oldStart.value);
+                if (tick + 1 < max_tick) deltaTicks.insert(tick + 1 - plan.oldStart.value);
+            }
+        }
+        struct OptionPlan {
+            Tick start{};
+            std::int64_t frameShift{}, offsetDelta{};
+            std::int64_t newFrameStart{};
+            std::uint64_t offset{}, frames{}, snap{};
+        };
+        struct Edge {
+            std::size_t plan{};
+            bool atStart{};
+            std::uint64_t frames{};
+        };
+        struct Option {
+            std::int64_t deltaTick{};
+            std::vector<OptionPlan> plans;
+            std::uint64_t lostStart{}, lostEnd{}, lossFrames{};
+            double lostPeakDb{-120.0};
+            std::vector<Edge> edges;
+        };
+        const std::string noMaterial = "The recordings have no material left before or after the window for this alignment";
+        auto geometry = [&](std::int64_t deltaTick, std::string& problem) -> std::optional<Option> {
+            Option option;
+            option.deltaTick = deltaTick;
+            option.plans.resize(plans.size());
+            for (std::size_t i = 0; i < plans.size(); ++i) {
+                const auto& plan = plans[i];
+                auto& cp = option.plans[i];
+                const auto newStart = plan.oldStart.value + deltaTick;
+                if (newStart < 0 || newStart >= max_tick) {
+                    problem = noMaterial;
+                    return std::nullopt;
+                }
+                cp.start = Tick{newStart};
+                cp.newFrameStart = static_cast<std::int64_t>(clock.frame(cp.start).value);
+                cp.frameShift = cp.newFrameStart - plan.oldFrameStart;
+                cp.offsetDelta = cp.frameShift - shift;
+                if (cp.offsetDelta < -plan.minOffset) {
+                    problem = noMaterial;
+                    return std::nullopt;
+                }
+                if (plan.fixedFrames) {
+                    if (cp.offsetDelta > plan.maxTail) {
+                        problem = noMaterial;
+                        return std::nullopt;
+                    }
+                    cp.frames = plan.oldFrames;
+                } else if (cp.offsetDelta > 0) {
+                    if (static_cast<std::uint64_t>(cp.offsetDelta) >= plan.oldFrames) {
+                        problem = "Aligning would leave no frames of the item";
+                        return std::nullopt;
+                    }
+                    cp.frames = plan.oldFrames - static_cast<std::uint64_t>(cp.offsetDelta);
+                } else {
+                    cp.frames = plan.oldFrames;
+                }
+                if (cp.offsetDelta >= 0) {
+                    cp.offset = plan.oldOffset + static_cast<std::uint64_t>(cp.offsetDelta);
+                } else {
+                    const auto drop = static_cast<std::uint64_t>(-cp.offsetDelta);
+                    if (drop > plan.oldOffset) {
+                        problem = noMaterial;
+                        return std::nullopt;
+                    }
+                    cp.offset = plan.oldOffset - drop;
+                }
+                const auto& region = *plan.region;
+                if (region.fade_in > cp.frames || region.fade_out > cp.frames - region.fade_in) {
+                    problem = "The shortened item is too short for its fades";
+                    return std::nullopt;
+                }
+                if (plan.oldSnap == 0) {
+                    cp.snap = 0;
+                } else {
+                    const auto shifted = static_cast<std::int64_t>(plan.oldSnap) - cp.offsetDelta;
+                    if (shifted < 0 || static_cast<std::uint64_t>(shifted) >= cp.frames) {
+                        problem = "The snap point would fall outside the shifted window";
+                        return std::nullopt;
+                    }
+                    cp.snap = static_cast<std::uint64_t>(shifted);
+                }
+            }
+            for (const auto& [a, b] : chainPairs) {
+                const auto& first = option.plans[a];
+                const auto& second = option.plans[b];
+                if (second.offset != first.offset + first.frames ||
+                    clock.frame(second.start).value != clock.frame(first.start).value + first.frames) {
+                    problem = "The tick grid would break the continuity of items cut from one recording";
+                    return std::nullopt;
+                }
+            }
+            for (std::size_t i = 0; i < plans.size(); ++i) {
+                for (std::size_t j = i + 1; j < plans.size(); ++j) {
+                    if (!overlaps(*plans[i].region, *plans[j].region)) continue;
+                    const auto oldOverlap = std::min(plans[i].oldFrameStart + static_cast<std::int64_t>(plans[i].oldFrames),
+                                                     plans[j].oldFrameStart + static_cast<std::int64_t>(plans[j].oldFrames)) -
+                                            std::max(plans[i].oldFrameStart, plans[j].oldFrameStart);
+                    const auto newOverlap = std::min(option.plans[i].newFrameStart + static_cast<std::int64_t>(option.plans[i].frames),
+                                                     option.plans[j].newFrameStart + static_cast<std::int64_t>(option.plans[j].frames)) -
+                                            std::max(option.plans[i].newFrameStart, option.plans[j].newFrameStart);
+                    if (oldOverlap != newOverlap) {
+                        problem = "The tick grid would change an overlap or crossfade between items";
+                        return std::nullopt;
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < plans.size(); ++i) {
+                const auto& cp = option.plans[i];
+                const auto endFrame = static_cast<std::uint64_t>(cp.newFrameStart) + cp.frames;
+                auto endTick = clock.tick(SampleFrame{endFrame});
+                if (clock.frame(endTick).value < endFrame && endTick.value < max_tick) ++endTick.value;
+                for (const auto& other : track.regions) {
+                    if (targetIds.contains(other.id)) continue;
+                    if (cp.start < region_end(project, other) && other.start < endTick) {
+                        problem = "An item in the range overlaps or crossfades with an item outside it; align the whole track";
+                        return std::nullopt;
+                    }
+                }
+            }
+            option.lostStart = option.lostEnd = option.lossFrames = 0;
+            for (std::size_t i = 0; i < plans.size(); ++i) {
+                const auto delta = option.plans[i].offsetDelta;
+                if (delta > 0) {
+                    const auto lost = static_cast<std::uint64_t>(delta);
+                    bool covered = false;
+                    for (std::size_t j = 0; j < plans.size() && !covered; ++j) {
+                        if (j == i) continue;
+                        if (!contiguous(*plans[j].region, *plans[i].region)) continue;
+                        const auto& previous = option.plans[j];
+                        const auto dropStart = plans[i].oldOffset;
+                        const auto dropEnd = dropStart + lost;
+                        if (previous.offset <= dropStart && previous.offset + previous.frames >= dropEnd) covered = true;
+                    }
+                    if (!covered) {
+                        option.lostStart += lost;
+                        option.edges.push_back({i, true, lost});
+                    }
+                } else if (delta < 0) {
+                    const auto lost = static_cast<std::uint64_t>(-delta);
+                    bool covered = false;
+                    for (std::size_t j = 0; j < plans.size() && !covered; ++j) {
+                        if (j == i) continue;
+                        if (!contiguous(*plans[i].region, *plans[j].region)) continue;
+                        const auto& next = option.plans[j];
+                        const auto dropStart = plans[i].oldOffset + plans[i].oldFrames - lost;
+                        const auto dropEnd = plans[i].oldOffset + plans[i].oldFrames;
+                        if (next.offset <= dropStart && next.offset + next.frames >= dropEnd) covered = true;
+                    }
+                    if (!covered) {
+                        option.lostEnd += lost;
+                        option.edges.push_back({i, false, lost});
+                    }
+                }
+            }
+            option.lossFrames = option.lostStart + option.lostEnd;
+            return option;
+        };
+        std::vector<Option> options;
+        std::string geometryProblem = noMaterial;
+        for (const auto deltaTick : deltaTicks) {
+            std::string problem;
+            if (auto option = geometry(deltaTick, problem)) options.push_back(std::move(*option));
+            else if (problem != noMaterial) geometryProblem = problem;
+        }
+        if (options.empty()) throw Error(ErrorCode::invalid, geometryProblem);
+        std::ranges::stable_sort(options, [](const Option& first, const Option& second) {
+            if (first.lossFrames != second.lossFrames) return first.lossFrames < second.lossFrames;
+            if (std::abs(first.deltaTick) != std::abs(second.deltaTick)) return std::abs(first.deltaTick) < std::abs(second.deltaTick);
+            return first.deltaTick < second.deltaTick;
+        });
+        const auto lossLimit = std::pow(10.0, align_loss_peak_limit_dbfs / 20.0);
+        std::optional<Option> chosen;
+        bool haveSoundError = false, soundAtStart = false;
+        double soundPeakDb = -120.0;
+        std::string missingProblem;
+        for (auto& option : options) {
+            bool missing = false;
+            double peak = 0;
+            for (const auto& edge : option.edges) {
+                const auto& plan = plans[edge.plan];
+                double edgePeak = 0;
+                const auto scan = [&](AudioAssetId assetId, std::uint64_t takeOffset) {
+                    const auto* asset = find_asset(project, assetId);
+                    if (!asset || !asset->content) {
+                        missing = true;
+                        return;
+                    }
+                    const auto& content = *asset->content;
+                    const auto& media = content.metadata();
+                    const auto samples = content.samples();
+                    const auto channels = media.channels;
+                    const auto first = edge.atStart ? takeOffset : takeOffset + plan.oldFrames - edge.frames;
+                    for (std::uint64_t frame = 0; frame < edge.frames; ++frame) {
+                        const auto source = first + frame;
+                        if (source >= media.frames) break;
+                        for (unsigned channel = 0; channel < channels; ++channel)
+                            edgePeak = std::max(edgePeak, std::abs(static_cast<double>(samples[static_cast<std::size_t>(source) * channels + channel])));
+                    }
+                };
+                scan(plan.region->asset, plan.oldOffset);
+                for (const auto& take : plan.oldTakes) scan(take.asset, take.offset);
+                if (missing) break;
+                peak = std::max(peak, edgePeak);
+                if (edgePeak > lossLimit && !haveSoundError) {
+                    haveSoundError = true;
+                    soundAtStart = edge.atStart;
+                    soundPeakDb = edgePeak > 0 ? std::max(-120.0, 20.0 * std::log10(edgePeak)) : -120.0;
+                }
+            }
+            if (missing) {
+                if (missingProblem.empty())
+                    missingProblem = "Cannot check the edge of the recording while its audio is unavailable; restore it first";
+                continue;
+            }
+            const auto peakDb = peak > 0 ? std::max(-120.0, 20.0 * std::log10(peak)) : -120.0;
+            if (peak > lossLimit) continue;
+            option.lostPeakDb = peakDb;
+            chosen = option;
+            break;
+        }
+        if (!chosen) {
+            if (haveSoundError) {
+                const auto where = soundAtStart ? "start" : "end";
+                std::ostringstream message;
+                message.imbue(std::locale::classic());
+                message << "Aligning would cut sound at the " << where << " of the recording (peak " << std::fixed
+                        << std::setprecision(1) << soundPeakDb << " dBFS, above the "
+                        << align_loss_peak_limit_dbfs << " dBFS limit); keep the " << where
+                        << ", trim it first or reduce the shift";
+                throw Error(ErrorCode::invalid, message.str());
+            }
+            if (!missingProblem.empty()) throw Error(ErrorCode::missing, missingProblem);
+            throw Error(ErrorCode::invalid, "The recordings have no material left before or after the window for this alignment");
+        }
+        auto& option = *chosen;
+        for (std::size_t i = 0; i < plans.size(); ++i) {
+            auto& plan = plans[i];
+            auto& cp = option.plans[i];
             auto& region = *plan.region;
-            const auto index = static_cast<std::size_t>(&plan - plans.data());
-            const auto deltaOffset = offsetDeltas[index];
-            const auto deltaTick = chosenTickShift;
-            if (deltaOffset > 0 && plan.oldOffset + static_cast<std::uint64_t>(deltaOffset) < plan.oldOffset)
-                throw Error(ErrorCode::invalid, "Alignment overflows the source offset");
-            region.start.value = plan.oldStart.value + deltaTick;
-            region.offset = static_cast<std::uint64_t>(static_cast<std::int64_t>(plan.oldOffset) + deltaOffset);
+            region.start = cp.start;
+            region.offset = cp.offset;
+            region.frames = cp.frames;
+            region.snap = cp.snap;
             for (std::size_t t = 0; t < region.takes.size(); ++t) {
-                const auto old = plan.oldTakes[t].offset;
-                const auto next = static_cast<std::int64_t>(old) + deltaOffset;
+                const auto old = static_cast<std::int64_t>(plan.oldTakes[t].offset);
+                const auto next = old + cp.offsetDelta;
                 if (next < 0) throw Error(ErrorCode::invalid, "A take has no material for this alignment");
                 region.takes[t].offset = static_cast<std::uint64_t>(next);
             }
         }
-        // Keep cuts contiguous after the move; refuse if tick rounding broke them.
-        for (const auto& [a, b] : chains) {
-            auto& first = *targets[a];
-            auto& second = *targets[b];
-            if (second.offset != first.offset + first.frames ||
-                clock.frame(second.start).value != clock.frame(first.start).value + first.frames)
-                throw Error(ErrorCode::invalid, "The tick grid would break the continuity of items cut from one recording");
-        }
+        alignments.push_back({cmd.track, plans.size(), option.lostStart, option.lostEnd, option.lostPeakDb});
     }
     void operator()(const SetTrackMute& cmd) { get(project.tracks, cmd.track).mix.mute = cmd.mute; }
     void operator()(const SetTrackSolo& cmd) { get(project.tracks, cmd.track).mix.solo = cmd.solo; }
@@ -2222,7 +2365,7 @@ struct Draft {
 // Validates a settled project and compares it with its base.
 EditResult conclude(const Snapshot& base, std::shared_ptr<Project> candidate, std::vector<std::uint64_t> created,
                     std::vector<SourceId> sources, std::vector<std::uint64_t> timing, std::vector<AudioAssetId> assets,
-                    std::vector<std::string> missing_sounds = {}) {
+                    std::vector<std::string> missing_sounds = {}, std::vector<AlignTrackPhaseReport> alignments = {}) {
     validate(*candidate);
     const bool solo_changed = std::ranges::any_of(candidate->tracks, [&](const Track& track) {
         const auto before = std::ranges::find(base.project->tracks, track.id, &Track::id);
@@ -2230,12 +2373,12 @@ EditResult conclude(const Snapshot& base, std::shared_ptr<Project> candidate, st
     });
     if (same_music(*candidate, *base.project) && std::ranges::equal(candidate->assets, base.project->assets,
         {}, &AudioAsset::content, &AudioAsset::content)) {
-        if (!solo_changed) return {base, {}, {}, {}, {}, {}, std::move(missing_sounds)};
+        if (!solo_changed) return {base, {}, {}, {}, {}, {}, std::move(missing_sounds), std::move(alignments)};
         // Only what the musician listens to changed: the music is still this revision.
-        return {{base.revision, std::move(candidate)}, {}, {}, {}, {}, true, std::move(missing_sounds)};
+        return {{base.revision, std::move(candidate)}, {}, {}, {}, {}, true, std::move(missing_sounds), std::move(alignments)};
     }
     return {{base.revision + 1, std::move(candidate)}, std::move(created), std::move(sources), std::move(timing), std::move(assets), solo_changed,
-            std::move(missing_sounds)};
+            std::move(missing_sounds), std::move(alignments)};
 }
 } // namespace
 
@@ -2302,7 +2445,7 @@ EditResult Candidate::result() const {
     auto settled = draft_->settled_copy();
     Draft::check_causes(*settled, draft_->apply.trace);
     return conclude(base_, std::move(settled), draft_->created, draft_->created_sources, draft_->created_timing, draft_->created_assets,
-                    draft_->apply.missing_sounds);
+                    draft_->apply.missing_sounds, draft_->apply.alignments);
 }
 
 EditResult Session::prepare(std::span<const Command> commands, BatchLimits limits) const {
@@ -2320,7 +2463,8 @@ EditResult Session::prepare(std::span<const Command> commands, BatchLimits limit
     Draft::settle(draft.apply);
     Draft::check_causes(*draft.project, draft.apply.trace);
     return conclude(state_, std::move(draft.project), std::move(draft.created), std::move(draft.created_sources),
-                    std::move(draft.created_timing), std::move(draft.created_assets), std::move(draft.apply.missing_sounds));
+                    std::move(draft.created_timing), std::move(draft.created_assets), std::move(draft.apply.missing_sounds),
+                    std::move(draft.apply.alignments));
 }
 
 EditResult Session::preview(Revision base, std::span<const Command> commands, BatchLimits limits) const {

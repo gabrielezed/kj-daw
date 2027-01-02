@@ -24,7 +24,7 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 
 [Windows live transport verification](windows-transport.md) records shared control, hardware observations and persistent-state invariants.
 
-[Windows render and analysis verification](windows-render-analysis.md) records numerical signal tests and the independent feedback workflow.
+[Windows render and analysis verification](windows-render-analysis.md) records numerical signal tests and the independent feedback workflow. [Phase analysis review](phase-analysis-review.md) records the measured-loss ranking, fractional-delay and realistic-kit accuracy, 24-track three-minute cost and cancellation, live/MCP section analysis, and the 2/8/24-track accented screenshots of MIX-013 (#332, #349).
 
 [Windows project recovery verification](windows-project-recovery.md) records coordinated writes, interrupted publication and recovery evidence.
 

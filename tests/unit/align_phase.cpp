@@ -125,13 +125,14 @@ TEST_CASE("ALIGN-001 moves the start tick when the window has no material before
     work.edit("audio-regions.place " + c + " " + loud + " 100 0 2000 0 1000000 0 0 0 0 0");
     (void) quiet_region;
     // At 48 kHz and 120 BPM one tick is 25 frames. Offset 0 cannot go smaller by 5 frames, so the start moves one tick
-    // later (25 frames) and the offset grows by 25 - 5 = 20 frames; the first 20 silent frames are the cost.
+    // later (25 frames) and the offset grows by 25 - 5 = 20 frames; the first 20 quiet frames are dropped and the item
+    // shortens by 20 frames.
     const std::array<Command, 1> later{AlignTrackPhase{TrackId{std::stoull(b)}, TrackId{std::stoull(a)}, Tick{0}, Tick{3840}, 5}};
     work.align(later);
     const auto& moved = work.track(b).regions.front();
     CHECK(moved.start == Tick{97}); // Placed at tick 100 with a snap point 4 ticks before the start.
     CHECK(moved.offset == 20);
-    CHECK(moved.frames == 2000);
+    CHECK(moved.frames == 1980);
     CHECK(moved.snap == 80); // Source frame 100 stays the accent.
     work.session.undo(work.session.snapshot().revision);
 

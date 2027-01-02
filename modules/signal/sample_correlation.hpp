@@ -22,10 +22,11 @@ void fft(std::vector<std::complex<double>>& values);
 
 struct Accumulator {
     std::vector<std::complex<double>> cross; // Bins 4 .. size/2 - 1, indexed by bin.
+    std::vector<double> power_a, power_b;    // Per-bin power sums, kept only when band levels are requested.
     double energy_a{}, energy_b{};
     std::size_t size{};
 
-    explicit Accumulator(std::size_t window);
+    explicit Accumulator(std::size_t window, bool keep_power = false);
     // Adds one window whose real part is `a` and imaginary part is `b`, already windowed and packed.
     void add_packed(std::vector<std::complex<double>>& both);
     // Adds one window from the one-sided spectra of `a` and `b` (bins 0 .. size/2 - 1 of the full transform).

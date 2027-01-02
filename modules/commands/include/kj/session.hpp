@@ -139,6 +139,17 @@ struct SetTrackPolarity { TrackId track; bool inverted; };
 // ADR-154: moves the source windows of all plain items of a track in the range so that their sound moves by
 // shiftFrames (positive later, negative earlier) at the recordings' sample rate, without changing the format.
 struct AlignTrackPhase { TrackId track, reference; Tick start, end; int shift_frames{}; };
+// Lost edge material is accepted only when its peak stays at or below this level; a louder attack refuses the move.
+inline constexpr double align_loss_peak_limit_dbfs = -40.0;
+// What one align command cut away, so previews, agents and the panel can state the cost before applying it.
+struct AlignTrackPhaseReport {
+    TrackId track;
+    std::uint64_t regions{};
+    std::uint64_t lost_start_frames{};
+    std::uint64_t lost_end_frames{};
+    double lost_peak_dbfs{-120.0};
+    bool operator==(const AlignTrackPhaseReport&) const = default;
+};
 struct SetTrackInput { TrackId track; TrackInput input; };
 // Listening state (ADR-073): a batch of only these keeps the revision and adds no undo step.
 struct SetTrackSolo { TrackId track; bool solo; };
@@ -354,6 +365,7 @@ struct EditResult {
     std::vector<AudioAssetId> created_assets{};
     bool solo_changed{}; // The edit moved a Solo switch, which alone does not change the revision.
     std::vector<std::string> missing_sounds{}; // Sounds of applied presets that nobody has any more (ADR-121).
+    std::vector<AlignTrackPhaseReport> alignments{}; // Edge material lost by tracks.align-phase in this edit.
 };
 
 // Undo and redo entries, oldest first. The last undo entry is the state before the current one.

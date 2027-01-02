@@ -80,7 +80,7 @@ def main():
         if first != second:
             raise SystemExit("phase result is not deterministic")
         result = json.loads(first)
-        if result["algorithm"] != {"name": "track-phase", "version": 1} or result["levels"] != "recorded":
+        if result["algorithm"] != {"name": "track-phase", "version": 2} or result["levels"] != "recorded":
             raise SystemExit("missing algorithm or levels statement")
         if result["channels"] != "mono-sum" or result["revision"] != "0":
             raise SystemExit("missing channels or revision")

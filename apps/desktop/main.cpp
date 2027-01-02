@@ -223,6 +223,20 @@ public:
             quit();
             return;
         }
+        if (args.size() == 2 && args[0] == "--verify-phase-followup") {
+            auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+            setApplicationReturnValue(isolated->verify_phase_followup(
+                juce::File::getCurrentWorkingDirectory().getChildFile(args[1])));
+            quit();
+            return;
+        }
+        if (args.size() == 2 && args[0] == "--verify-phase-jobs") {
+            auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+            setApplicationReturnValue(isolated->verify_phase_jobs(
+                juce::File::getCurrentWorkingDirectory().getChildFile(args[1])));
+            quit();
+            return;
+        }
         if (args.size() >= 2 && args[0] == "--verify-multicore") {
             auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
             setApplicationReturnValue(isolated->verify_multicore(

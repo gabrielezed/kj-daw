@@ -1326,7 +1326,7 @@ void LiveSession::drop_requests_for(const std::string& owner) {
     // The workspace owns the render. A finished one ignores the stop.
     scripts.drop(owner);
     std::erase_if(bounces, [&](const Bounce& job) { return same_ticket(job.owner, owner) && (job.task->stop.request_stop(), true); });
-    std::erase_if(phase_jobs, [&](const PhaseJob& job) { return same_ticket(job.owner, owner); });
+    std::erase_if(phase_jobs, [&](const PhaseJob& job) { return !job.owner.empty() && same_ticket(job.owner, owner); });
     for (auto* outcomes : {&import_outcomes, &file_outcomes})
         std::erase_if(*outcomes, [&](const RequestOutcome& item) { return same_ticket(item.owner, owner); });
 }
@@ -1397,13 +1397,24 @@ var LiveSession::refusal(const Request& r, const Error& error) {
 }
 
 void LiveSession::revoke() {
-    for (const auto& grant : grants) transport.revoke_intent(grant.client.ticket);
-    audio.clear();
-    for (const auto& grant : grants) remember_loss(grant.client.ticket, "revoked");
+    for (const auto& grant : grants) {
+        transport.revoke_intent(grant.client.ticket);
+        audio.discard(grant.client.ticket);
+        remember_loss(grant.client.ticket, "revoked");
+    }
     if (pairing) remember_loss(pairing->ticket, "revoked");
+    // Revoking clients cancels their jobs only: the musician's panel job keeps running and publishes its result.
+    std::erase_if(phase_jobs, [this](const PhaseJob& job) {
+        if (job.owner.empty()) return false;
+        try {
+            audio.cancel(job.owner, job.id, AudioJobKind::analysis);
+            audio.release(job.owner, job.id, AudioJobKind::analysis);
+        } catch (const Error&) {
+        }
+        return true;
+    });
     grants.clear();
     pairing.reset();
-    phase_jobs.clear();
     drop_requests();
 }
 
@@ -1918,6 +1929,15 @@ std::string LiveSession::receive(std::string bytes, std::uint32_t pid, const pla
 
 void LiveSession::service_phase() {
     for (auto it = phase_jobs.begin(); it != phase_jobs.end();) {
+        if (it->generation != state.generation) {
+            try {
+                audio.cancel(it->owner, it->id, AudioJobKind::analysis);
+                audio.release(it->owner, it->id, AudioJobKind::analysis);
+            } catch (const Error&) {
+            }
+            it = phase_jobs.erase(it);
+            continue;
+        }
         try {
             const auto info = audio.status(it->owner, it->id, AudioJobKind::analysis);
             if (info.state == AudioJobState::completed) {
@@ -1935,12 +1955,26 @@ void LiveSession::service_phase() {
     }
 }
 
+void LiveSession::ensure_phase_slot() {
+    service_phase();
+    if (phase_jobs.size() >= 64)
+        throw Error(ErrorCode::limit, "At most 64 phase jobs are waiting; wait for one to finish or cancel one");
+}
+
 std::string LiveSession::start_phase(std::shared_ptr<const Project> project, PhaseRequest request, std::string startedBy,
                                      bool agent) {
+    ensure_phase_slot();
     const auto snapshot = project;
-    const auto admitted = audio.submit_phase({}, platform::LocalPipe::random_id(), std::move(project), std::move(request));
-    phase_jobs.push_back({admitted.id, {}, std::move(startedBy), snapshot, juce::Time::currentTimeMillis(), agent});
-    if (phase_jobs.size() > 64) phase_jobs.pop_front();
+    AudioJobInfo admitted;
+    try {
+        admitted = audio.submit_phase({}, platform::LocalPipe::random_id(), std::move(project), std::move(request));
+    } catch (const AudioBusy& full) {
+        const bool active = full.active >= AudioJobs::active_limit;
+        throw Error(ErrorCode::limit, active
+            ? "At most " + std::to_string(AudioJobs::active_limit) + " audio jobs run or wait; wait for one to end or cancel one"
+            : "At most " + std::to_string(AudioJobs::entry_limit) + " audio jobs are kept; release a finished one");
+    }
+    phase_jobs.push_back({admitted.id, {}, std::move(startedBy), snapshot, juce::Time::currentTimeMillis(), agent, state.generation});
     return admitted.id;
 }
 
@@ -2666,6 +2700,16 @@ juce::var LiveSession::dispatch(Request& r) {
         receipt.getDynamicObject()->setProperty("missingSounds", names);
         return receipt;
     };
+    const auto with_alignments = [](const EditResult& edited, juce::var receipt) {
+        if (edited.alignments.empty()) return receipt;
+        juce::Array<juce::var> reports;
+        for (const auto& item : edited.alignments)
+            reports.add(object({{"track", juce::String(std::to_string(item.track.value))}, {"regions", number(item.regions)},
+                {"lostStartFrames", number(item.lost_start_frames)}, {"lostEndFrames", number(item.lost_end_frames)},
+                {"lostPeakDbfs", item.lost_peak_dbfs}}));
+        receipt.getDynamicObject()->setProperty("alignments", reports);
+        return receipt;
+    };
     const auto try_batch = [&](std::span<const Command> commands) {
         load_offered(state, commands);
         return state.preview(commands, r.base, creation_limit);
@@ -2691,11 +2735,11 @@ juce::var LiveSession::dispatch(Request& r) {
         r.resolve_names(try_batch, state.presets);
         const auto candidate = state.preview(r.commands, r.base, creation_limit);
         if (r.brief) return reply(short_receipt(candidate, true));
-        return reply(with_missing(candidate, object({{"revision", number(snapshot.revision)}, {"candidateRevision", number(candidate.state.revision)},
+        return reply(with_alignments(candidate, with_missing(candidate, object({{"revision", number(snapshot.revision)}, {"candidateRevision", number(candidate.state.revision)},
             {"changed", candidate.state.revision != snapshot.revision}, {"created", serialize_ids(candidate.created)},
             {"createdSources", serialize_ids(candidate.created_sources)}, {"createdTiming", serialize_ids(candidate.created_timing)},
             {"createdAssets", serialize_ids(candidate.created_assets)}, {"names", name_map(r.names)},
-            {"soloChanged", candidate.solo_changed}})));
+            {"soloChanged", candidate.solo_changed}}))));
     }
     if (r.replayable()) {
         if (r.id == grant.last_write && r.raw == grant.last_request && !grant.last_response.isVoid())
@@ -2731,11 +2775,11 @@ juce::var LiveSession::dispatch(Request& r) {
                 state.history(r.method == redo, r.base);
             }
             if (r.brief) grant.last_response = reply(short_receipt(edited, false));
-            else grant.last_response = reply(with_missing(edited, object({{"revision", number(snapshot.revision)},
+            else grant.last_response = reply(with_alignments(edited, with_missing(edited, object({{"revision", number(snapshot.revision)},
                 {"changed", previous != snapshot.revision}, {"created", serialize_ids(edited.created)},
                 {"createdSources", serialize_ids(edited.created_sources)}, {"createdTiming", serialize_ids(edited.created_timing)},
                 {"createdAssets", serialize_ids(edited.created_assets)}, {"names", name_map(r.names)},
-                {"soloChanged", edited.solo_changed}})));
+                {"soloChanged", edited.solo_changed}}))));
             if (r.method == apply_document)
                 grant.last_response["result"].getDynamicObject()->setProperty("operationCount", int(r.commands.size()));
         } catch (const LiveError& error) {
@@ -3255,17 +3299,19 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 } else if (r.phase_range_kind == "section") {
                     request.range = section_range(*state.view.project, r.phase_section);
                 }
+                ensure_phase_slot();
                 admitted = audio.submit_phase(owner, platform::LocalPipe::random_id(), state.view.project, std::move(request));
                 phase_jobs.push_back({admitted.id, owner, grant.client.label, state.view.project,
-                                      juce::Time::currentTimeMillis(), true});
-                if (phase_jobs.size() > 64) phase_jobs.pop_front();
+                                      juce::Time::currentTimeMillis(), true, state.generation});
             } else {
                 auto listening = r.listening;
                 auto config = r.analysis_config;
                 if (r.section) {
                     // The section of the rendered project, in frames of that render.
                     const auto source = audio.render_project(owner, r.audio_id);
-                    const auto& render = *audio.status(owner, r.audio_id, AudioJobKind::render).render;
+                    const auto render_info = audio.status(owner, r.audio_id, AudioJobKind::render);
+                    if (!render_info.render) throw Error(ErrorCode::missing, "Render is unavailable");
+                    const auto render = *render_info.render;
                     const auto ticks = section_range(*source, *r.section);
                     if (ticks.start < render.ticks.start || ticks.end > render.ticks.end)
                         throw Error(ErrorCode::invalid, "The section \"" + *r.section + "\" is outside this render");

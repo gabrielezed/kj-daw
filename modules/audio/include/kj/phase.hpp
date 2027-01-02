@@ -20,6 +20,9 @@
 namespace kj {
 
 inline constexpr std::size_t phase_max_tracks = 64, phase_max_curves = 64, phase_max_measurements = 1024;
+// A clear pair is offered as needing correction when its measured sum level is at least this much below the power sum,
+// or when its heard polarity is opposite.
+inline constexpr double phase_loss_threshold_db = -1.0;
 
 enum class PhaseReason : unsigned char {
     muted,
@@ -76,6 +79,10 @@ struct PhaseMeasurement {
     bool clear{}; // As in PairMeasurement::clear()
     std::size_t windows{}; // Correlation windows used
     bool stereo_cancels{}; // One recording's channels cancel when summed to mono
+    // Energy-weighted measured sum level over assessable bands, relative to the power sum. Lower means more loss.
+    double sum_level_db{sample_phase_db_floor};
+    bool has_level{};
+    std::vector<PhaseBandLevel> bands; // All 31 bands, even when a detailed curve was not requested.
     bool curve_requested{};
     PhaseCurve curve{};
 };
@@ -112,10 +119,12 @@ struct PhaseResult {
 void validate_phase_request(const Project&, const PhaseRequest&);
 PhaseResult analyze_phase(const Project&, const PhaseRequest&, std::stop_token stop = {},
                           const std::function<void(double)>& progress = {});
-// The deepest predicted notch in dB over 20 Hz to 20 kHz for one reliable measurement, assuming equal levels and full
-// coherence. Null when the measurement is not clear.
+// The energy-weighted measured sum level over assessable bands for one reliable measurement. Null when the
+// measurement is not clear or has no assessable band.
 std::optional<double> phase_worst_level_db(const PhaseMeasurement&);
 std::optional<double> phase_pair_worst_level_db(const PhasePairResult&);
+bool phase_measurement_needs_correction(const PhaseMeasurement&);
+bool phase_pair_needs_correction(const PhasePairResult&);
 // True when an edit touched the analyzed tracks, their ancestors, their recordings or the tempo map. Edits elsewhere
 // and Solo leave the result current.
 bool phase_result_stale(const Project& current, const Project& analysed, const PhaseResult&);
