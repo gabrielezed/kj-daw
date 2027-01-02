@@ -166,6 +166,13 @@ kj_configure(kj-wave-synth-bench)
 target_include_directories(kj-wave-synth-bench PRIVATE "${PROJECT_SOURCE_DIR}/providers/native")
 target_link_libraries(kj-wave-synth-bench PRIVATE kj_wave_synth kj_poly_synth kj_device_contracts)
 
+add_executable(kj-phase-bench EXCLUDE_FROM_ALL benchmarks/phase_evidence.cpp)
+kj_configure(kj-phase-bench)
+target_link_libraries(kj-phase-bench PRIVATE kj_audio kj_media kj_project kj_signal kj_platform kj_foundation Threads::Threads)
+if(WIN32)
+    target_link_libraries(kj-phase-bench PRIVATE psapi)
+endif()
+
 include(cmake/KJScriptHost.cmake)
 
 if(KJ_STATIC_RUNTIME)

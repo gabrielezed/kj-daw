@@ -88,6 +88,8 @@ Project grid_project(std::size_t frames, int mics) {
     scratch.id = {static_cast<std::uint64_t>(mics + 2)};
     scratch.name = "Scratch";
     project.tracks.push_back(scratch);
+    project.markers.push_back({{900}, "Verse", {960}, {1920}});
+    project.markers.push_back({{901}, "Chorus", {2880}, {1920}});
     return project;
 }
 

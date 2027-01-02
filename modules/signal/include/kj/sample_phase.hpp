@@ -12,7 +12,7 @@
 // headers). Never call it from the audio thread.
 namespace kj {
 
-inline constexpr unsigned sample_phase_version = 1;
+inline constexpr unsigned sample_phase_version = 2;
 inline constexpr std::size_t sample_phase_max_curve_windows = 1024;
 inline constexpr std::size_t sample_phase_min_curve_windows = 4;
 inline constexpr double sample_phase_min_coherence = 0.3;
@@ -53,6 +53,17 @@ struct PhaseCurve {
     bool coherence_available{};
 };
 
+// The mean level of A+B relative to the power sum in one third-octave band, without curve details. Computed for
+// every measurement so the summary can show how much sound a pair actually loses.
+struct PhaseBandLevel {
+    double low{}, high{};
+    bool assessable{};
+    double now_db{sample_phase_db_floor};
+    double corrected_db{sample_phase_db_floor};
+    double coherence{};
+    bool operator==(const PhaseBandLevel&) const = default;
+};
+
 struct PhaseSummary {
     double delay_frames{}; // The same sound is this much later in the second signal on the placed timeline.
     bool inverted{}; // As recorded: the raw samples of the second signal are opposite to the first.
@@ -61,6 +72,10 @@ struct PhaseSummary {
     bool clear{};
     std::size_t windows{};
     bool first_stereo_cancels{}, second_stereo_cancels{};
+    std::vector<PhaseBandLevel> bands; // The 31 third-octave bands, always present.
+    // Energy-weighted mean level of A+B over the assessable bands, relative to the power sum. Lower means more loss.
+    double sum_db{sample_phase_db_floor};
+    bool has_sum{};
 };
 
 // Intervals are half-open timeline frame ranges in ascending order, relative to the common timeline origin.
@@ -73,7 +88,7 @@ PhaseSummary measure_phase_summary(const PlacedSignal& first, const PlacedSignal
 // `first` and `second` are the same placed signals used for `summary`.
 PhaseCurve measure_phase_curve(const PlacedSignal& first, const PlacedSignal& second, unsigned rate,
                                std::span<const FrameRange> intervals, const PhaseSummary& summary,
-                               std::stop_token stop = {});
+                               std::stop_token stop = {}, const std::function<void(double)>& progress = {});
 
 // One pair to summarize from a set of signals. The set is transformed once per window position and shared by pairs.
 struct PhasePairPlan {

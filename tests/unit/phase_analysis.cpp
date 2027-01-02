@@ -568,7 +568,7 @@ TEST_CASE("PHASE-002 the phase job runs off the message thread, reports progress
     write_phase_result(second_text, direct);
     CHECK(first_text.str() == second_text.str());
     const auto text = first_text.str();
-    CHECK(text.find("\"algorithm\":{\"name\":\"track-phase\",\"version\":1}") != std::string::npos);
+    CHECK(text.find("\"algorithm\":{\"name\":\"track-phase\",\"version\":2}") != std::string::npos);
     CHECK(text.find("\"levels\":\"recorded\"") != std::string::npos);
     CHECK(text.find("\"channels\":\"mono-sum\"") != std::string::npos);
     CHECK(text.find("\"order\":") != std::string::npos);
@@ -591,7 +591,8 @@ TEST_CASE("PHASE-002 the summary is ordered worst first and higher levels are cl
     const auto frames = std::size_t{rate} * 2;
     const auto source = drum(frames, rate, 195, 0.05, 81);
     auto good = delayed(source, 1.0);
-    auto bad = delayed(source, 480.0);
+    // An inverted copy with no delay loses nearly all the shared sound; a one-frame delay keeps almost all of it.
+    auto bad = source;
     for (auto& sample : bad) sample = -sample;
     const auto unrelated = drum(frames, rate, 55, 0.05, 82);
     const auto clean = std::array<PlacedSignal, 4>{placed_mono(source), placed_mono(good), placed_mono(bad),

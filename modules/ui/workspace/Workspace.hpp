@@ -130,6 +130,8 @@ public:
     int verify_multicore_device(const juce::File& folder, double secondsPerCase, double enduranceMinutes);
     int verify_phase(const juce::File& folder);
     int verify_phase_live(const juce::File& folder);
+    int verify_phase_followup(const juce::File& folder);
+    int verify_phase_jobs(const juce::File& folder);
 #endif
     static juce::String build_details();
 

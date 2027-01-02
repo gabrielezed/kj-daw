@@ -201,9 +201,11 @@ private:
         std::shared_ptr<const Project> project;
         std::int64_t startedUnixMs{};
         bool agent{};
+        std::uint64_t generation{};
     };
     std::deque<PhaseJob> phase_jobs;
     void service_phase();
+    void ensure_phase_slot();
     struct WaitingEditors {
         EditorWait wait;
         std::string owner;

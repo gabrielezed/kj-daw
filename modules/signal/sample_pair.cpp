@@ -20,7 +20,12 @@ std::size_t window_count(std::uint64_t frames, std::size_t window) noexcept {
 std::vector<double> window(std::size_t size) { return sample::hann(size); }
 void fft(std::vector<std::complex<double>>& values) { signal_fft(values); }
 
-Accumulator::Accumulator(std::size_t window) : cross(window / 2), size(window) {}
+Accumulator::Accumulator(std::size_t window, bool keep_power) : cross(window / 2), size(window) {
+    if (keep_power) {
+        power_a.assign(window / 2, 0.0);
+        power_b.assign(window / 2, 0.0);
+    }
+}
 
 void Accumulator::add_packed(std::vector<std::complex<double>>& both) {
     fft(both);
@@ -29,16 +34,26 @@ void Accumulator::add_packed(std::vector<std::complex<double>>& both) {
         const auto of_a = 0.5 * (up + down);
         const auto of_b = std::complex<double>(0, -0.5) * (up - down);
         cross[bin] += of_b * std::conj(of_a);
-        energy_a += std::norm(of_a);
-        energy_b += std::norm(of_b);
+        const auto norm_a = std::norm(of_a), norm_b = std::norm(of_b);
+        energy_a += norm_a;
+        energy_b += norm_b;
+        if (!power_a.empty()) {
+            power_a[bin] += norm_a;
+            power_b[bin] += norm_b;
+        }
     }
 }
 
 void Accumulator::add_spectra(const std::vector<std::complex<double>>& a, const std::vector<std::complex<double>>& b) {
     for (std::size_t bin = 4; bin < size / 2; ++bin) {
         cross[bin] += b[bin] * std::conj(a[bin]);
-        energy_a += std::norm(a[bin]);
-        energy_b += std::norm(b[bin]);
+        const auto norm_a = std::norm(a[bin]), norm_b = std::norm(b[bin]);
+        energy_a += norm_a;
+        energy_b += norm_b;
+        if (!power_a.empty()) {
+            power_a[bin] += norm_a;
+            power_b[bin] += norm_b;
+        }
     }
 }
 

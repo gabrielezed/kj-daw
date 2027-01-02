@@ -180,28 +180,8 @@ void validate_phase_request(const Project& project, const PhaseRequest& request)
 }
 
 std::optional<double> phase_worst_level_db(const PhaseMeasurement& measurement) {
-    if (!measurement.clear) return std::nullopt;
-    const auto rate = static_cast<double>(measurement.rate);
-    if (rate <= 0) return std::nullopt;
-    const auto top = std::min(20'000.0, rate / 2.0);
-    const auto low = 20.0;
-    if (top < low) return std::nullopt;
-    const auto delay = std::abs(measurement.heard_delay_frames);
-    const auto sign = measurement.heard_inverted ? -1.0 : 1.0;
-    const auto ratio = [&](double frequency) { return 1.0 + sign * std::cos(2.0 * std::numbers::pi * frequency * delay / rate); };
-    double smallest = std::min(ratio(low), ratio(top));
-    const auto phi_low = 2.0 * std::numbers::pi * low * delay / rate;
-    const auto phi_high = 2.0 * std::numbers::pi * top * delay / rate;
-    if (phi_high - phi_low >= 2.0 * std::numbers::pi) return -120.0;
-    const auto target = sign > 0 ? std::numbers::pi : 0.0; // Where sign * cos is -1.
-    for (auto k = static_cast<int>(std::floor((phi_low - target) / (2.0 * std::numbers::pi))) - 1;
-         k <= static_cast<int>(std::ceil((phi_high - target) / (2.0 * std::numbers::pi))) + 1; ++k) {
-        const auto phase = target + 2.0 * std::numbers::pi * k;
-        if (phase < phi_low || phase > phi_high) continue;
-        const auto frequency = phase * rate / (2.0 * std::numbers::pi * delay);
-        smallest = std::min(smallest, ratio(frequency));
-    }
-    return std::max(-120.0, 10.0 * std::log10(std::max(smallest, 1e-12)));
+    if (!measurement.clear || !measurement.has_level) return std::nullopt;
+    return measurement.sum_level_db;
 }
 
 std::optional<double> phase_pair_worst_level_db(const PhasePairResult& pair) {
@@ -212,6 +192,15 @@ std::optional<double> phase_pair_worst_level_db(const PhasePairResult& pair) {
         worst = worst ? std::min(*worst, *found) : *found;
     }
     return worst;
+}
+
+bool phase_measurement_needs_correction(const PhaseMeasurement& measurement) {
+    if (!measurement.clear) return false;
+    return measurement.heard_inverted || (measurement.has_level && measurement.sum_level_db <= phase_loss_threshold_db);
+}
+
+bool phase_pair_needs_correction(const PhasePairResult& pair) {
+    return std::ranges::any_of(pair.measurements, phase_measurement_needs_correction);
 }
 
 bool phase_result_stale(const Project& current, const Project& analysed, const PhaseResult& result) {
@@ -463,18 +452,34 @@ PhaseResult analyze_phase(const Project& project, const PhaseRequest& request, s
         measurement.clear = summary.clear;
         measurement.windows = summary.windows;
         measurement.stereo_cancels = summary.first_stereo_cancels || summary.second_stereo_cancels;
+        measurement.sum_level_db = summary.sum_db;
+        measurement.has_level = summary.has_sum;
+        measurement.bands = summary.bands;
         measurement.curve_requested = spec.curveRequested;
         if (summary.first_stereo_cancels) result.tracks[spec.fromTrack].stereo_cancels = true;
         if (summary.second_stereo_cancels) result.tracks[spec.toTrack].stereo_cancels = true;
+        const auto step = static_cast<double>(std::max<std::size_t>(1, specs.size()));
         if (spec.curveRequested) {
             auto& bank = bank_for(spec.rate);
+            const auto base = 0.8 + 0.2 * static_cast<double>(index) / step;
+            const auto span = 0.2 / step;
+            const auto report = [&](double fraction) {
+                if (progress) progress(base + span * std::clamp(fraction, 0.0, 1.0));
+            };
             measurement.curve = measure_phase_curve(bank[spec.fromTrack], bank[spec.toTrack], spec.rate, spec.intervals,
-                                                    summary, stop);
+                                                    summary, stop, progress ? std::function<void(double)>(report) : std::function<void(double)>{});
         }
         pair.measurements.push_back(std::move(measurement));
         if (progress)
-            progress(0.8 + 0.2 * static_cast<double>(index + 1) / static_cast<double>(std::max<std::size_t>(1, specs.size())));
+            progress(0.8 + 0.2 * static_cast<double>(index + 1) / step);
     }
+    std::ranges::stable_sort(result.pairs, [](const PhasePairResult& first, const PhasePairResult& second) {
+        const auto a = phase_pair_worst_level_db(first), b = phase_pair_worst_level_db(second);
+        if (a.has_value() != b.has_value()) return a.has_value();
+        if (a && *a != *b) return *a < *b;
+        if (first.from != second.from) return first.from.value < second.from.value;
+        return first.to.value < second.to.value;
+    });
     if (progress) progress(1.0);
     return result;
 }

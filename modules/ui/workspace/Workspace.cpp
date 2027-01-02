@@ -3792,6 +3792,9 @@ void Workspace::show_phase() {
             catch (const std::exception& error) { report(error_text(error)); }
         };
         panel->report = [this](const juce::String& text) { report(text, false); };
+        panel->audition = [this](std::shared_ptr<const Project> project, TickRange range) {
+            return transport.audition_project(std::move(project), range);
+        };
         phase_panel = panel;
         window->setContentOwned(panel, true);
         window->setResizeLimits(760, 520, 4096, 4096);

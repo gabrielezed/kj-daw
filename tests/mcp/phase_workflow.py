@@ -93,8 +93,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--desktop", required=True)
     parser.add_argument("--worker", required=True)
+    parser.add_argument("--reports")
     args = parser.parse_args()
-    directory = Path(tempfile.mkdtemp(prefix="phase-mcp-"))
+    if args.reports:
+        Path(args.reports).mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="phase-mcp-", dir=args.reports))
     asyncio.run(run(Path(args.desktop).resolve(), Path(args.worker).resolve(), directory))
 
 

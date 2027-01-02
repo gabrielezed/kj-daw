@@ -1223,6 +1223,22 @@ static void write_missing_sounds(std::ostream& out, const EditResult& result) {
     out << ']';
 }
 
+static void write_alignments(std::ostream& out, const EditResult& result) {
+    if (result.alignments.empty()) return;
+    out << ",\"alignments\":[";
+    for (std::size_t i = 0; i < result.alignments.size(); ++i) {
+        const auto& item = result.alignments[i];
+        std::ostringstream peak;
+        peak.imbue(std::locale::classic());
+        peak << std::fixed << std::setprecision(2) << item.lost_peak_dbfs;
+        if (i) out << ',';
+        out << "{\"track\":\"" << item.track.value << "\",\"regions\":" << item.regions
+            << ",\"lostStartFrames\":" << item.lost_start_frames << ",\"lostEndFrames\":" << item.lost_end_frames
+            << ",\"lostPeakDbfs\":" << peak.str() << '}';
+    }
+    out << ']';
+}
+
 void write_edit_receipt(std::ostream& out, Revision base, const EditResult& result, bool preview, const BatchNames* names) {
     const auto ids = [&](const auto& values) {
         out << '[';
@@ -1245,6 +1261,7 @@ void write_edit_receipt(std::ostream& out, Revision base, const EditResult& resu
     ids(result.created_assets);
     if (result.solo_changed) out << ",\"soloChanged\":true";
     write_missing_sounds(out, result);
+    write_alignments(out, result);
     if (names) {
         out << ",\"names\":";
         write_batch_names(out, *names);
@@ -1301,6 +1318,7 @@ void write_short_receipt(std::ostream& out, Revision base, const EditResult& res
     out << "},\"noteCount\":" << notes;
     if (result.solo_changed) out << ",\"soloChanged\":true";
     write_missing_sounds(out, result);
+    write_alignments(out, result);
     if (names) {
         out << ",\"names\":";
         write_batch_names(out, *names);

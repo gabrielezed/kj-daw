@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Server,
     [string]$Python = 'python',
     [string[]]$Workflows = @('conformance','live','vst3','transport','pattern','timing','production',
-                             'provider','assets','import','files','history','channel_rack','render_analysis','retained')
+                             'provider','assets','import','files','history','channel_rack','render_analysis','retained',
+                             'phase','phase_section')
 )
 $ErrorActionPreference = 'Stop'
 $env:KJ_MCP_SERVER = (Resolve-Path -LiteralPath $Server).Path
@@ -19,6 +20,9 @@ foreach ($name in $Workflows) {
     $options = @("--desktop", $desktop, "--reports", "$Reports/$name")
     if ($name -in 'live','production','render_analysis') {
         $options += @('--headless', "$Build/bin/$Configuration/kj-headless.exe")
+    }
+    if ($name -in 'phase','phase_section') {
+        $options += @('--worker', $env:KJ_MCP_SERVER)
     }
     if ($name -eq 'vst3') {
         $options += @('--effect', "$Build/kj-vst3-effect-fixture_artefacts/$Configuration/VST3/KJ ABI Effect.vst3")

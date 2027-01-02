@@ -234,10 +234,15 @@ std::vector<CurveWindow> curve_windows(std::span<const FrameRange> intervals, st
     return result;
 }
 
-void compute_track_spectrum(const PlacedSignal& signal, std::uint64_t first, std::size_t size,
+std::complex<double> rotate(double cycles, double samples) {
+    const auto angle = 2.0 * pi * cycles * samples;
+    return {std::cos(angle), std::sin(angle)};
+}
+
+void compute_track_spectrum(const PlacedSignal& signal, std::uint64_t first, std::size_t size, FrameRange clip,
                             std::span<const double> hann, std::vector<std::complex<double>>& spectrum,
                             std::span<double> samples, StereoMeter* meter) {
-    fill_signal(signal, first, size, {0, std::numeric_limits<std::uint64_t>::max()}, samples, meter);
+    fill_signal(signal, first, size, clip, samples, meter);
     std::vector<std::complex<double>> work(size);
     for (std::size_t i = 0; i < size; ++i) work[i] = {hann[i] * samples[i], 0.0};
     fft(work);
@@ -246,6 +251,83 @@ void compute_track_spectrum(const PlacedSignal& signal, std::uint64_t first, std
         const auto up = work[bin];
         const auto down = std::conj(work[(size - bin) % size]);
         spectrum[bin] = 0.5 * (up + down);
+    }
+}
+
+void fill_summary_bands(PhaseSummary& summary, const Accumulator& accumulator, unsigned rate, std::size_t windows,
+                        double window_squares, bool track_sign) {
+    const auto edges = band_edges(rate);
+    summary.bands.clear();
+    summary.bands.resize(edges.size());
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        summary.bands[i].low = edges[i].first;
+        summary.bands[i].high = edges[i].second;
+    }
+    summary.has_sum = false;
+    summary.sum_db = sample_phase_db_floor;
+    const auto size = accumulator.size;
+    const auto bins = size / 2;
+    if (!bins || accumulator.power_a.empty() || accumulator.power_b.empty() || windows == 0 || window_squares <= 0) return;
+    const auto df = static_cast<double>(rate) / static_cast<double>(size);
+    const auto power_scale = 1.0 / (static_cast<double>(windows) * window_squares);
+    double total_a = 0, total_b = 0;
+    for (std::size_t bin = 4; bin < bins; ++bin) {
+        total_a += accumulator.power_a[bin] * power_scale;
+        total_b += accumulator.power_b[bin] * power_scale;
+    }
+    const bool coherence_available = windows >= sample_phase_min_curve_windows;
+    const auto now_sign = track_sign ? -1.0 : 1.0;
+    const auto correction_sign = summary.heard_inverted ? -1.0 : 1.0;
+    double overall_num = 0, overall_den = 0;
+    for (auto& out : summary.bands) {
+        if (out.high <= out.low) continue;
+        double weight_den = 0, now_num = 0, corr_num = 0;
+        double band_a = 0, band_b = 0;
+        double coherence_weight = 0, coherence_sum = 0;
+        bool has_bins = false;
+        const auto first_bin = std::max<std::size_t>(4, static_cast<std::size_t>(std::floor(out.low / df - 0.5)));
+        for (auto bin = first_bin; bin < bins; ++bin) {
+            const auto low = (static_cast<double>(bin) - 0.5) * df, high = low + df;
+            if (low >= out.high) break;
+            const auto weight = std::max(0.0, std::min(high, out.high) - std::max(low, out.low)) / df;
+            if (weight <= 0) continue;
+            has_bins = true;
+            const auto pa = accumulator.power_a[bin], pb = accumulator.power_b[bin];
+            const auto sum = pa + pb;
+            band_a += weight * pa;
+            band_b += weight * pb;
+            if (sum <= 0) continue;
+            const auto cyc = static_cast<double>(bin) / static_cast<double>(size);
+            const auto now_ratio = std::max(1e-12, (sum + 2.0 * now_sign * accumulator.cross[bin].real()) / sum);
+            const auto corrected_cross = correction_sign * now_sign * accumulator.cross[bin] * rotate(cyc, summary.delay_frames);
+            const auto corr_ratio = std::max(1e-12, (sum + 2.0 * corrected_cross.real()) / sum);
+            weight_den += weight * sum;
+            now_num += weight * sum * now_ratio;
+            corr_num += weight * sum * corr_ratio;
+            if (pa > 0 && pb > 0) {
+                const auto bin_coherence = std::clamp(std::norm(accumulator.cross[bin]) / (pa * pb), 0.0, 1.0);
+                coherence_weight += weight * sum;
+                coherence_sum += weight * sum * bin_coherence;
+            }
+        }
+        if (!has_bins || weight_den <= 0) continue;
+        out.now_db = to_db(now_num / weight_den);
+        out.corrected_db = to_db(corr_num / weight_den);
+        out.coherence = coherence_weight > 0 ? coherence_sum / coherence_weight : 0;
+        const auto normal_a = band_a * power_scale, normal_b = band_b * power_scale;
+        out.assessable = coherence_available && total_a >= sample_phase_energy_floor &&
+                         total_b >= sample_phase_energy_floor && out.high - out.low >= df &&
+                         normal_a >= std::max(sample_phase_band_energy_fraction * total_a, sample_phase_energy_floor) &&
+                         normal_b >= std::max(sample_phase_band_energy_fraction * total_b, sample_phase_energy_floor) &&
+                         out.coherence >= sample_phase_min_coherence;
+        if (out.assessable) {
+            overall_num += now_num;
+            overall_den += weight_den;
+        }
+    }
+    if (overall_den > 0) {
+        summary.has_sum = true;
+        summary.sum_db = to_db(overall_num / overall_den);
     }
 }
 
@@ -262,7 +344,9 @@ PhaseSummary measure_phase_summary(const PlacedSignal& first, const PlacedSignal
     const auto size = window_size(rate);
     const auto hann = window(size);
     const auto windows = summary_windows(intervals, size);
-    Accumulator accumulator(size);
+    double window_squares = 0;
+    for (const auto value : hann) window_squares += value * value;
+    Accumulator accumulator(size, true);
     StereoMeter first_meter, second_meter;
     std::vector<double> first_samples(size), second_samples(size);
     std::vector<std::complex<double>> both(size);
@@ -274,12 +358,15 @@ PhaseSummary measure_phase_summary(const PlacedSignal& first, const PlacedSignal
             both[i] = {hann[i] * first_samples[i], hann[i] * second_samples[i]};
         accumulator.add_packed(both);
     }
-    return summarize(accumulator.finish(0.0, static_cast<double>(rate)), first, second, first_meter, second_meter,
-                     windows.size());
+    auto result = summarize(accumulator.finish(0.0, static_cast<double>(rate)), first, second, first_meter, second_meter,
+                            windows.size());
+    fill_summary_bands(result, accumulator, rate, windows.size(), window_squares, first.inverted != second.inverted);
+    return result;
 }
 
 PhaseCurve measure_phase_curve(const PlacedSignal& first, const PlacedSignal& second, unsigned rate,
-                               std::span<const FrameRange> intervals, const PhaseSummary& summary, std::stop_token stop) {
+                               std::span<const FrameRange> intervals, const PhaseSummary& summary, std::stop_token stop,
+                               const std::function<void(double)>& progress) {
     const auto size = window_size(rate);
     const auto hann = window(size);
     double window_squares = 0;
@@ -321,6 +408,7 @@ PhaseCurve measure_phase_curve(const PlacedSignal& first, const PlacedSignal& se
             cross[bin] += of_b * std::conj(of_a);
         }
         ++result.windows;
+        if (progress) progress(static_cast<double>(result.windows) / static_cast<double>(windows.size()));
     }
     result.coherence_available = result.windows >= sample_phase_min_curve_windows;
     const auto power_scale = 1.0 / (static_cast<double>(result.windows) * window_squares);
@@ -331,10 +419,6 @@ PhaseCurve measure_phase_curve(const PlacedSignal& first, const PlacedSignal& se
     }
     const auto track_sign = first.inverted != second.inverted ? -1.0 : 1.0;
     const auto correct_sign = summary.heard_inverted ? -1.0 : 1.0;
-    auto rotate = [](double cycles, double samples) {
-        const auto angle = 2.0 * pi * cycles * samples;
-        return std::complex<double>(std::cos(angle), std::sin(angle));
-    };
     std::vector<double> denom(bins), now_ratio(bins, 1.0), corr_ratio(bins, 1.0), coherence(bins);
     for (std::size_t bin = 4; bin < bins; ++bin) {
         const auto sum = pa[bin] + pb[bin];
@@ -402,72 +486,75 @@ std::vector<PhaseSummary> measure_phase_summaries(std::span<const PlacedSignal> 
                                                   std::span<const PhasePairPlan> pairs, std::stop_token stop,
                                                   const std::function<void(double)>& progress) {
     std::vector<PhaseSummary> results(pairs.size());
-    std::vector<char> done(pairs.size(), 0);
     for (const auto& plan : pairs)
         if (plan.first >= signals.size() || plan.second >= signals.size())
             throw Error(ErrorCode::invalid, "A pair names a signal that does not exist");
     const auto size = window_size(rate);
     const auto hann = window(size);
+    double window_squares = 0;
+    for (const auto value : hann) window_squares += value * value;
     struct Shared {
         std::optional<Accumulator> accumulator;
         std::size_t windows{};
+        StereoMeter first_meter, second_meter;
+    };
+    struct WindowKey {
+        std::uint64_t start{};
+        FrameRange clip{};
+        bool operator<(const WindowKey& other) const {
+            if (start != other.start) return start < other.start;
+            if (clip.start != other.clip.start) return clip.start < other.clip.start;
+            return clip.end < other.clip.end;
+        }
     };
     std::vector<Shared> shared(pairs.size());
-    std::map<std::uint64_t, std::vector<std::size_t>> starts;
+    std::map<WindowKey, std::vector<std::size_t>> starts;
     for (std::size_t index = 0; index < pairs.size(); ++index) {
         const auto& plan = pairs[index];
-        if (plan.intervals.size() != 1 || plan.intervals[0].end <= plan.intervals[0].start) continue;
-        const auto start = plan.intervals[0].start, end = plan.intervals[0].end;
-        const auto length = end - start;
-        if (length < size) continue;
-        shared[index].accumulator.emplace(size);
-        const auto count = window_count(length, size);
-        for (std::uint64_t w = 0; w < count; ++w) {
-            const auto first = start + (length > size ? (length - size) * w / std::max<std::uint64_t>(1, count - 1) : 0);
-            starts[first].push_back(index);
-        }
+        shared[index].accumulator.emplace(size, true);
+        for (const auto& entry : summary_windows(plan.intervals, size))
+            starts[{entry.start, entry.clip}].push_back(index);
     }
-    std::vector<StereoMeter> meters(signals.size());
-    std::size_t processed = 0;
     std::vector<double> samples(size);
     std::vector<bool> used(signals.size());
     std::vector<std::vector<std::complex<double>>> spectra(signals.size());
-    std::size_t next_progress = 0;
-    for (const auto& [start, indices] : starts) {
+    const auto total_starts = starts.size();
+    std::size_t processed = 0;
+    for (const auto& [key, indices] : starts) {
         check_audio_stop(stop);
         std::fill(used.begin(), used.end(), false);
         for (const auto index : indices) {
             used[pairs[index].first] = true;
             used[pairs[index].second] = true;
         }
+        std::vector<StereoMeter> window_meters(signals.size());
         for (std::size_t signal = 0; signal < signals.size(); ++signal) {
             if (!used[signal]) continue;
             check_audio_stop(stop);
-            compute_track_spectrum(signals[signal], start, size, hann, spectra[signal], samples, &meters[signal]);
+            compute_track_spectrum(signals[signal], key.start, size, key.clip, hann, spectra[signal], samples,
+                                   &window_meters[signal]);
         }
         for (const auto index : indices) {
+            check_audio_stop(stop);
             const auto& plan = pairs[index];
             shared[index].accumulator->add_spectra(spectra[plan.first], spectra[plan.second]);
+            shared[index].first_meter.mid += window_meters[plan.first].mid;
+            shared[index].first_meter.channels += window_meters[plan.first].channels;
+            shared[index].second_meter.mid += window_meters[plan.second].mid;
+            shared[index].second_meter.channels += window_meters[plan.second].channels;
             ++shared[index].windows;
         }
         ++processed;
-        if (progress && starts.size() >= 16 && processed * 16 >= next_progress * starts.size()) {
-            progress(static_cast<double>(processed) / static_cast<double>(starts.size()));
-            while (next_progress * starts.size() <= processed * 16) ++next_progress;
-        }
+        if (progress) progress(static_cast<double>(processed) / static_cast<double>(total_starts));
     }
     for (std::size_t index = 0; index < pairs.size(); ++index) {
         const auto& plan = pairs[index];
-        if (!shared[index].accumulator) continue;
-        const auto found = shared[index].accumulator->finish(0.0, static_cast<double>(rate));
-        results[index] = summarize(found, signals[plan.first], signals[plan.second], meters[plan.first], meters[plan.second],
-                                   shared[index].windows);
-        done[index] = 1;
-    }
-    for (std::size_t index = 0; index < pairs.size(); ++index) {
-        if (done[index]) continue;
-        const auto& plan = pairs[index];
-        results[index] = measure_phase_summary(signals[plan.first], signals[plan.second], rate, plan.intervals, stop);
+        auto& acc = *shared[index].accumulator;
+        auto summary = summarize(acc.finish(0.0, static_cast<double>(rate)), signals[plan.first], signals[plan.second],
+                                 shared[index].first_meter, shared[index].second_meter, shared[index].windows);
+        fill_summary_bands(summary, acc, rate, shared[index].windows, window_squares,
+                           signals[plan.first].inverted != signals[plan.second].inverted);
+        results[index] = std::move(summary);
     }
     if (progress) progress(1.0);
     return results;
