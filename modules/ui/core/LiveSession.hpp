@@ -114,6 +114,11 @@ public:
     struct Connection { juce::String client, permissions; };
     std::vector<Connection> connections() const;
     bool enabled() const { return bool(pipe); }
+    // MIX-013 (ADR-153): starts a phase analysis job and publishes its completed result as the shared latest result.
+    // The owner is empty for a job that the musician started from the panel.
+    std::string start_phase(std::shared_ptr<const Project> project, PhaseRequest request, std::string startedBy, bool agent);
+    void cancel_phase(const std::string& id, const std::string& owner = {});
+    AudioJobInfo phase_status(const std::string& id) const;
     // The script that a client runs now, for the footer. The musician can stop any of them.
     std::optional<script::Run> running_script() const { return scripts.active(); }
     static constexpr std::chrono::milliseconds script_shown_after{300};
@@ -191,6 +196,14 @@ private:
     std::optional<RunningPreset> running_preset;
     std::deque<RequestOutcome> file_outcomes;
     std::deque<Bounce> bounces;
+    struct PhaseJob {
+        std::string id, owner, label;
+        std::shared_ptr<const Project> project;
+        std::int64_t startedUnixMs{};
+        bool agent{};
+    };
+    std::deque<PhaseJob> phase_jobs;
+    void service_phase();
     struct WaitingEditors {
         EditorWait wait;
         std::string owner;

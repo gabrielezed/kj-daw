@@ -126,6 +126,7 @@ public:
     int verify_long_export_device(const juce::File& fixture, const juce::File& folder);
     int verify_multicore(const juce::File& folder);
     int verify_multicore_device(const juce::File& folder, double secondsPerCase, double enduranceMinutes);
+    int verify_phase_live(const juce::File& folder);
 #endif
     static juce::String build_details();
 

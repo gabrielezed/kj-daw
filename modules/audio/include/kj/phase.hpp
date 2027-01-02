@@ -6,6 +6,8 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <iosfwd>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -16,6 +18,8 @@
 // as they are placed: before item gain, take gain, faders, pans and effects; track polarity switches are applied as heard.
 // Channels of a stereo recording are summed to mono, and a recording whose sides cancel that way is marked, not judged.
 namespace kj {
+
+inline constexpr std::size_t phase_max_tracks = 64, phase_max_curves = 64, phase_max_measurements = 1024;
 
 enum class PhaseReason : unsigned char {
     muted,
@@ -105,7 +109,17 @@ struct PhaseResult {
     std::vector<PhasePairResult> pairs{};
 };
 
+void validate_phase_request(const Project&, const PhaseRequest&);
 PhaseResult analyze_phase(const Project&, const PhaseRequest&, std::stop_token stop = {},
                           const std::function<void(double)>& progress = {});
+// The deepest predicted notch in dB over 20 Hz to 20 kHz for one reliable measurement, assuming equal levels and full
+// coherence. Null when the measurement is not clear.
+std::optional<double> phase_worst_level_db(const PhaseMeasurement&);
+std::optional<double> phase_pair_worst_level_db(const PhasePairResult&);
+// True when an edit touched the analyzed tracks, their ancestors, their recordings or the tempo map. Edits elsewhere
+// and Solo leave the result current.
+bool phase_result_stale(const Project& current, const Project& analysed, const PhaseResult&);
+// The JSON result shared by the headless command, the live gateway and MCP. Pairs are sorted worst first.
+void write_phase_result(std::ostream&, const PhaseResult&);
 
 } // namespace kj

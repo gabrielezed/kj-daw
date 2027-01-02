@@ -6,6 +6,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <set>
 #include <tuple>
 
@@ -157,12 +158,14 @@ void append_interval(std::vector<FrameRange>& ranges, std::uint64_t start, std::
 
 } // namespace
 
-PhaseResult analyze_phase(const Project& project, const PhaseRequest& request, std::stop_token stop,
-                          const std::function<void(double)>& progress) {
-    if (request.tracks.size() < 1) throw Error(ErrorCode::invalid, "Choose at least one track");
-    if (request.tracks.size() > 64) throw Error(ErrorCode::limit, "Choose at most 64 tracks");
+void validate_phase_request(const Project& project, const PhaseRequest& request) {
+    if (request.tracks.empty()) throw Error(ErrorCode::invalid, "Choose at least one track");
+    if (request.tracks.size() > phase_max_tracks)
+        throw Error(ErrorCode::limit, "Choose at most " + std::to_string(phase_max_tracks) + " tracks");
     if (request.range.start.value < 0 || request.range.end <= request.range.start || request.range.end.value > max_tick)
         throw Error(ErrorCode::invalid, "Choose a non-empty range inside the project");
+    if (request.curves.size() > phase_max_curves)
+        throw Error(ErrorCode::limit, "Ask for at most " + std::to_string(phase_max_curves) + " curves");
     std::set<std::uint64_t> chosen;
     for (const auto id : request.tracks) {
         if (!chosen.insert(id.value).second) throw Error(ErrorCode::invalid, "Choose each track once");
@@ -171,12 +174,89 @@ PhaseResult analyze_phase(const Project& project, const PhaseRequest& request, s
     }
     if (request.reference.value && !chosen.contains(request.reference.value))
         throw Error(ErrorCode::invalid, "The reference track must be one of the chosen tracks");
-    std::set<std::pair<std::uint64_t, std::uint64_t>> curveSet;
-    for (const auto& [from, to] : request.curves) {
+    for (const auto& [from, to] : request.curves)
         if (from.value == to.value || !chosen.contains(from.value) || !chosen.contains(to.value))
             throw Error(ErrorCode::invalid, "A curve pair must name two different chosen tracks");
-        curveSet.emplace(std::min(from.value, to.value), std::max(from.value, to.value));
+}
+
+std::optional<double> phase_worst_level_db(const PhaseMeasurement& measurement) {
+    if (!measurement.clear) return std::nullopt;
+    const auto rate = static_cast<double>(measurement.rate);
+    if (rate <= 0) return std::nullopt;
+    const auto top = std::min(20'000.0, rate / 2.0);
+    const auto low = 20.0;
+    if (top < low) return std::nullopt;
+    const auto delay = std::abs(measurement.heard_delay_frames);
+    const auto sign = measurement.heard_inverted ? -1.0 : 1.0;
+    const auto ratio = [&](double frequency) { return 1.0 + sign * std::cos(2.0 * std::numbers::pi * frequency * delay / rate); };
+    double smallest = std::min(ratio(low), ratio(top));
+    const auto phi_low = 2.0 * std::numbers::pi * low * delay / rate;
+    const auto phi_high = 2.0 * std::numbers::pi * top * delay / rate;
+    if (phi_high - phi_low >= 2.0 * std::numbers::pi) return -120.0;
+    const auto target = sign > 0 ? std::numbers::pi : 0.0; // Where sign * cos is -1.
+    for (auto k = static_cast<int>(std::floor((phi_low - target) / (2.0 * std::numbers::pi))) - 1;
+         k <= static_cast<int>(std::ceil((phi_high - target) / (2.0 * std::numbers::pi))) + 1; ++k) {
+        const auto phase = target + 2.0 * std::numbers::pi * k;
+        if (phase < phi_low || phase > phi_high) continue;
+        const auto frequency = phase * rate / (2.0 * std::numbers::pi * delay);
+        smallest = std::min(smallest, ratio(frequency));
     }
+    return std::max(-120.0, 10.0 * std::log10(std::max(smallest, 1e-12)));
+}
+
+std::optional<double> phase_pair_worst_level_db(const PhasePairResult& pair) {
+    std::optional<double> worst;
+    for (const auto& measurement : pair.measurements) {
+        const auto found = phase_worst_level_db(measurement);
+        if (!found) continue;
+        worst = worst ? std::min(*worst, *found) : *found;
+    }
+    return worst;
+}
+
+bool phase_result_stale(const Project& current, const Project& analysed, const PhaseResult& result) {
+    if (current.tempos != analysed.tempos) return true;
+    const auto track = [](const Project& project, TrackId id) {
+        return std::ranges::find(project.tracks, id, &Track::id);
+    };
+    const auto asset = [](const Project& project, AudioAssetId id) {
+        return std::ranges::find(project.assets, id, &AudioAsset::id);
+    };
+    std::set<std::uint64_t> seen;
+    for (const auto& entry : result.tracks) {
+        auto id = entry.id;
+        for (;;) {
+            if (!seen.insert(id.value).second) break;
+            const auto before = track(analysed, id);
+            const auto now = track(current, id);
+            if (before == analysed.tracks.end() || now == current.tracks.end()) return true;
+            auto first = *before, second = *now;
+            first.mix.solo = second.mix.solo = false;
+            if (!(first == second)) return true;
+            for (const auto& region : before->regions) {
+                const auto check_asset = [&](AudioAssetId asset_id) {
+                    const auto old_asset = asset(analysed, asset_id);
+                    const auto new_asset = asset(current, asset_id);
+                    return old_asset == analysed.assets.end() || new_asset == current.assets.end() ||
+                           old_asset->metadata != new_asset->metadata || old_asset->content != new_asset->content;
+                };
+                if (check_asset(region.asset)) return true;
+                for (const auto& take : region.takes)
+                    if (check_asset(take.asset)) return true;
+            }
+            if (!before->parent.value) break;
+            id = before->parent;
+        }
+    }
+    return false;
+}
+
+PhaseResult analyze_phase(const Project& project, const PhaseRequest& request, std::stop_token stop,
+                          const std::function<void(double)>& progress) {
+    validate_phase_request(project, request);
+    std::set<std::pair<std::uint64_t, std::uint64_t>> curveSet;
+    for (const auto& [from, to] : request.curves)
+        curveSet.emplace(std::min(from.value, to.value), std::max(from.value, to.value));
     if (progress) progress(0.0);
     check_audio_stop(stop);
 
@@ -306,6 +386,8 @@ PhaseResult analyze_phase(const Project& project, const PhaseRequest& request, s
             result.pairs.push_back({request.tracks[i], request.tracks[j], {}, std::move(pairOmissions)});
         }
     }
+    if (specs.size() > phase_max_measurements)
+        throw Error(ErrorCode::limit, "Too many separate placements to analyze at once. Choose a shorter range or fewer tracks");
     check_audio_stop(stop);
 
     std::map<unsigned, std::vector<PlacedSignal>> banks;
@@ -339,7 +421,7 @@ PhaseResult analyze_phase(const Project& project, const PhaseRequest& request, s
     std::vector<PhaseSummary> summaries(specs.size());
     std::map<unsigned, std::vector<std::size_t>> byRate;
     for (std::size_t index = 0; index < specs.size(); ++index) byRate[specs[index].rate].push_back(index);
-    std::size_t finishedRates = 0;
+    std::size_t rateIndex = 0;
     for (const auto& [rate, indices] : byRate) {
         check_audio_stop(stop);
         auto& bank = bank_for(rate);
@@ -347,10 +429,14 @@ PhaseResult analyze_phase(const Project& project, const PhaseRequest& request, s
         plans.reserve(indices.size());
         for (const auto index : indices)
             plans.push_back({specs[index].fromTrack, specs[index].toTrack, specs[index].intervals});
-        const auto measured = measure_phase_summaries(bank, rate, plans, stop);
+        const auto report = [&](double fraction) {
+            if (progress && !byRate.empty())
+                progress(0.8 * (static_cast<double>(rateIndex) + fraction) / static_cast<double>(byRate.size()));
+        };
+        const auto measured = measure_phase_summaries(bank, rate, plans, stop,
+                                                      progress ? std::function<void(double)>(report) : std::function<void(double)>{});
         for (std::size_t offset = 0; offset < indices.size(); ++offset) summaries[indices[offset]] = measured[offset];
-        ++finishedRates;
-        if (progress) progress(0.8 * static_cast<double>(finishedRates) / static_cast<double>(byRate.size()));
+        ++rateIndex;
     }
 
     for (std::size_t index = 0; index < specs.size(); ++index) {

@@ -2,6 +2,7 @@
 
 #include "PresetWork.hpp"
 
+#include <kj/phase.hpp>
 #include <kj/persistence.hpp>
 #include <kj/preset_library.hpp>
 #include <kj/media_services.hpp>
@@ -220,6 +221,18 @@ inline std::string variant_step(const std::string& variant) {
     return step;
 }
 
+// MIX-013 (ADR-153): the latest phase analysis of the open project, shared by the musician and authorized agents.
+// Bounded to one result and cleared when the project is replaced or closed.
+struct SharedPhaseAnalysis {
+    std::shared_ptr<const PhaseResult> result;
+    std::shared_ptr<const Project> project; // The revision that was analyzed, to tell whether later edits touched it
+    std::string startedBy;
+    bool agent{};
+    std::int64_t startedAtUnixMs{};
+    std::int64_t finishedAtUnixMs{};
+    bool stale(const Project& current) const { return !result || !project || phase_result_stale(current, *project, *result); }
+};
+
 class WorkspaceState {
 public:
     explicit WorkspaceState(const DeviceCatalog& catalog = empty_device_catalog) : devices(catalog) {
@@ -244,6 +257,7 @@ public:
         opened = storage ? initial.project : nullptr;
         moment_due.reset();
         selection = {};
+        shared_phase.reset();
         publish();
     }
 
@@ -276,6 +290,7 @@ public:
         version_base.clear();
         ++generation;
         selection = {};
+        shared_phase.reset();
         publish();
     }
 
@@ -522,6 +537,7 @@ public:
     Selection selection;
     std::filesystem::path path;
     std::uint64_t generation{};
+    std::optional<SharedPhaseAnalysis> shared_phase;
     std::uint64_t baseline{}; // Changes when a document is opened or saved: earlier unsaved work was kept or given up.
     std::string version_base;
     std::uint64_t history_epoch{};

@@ -442,6 +442,7 @@ std::vector<PhaseSummary> measure_phase_summaries(std::span<const PlacedSignal> 
         }
         for (std::size_t signal = 0; signal < signals.size(); ++signal) {
             if (!used[signal]) continue;
+            check_audio_stop(stop);
             compute_track_spectrum(signals[signal], start, size, hann, spectra[signal], samples, &meters[signal]);
         }
         for (const auto index : indices) {

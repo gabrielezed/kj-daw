@@ -7,6 +7,8 @@
 #include <kj/channel_render.hpp>
 #include <kj/listening.hpp>
 #include <kj/audio_jobs.hpp>
+#include <kj/playback.hpp>
+#include <kj/phase.hpp>
 #include <kj/mix_graph.hpp>
 #include <kj/project_diff.hpp>
 #include <kj/combine.hpp>
@@ -69,6 +71,7 @@ constexpr auto usage =
     "kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]] [--cuts [OFFSET LIMIT]]\n"
     "kj-headless fit PROJECT REGION_ID [--base TRACK[,TRACK...]] [--bpm BPM]\n"
     "kj-headless fit-candidates PROJECT START_TICK ASSET[,ASSET...] [--base TRACK[,TRACK...]] [--bpm BPM]\n"
+    "kj-headless analyze-phase PROJECT TRACK[,TRACK...] [--reference TRACK] [--range START END | --section NAME] [--curve FROM:TO[,FROM:TO...]] [--report]\n"
     "kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS\n"
     "kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS\n"
     "kj-headless device-values PROJECT CHANNEL SLOT [FILTER]\n"
@@ -925,6 +928,84 @@ int run(const std::vector<std::string>& args) {
         const auto project = load_project(path(args[1]));
         std::cout << std::setprecision(10);
         write_fit_candidates(std::cout, project, fit_candidates(project, request, devices));
+        std::cout << '\n';
+    } else if (op == "analyze-phase" && size >= 3) {
+        const auto usage_text = "Usage: analyze-phase PROJECT TRACK[,TRACK...] [--reference TRACK] [--range START END | --section NAME] [--curve FROM:TO[,FROM:TO...]] [--report]";
+        PhaseRequest request;
+        {
+            std::istringstream list(args[2]);
+            for (std::string token; std::getline(list, token, ',');) {
+                if (request.tracks.size() == phase_max_tracks) throw Error(ErrorCode::limit, "Choose at most 64 tracks");
+                request.tracks.push_back({number(token)});
+            }
+            if (request.tracks.empty()) throw Error(ErrorCode::format, usage_text);
+        }
+        std::optional<TickRange> ticks;
+        std::string section;
+        bool report = false;
+        for (std::size_t i = 3; i < args.size();) {
+            const auto& option = args[i++];
+            if (option == "--reference" && i < args.size()) {
+                request.reference = {number(args[i++])};
+            } else if (option == "--range" && i + 1 < args.size()) {
+                ticks = TickRange{tick(args[i]), tick(args[i + 1])};
+                i += 2;
+            } else if (option == "--section" && i < args.size()) {
+                section = args[i++];
+            } else if (option == "--curve" && i < args.size()) {
+                std::istringstream list(args[i++]);
+                for (std::string token; std::getline(list, token, ',');) {
+                    const auto colon = token.find(':');
+                    if (colon == std::string::npos || colon == 0 || colon + 1 >= token.size())
+                        throw Error(ErrorCode::invalid, "A curve is two track IDs joined by a colon");
+                    if (request.curves.size() == phase_max_curves) throw Error(ErrorCode::limit, "Ask for at most 64 curves");
+                    request.curves.emplace_back(TrackId{number(token.substr(0, colon))}, TrackId{number(token.substr(colon + 1))});
+                }
+            } else if (option == "--report") {
+                report = true;
+            } else {
+                throw Error(ErrorCode::format, usage_text);
+            }
+        }
+        if (ticks && !section.empty()) throw Error(ErrorCode::invalid, "Choose --range or --section, not both");
+        const auto loaded = std::make_shared<const Project>(load_project(path(args[1])));
+        if (ticks) request.range = *ticks;
+        else if (!section.empty()) request.range = section_range(*loaded, section);
+        else {
+            const auto extent = playback_extent(*loaded);
+            if (extent.value <= 0) throw Error(ErrorCode::invalid, "The project has no audio or music to analyze");
+            request.range = {Tick{0}, extent};
+        }
+        if (!request.reference.value) request.reference = request.tracks.front();
+        request.revision = 0;
+        validate_phase_request(*loaded, request);
+        AudioJobs jobs(devices);
+        const auto id = std::string{"headless-phase"};
+        const auto admitted = jobs.submit_phase("headless", id, loaded, request);
+        const auto watch = watch_interrupt([&] {
+            try { jobs.cancel("headless", id, AudioJobKind::analysis); } catch (const Error&) {}
+        });
+        unsigned last_progress = 0xffffffffu;
+        AudioJobInfo info;
+        for (;;) {
+            info = jobs.status("headless", id, AudioJobKind::analysis);
+            if (report && info.progress_permille != last_progress) {
+                last_progress = info.progress_permille;
+                std::cerr << "{\"state\":\"running\",\"jobId\":\"" << admitted.id << "\",\"progress\":"
+                          << static_cast<double>(info.progress_permille) / 1000.0 << "}\n";
+            }
+            if (info.state != AudioJobState::queued && info.state != AudioJobState::running) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (info.state == AudioJobState::cancelled) throw AudioCancelled{};
+        if (info.state != AudioJobState::completed || !info.phase) {
+            auto code = ErrorCode::invalid;
+            for (const auto candidate : {ErrorCode::invalid, ErrorCode::missing, ErrorCode::conflict, ErrorCode::limit,
+                                         ErrorCode::format, ErrorCode::version, ErrorCode::io, ErrorCode::history})
+                if (code_name(candidate) == info.error) code = candidate;
+            throw Error(code, info.error_message.empty() ? "Phase analysis did not complete" : info.error_message);
+        }
+        write_phase_result(std::cout, *info.phase);
         std::cout << '\n';
     } else if ((size == 5 && op == "device-query") || (size == 6 && op == "insert-query")) {
         const bool insert = op == "insert-query";
