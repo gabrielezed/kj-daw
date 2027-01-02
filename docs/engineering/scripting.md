@@ -1,6 +1,6 @@
 # Lua scripts
 
-A script is one Lua 5.5 program that edits and reads a project through the public operations and queries. The [specification](../specifications/12-scripting-runtime.md) is the contract. `kj-headless` runs scripts on Linux and Windows, and the desktop runs them for a client with the [`script.*` methods](live-protocol.md). An agent uses the MCP tool [`kj_run_script`](mcp.md#tools-and-recovery).
+A script is one Lua 5.5 program that edits and reads a project through the public operations and queries. The [specification](../specifications/12-scripting-runtime.md) is the contract. `kj-headless` runs scripts on Linux and Windows, and the desktop runs them for a client with the [`script.*` methods](live-protocol.md). An agent uses the MCP tool [`kj_run_script`](mcp.md#tools-and-recovery). Packaged `kj-headless` and `kj-script` programs, the `kj-headless` skill and four file-based audio examples are described in the [headless audio guide](headless-audio.md).
 
 ```text
 kj-headless script PROJECT SCRIPT.lua|saved:NAME OUTPUT [--args JSON] [--seed N] [--save NAME] [--report]
