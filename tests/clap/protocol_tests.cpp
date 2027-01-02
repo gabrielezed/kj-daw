@@ -66,7 +66,7 @@ TEST_CASE("The block link forwards timed parameter points and rejects overflow",
     ProcessorContext context{0, {}, 120000, 4, 4, false};
     context.parameters = points;
     std::array<float, 64> left{}, right{};
-    left.fill(1);
+    left.fill(1.f);
     FakePort port;
     REQUIRE(link.process(port, context, {}, left, right));
     REQUIRE(port.sent.parameter_count == 2);
@@ -76,13 +76,13 @@ TEST_CASE("The block link forwards timed parameter points and rejects overflow",
     CHECK(port.sent.parameters[1].offset == 32);
     CHECK(port.sent.parameters[1].index == 1);
     CHECK(port.sent.parameters[1].value == 0.2);
-    CHECK(port.sent.pcm.left[0] == 1);
+    CHECK(port.sent.pcm.left[0] == 1.f);
 
     BlockLink overflowing;
     REQUIRE(overflowing.activate(*start, ready));
     const std::vector<ProcessorParameter> tooMany(parameter_point_limit + 1, {0, 0, 0.5});
     context.parameters = tooMany;
-    left.fill(1);
+    left.fill(1.f);
     CHECK_FALSE(overflowing.process(port, context, {}, left, right));
     CHECK(overflowing.status().reason == Reason::protocol);
     CHECK(left == std::array<float, 64>{});
