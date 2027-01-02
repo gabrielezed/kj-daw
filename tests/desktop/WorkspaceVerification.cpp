@@ -6012,7 +6012,7 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
             selector.show(selection.view.project->tracks.front().id);
             auto* type = control<juce::ComboBox>(selector, "Instrument type");
             if (!type) throw std::runtime_error("Missing instrument selector");
-            type->setText("KJ ABI Instrument", juce::sendNotificationSync);
+            type->setText("KJ ABI Instrument   /   VST3", juce::sendNotificationSync);
             const auto& chosen = selection.view.project->tracks.front().instrument;
             if (chosen.type != state.view.project->tracks.front().instrument.type ||
                 !chosen.parameters.empty() || chosen.opaque.size() < 240 * 1024)
