@@ -148,7 +148,7 @@ foreach ($kind in 'instrumentTypes', 'effectTypes') {
     $label = if ($kind -eq 'instrumentTypes') { 'Instruments' } else { 'Effects' }
     $lines.Add("- ${label}: $($described -join ', ')")
 }
-$lines.Add('- Windows x64 desktop builds add VST3 instruments and effects discovered at run time.')
+$lines.Add('- Windows x64 desktop builds add VST3 and CLAP instruments and effects discovered at run time.')
 $lines.Add('')
 $lines.Add('## Headless commands')
 $lines.Add('')

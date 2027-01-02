@@ -87,13 +87,12 @@ if(WIN32)
         "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp"
         "${PROJECT_SOURCE_DIR}/modules/ui/core/WindowsNotifier.cpp")
     if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|amd64|x86_64")
+        include(cmake/KJClap.cmake)
         add_library(kj_vst3_adapter OBJECT
             "${PROJECT_SOURCE_DIR}/providers/vst3/host.cpp"
             "${PROJECT_SOURCE_DIR}/providers/vst3/effect_host.cpp"
             "${PROJECT_SOURCE_DIR}/providers/vst3/editor_window.cpp"
-            "${PROJECT_SOURCE_DIR}/providers/vst3/scanner.cpp"
-            "${PROJECT_SOURCE_DIR}/providers/common/editor_session.cpp"
-            "${PROJECT_SOURCE_DIR}/providers/common/remote_host.cpp")
+            "${PROJECT_SOURCE_DIR}/providers/vst3/scanner.cpp")
         target_compile_features(kj_vst3_adapter PRIVATE cxx_std_20)
         # JUCE's module implementation sources are linked once by the desktop composition.
         get_target_property(KJ_JUCE_INCLUDES juce::juce_audio_processors INTERFACE_INCLUDE_DIRECTORIES)
@@ -101,12 +100,35 @@ if(WIN32)
         target_compile_definitions(kj_vst3_adapter PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1
             JUCE_PLUGINHOST_VST3=1 JUCE_ASIO=${KJ_JUCE_ASIO} JUCE_JACK=${KJ_JUCE_JACK} JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 NOMINMAX WIN32_LEAN_AND_MEAN)
         target_link_libraries(kj_vst3_adapter PRIVATE kj_device_contracts)
-        target_sources(kj-desktop PRIVATE $<TARGET_OBJECTS:kj_vst3_adapter>)
+        add_library(kj_plugin_common OBJECT
+            "${PROJECT_SOURCE_DIR}/providers/common/editor_session.cpp"
+            "${PROJECT_SOURCE_DIR}/providers/common/remote_host.cpp")
+        target_compile_features(kj_plugin_common PRIVATE cxx_std_20)
+        target_include_directories(kj_plugin_common PRIVATE ${KJ_JUCE_INCLUDES})
+        target_compile_definitions(kj_plugin_common PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1
+            JUCE_ASIO=${KJ_JUCE_ASIO} JUCE_JACK=${KJ_JUCE_JACK} JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(kj_plugin_common PRIVATE kj_device_contracts)
+        target_sources(kj-desktop PRIVATE $<TARGET_OBJECTS:kj_vst3_adapter> $<TARGET_OBJECTS:kj_plugin_common>)
         target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/providers/vst3")
         target_compile_definitions(kj-desktop PRIVATE KJ_VST3_HOST=1 JUCE_PLUGINHOST_VST3=1)
         target_link_libraries(kj-desktop PRIVATE juce::juce_audio_processors juce::juce_cryptography)
+        add_library(kj_clap_adapter OBJECT
+            "${PROJECT_SOURCE_DIR}/providers/clap/clap_runtime.cpp"
+            "${PROJECT_SOURCE_DIR}/providers/clap/clap_scanner.cpp"
+            "${PROJECT_SOURCE_DIR}/providers/clap/clap_backend.cpp"
+            "${PROJECT_SOURCE_DIR}/providers/clap/clap_host.cpp")
+        target_compile_features(kj_clap_adapter PRIVATE cxx_std_20)
+        target_include_directories(kj_clap_adapter PRIVATE ${KJ_JUCE_INCLUDES})
+        target_compile_definitions(kj_clap_adapter PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1
+            JUCE_ASIO=${KJ_JUCE_ASIO} JUCE_JACK=${KJ_JUCE_JACK} JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(kj_clap_adapter PRIVATE kj_device_contracts kj_clap_headers)
+        target_sources(kj-desktop PRIVATE $<TARGET_OBJECTS:kj_clap_adapter>)
+        target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/providers/clap")
+        target_compile_definitions(kj-desktop PRIVATE KJ_CLAP_HOST=1)
+        target_link_libraries(kj-desktop PRIVATE kj_clap_headers)
         if(BUILD_TESTING)
             target_compile_definitions(kj_vst3_adapter PRIVATE KJ_EDITOR_REFERENCE_TEST=1)
+            target_compile_definitions(kj_clap_adapter PRIVATE KJ_ENABLE_DESKTOP_VERIFICATION=1)
             juce_add_plugin(kj-vst3-abi-fixture COMPANY_NAME "KJ Tests"
                 PLUGIN_MANUFACTURER_CODE KjTs PLUGIN_CODE AbI1 IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE
                 FORMATS VST3 PRODUCT_NAME "KJ ABI Instrument" COPY_PLUGIN_AFTER_BUILD FALSE)
@@ -167,6 +189,27 @@ if(WIN32)
                 "${CMAKE_BINARY_DIR}/kj-vst3-effect-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Effect.vst3"
                 "${CMAKE_BINARY_DIR}/vst3-verification")
             set_tests_properties(vst3-effect-determinism PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 120)
+            set(clap_fixture_dir "${CMAKE_BINARY_DIR}/clap-fixtures/$<CONFIG>")
+            foreach(fixture instrument effect)
+                add_library(kj-clap-${fixture}-fixture SHARED "${PROJECT_SOURCE_DIR}/tests/clap/${fixture}.cpp")
+                target_compile_features(kj-clap-${fixture}-fixture PRIVATE cxx_std_20)
+                target_link_libraries(kj-clap-${fixture}-fixture PRIVATE kj_clap_headers)
+                if(MSVC)
+                    target_compile_options(kj-clap-${fixture}-fixture PRIVATE /utf-8)
+                endif()
+                set_target_properties(kj-clap-${fixture}-fixture PROPERTIES
+                    PREFIX "" OUTPUT_NAME "kj-clap-${fixture}" SUFFIX ".clap"
+                    RUNTIME_OUTPUT_DIRECTORY "${clap_fixture_dir}"
+                    LIBRARY_OUTPUT_DIRECTORY "${clap_fixture_dir}"
+                    ARCHIVE_OUTPUT_DIRECTORY "${clap_fixture_dir}"
+                    PDB_OUTPUT_DIRECTORY "${clap_fixture_dir}")
+            endforeach()
+            target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/tests/clap/verification.cpp")
+            add_test(NAME clap-scan-workflow COMMAND kj-desktop --verify-clap-scan
+                "${clap_fixture_dir}/kj-clap-instrument.clap"
+                "${clap_fixture_dir}/kj-clap-effect.clap"
+                "${CMAKE_BINARY_DIR}/clap-verification")
+            set_tests_properties(clap-scan-workflow PROPERTIES LABELS "desktop;integration;clap" TIMEOUT 180)
         endif()
     endif()
     target_link_libraries(kj-desktop PRIVATE kj_platform)
@@ -192,6 +235,12 @@ add_custom_command(TARGET kj-desktop POST_BUILD
             "$<TARGET_FILE_DIR:kj-desktop>/licenses/lame/COPYING.txt"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_LAME_SOURCE}/LICENSE"
             "$<TARGET_FILE_DIR:kj-desktop>/licenses/lame/LICENSE.txt" VERBATIM)
+if(KJ_CLAP_SOURCE)
+    add_custom_command(TARGET kj-desktop POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:kj-desktop>/licenses/clap"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_CLAP_SOURCE}/LICENSE"
+                "$<TARGET_FILE_DIR:kj-desktop>/licenses/clap/LICENSE.txt" VERBATIM)
+endif()
 if(BUILD_TESTING)
     target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_DESKTOP_VERIFICATION=1)
     set(verification_source "${PROJECT_SOURCE_DIR}/tests/desktop/WorkspaceVerification.cpp")

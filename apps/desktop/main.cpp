@@ -5,6 +5,7 @@
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
 #include <kj/preset_library.hpp>
+#include <algorithm>
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
 int verify_compensation();
 int verify_live_tools(const juce::File& shipped, bool write);
@@ -20,6 +21,12 @@ int verify_vst3_effect(const juce::File&, juce::File);
 int verify_vst3_folders(const juce::File& instrument, const juce::File& effect, juce::File);
 int verify_external_effect(const juce::File&, juce::File);
 int verify_effect_determinism(const juce::File&, juce::File);
+#endif
+#endif
+#ifdef KJ_CLAP_HOST
+#include "clap_library.hpp"
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+int verify_clap_scan(const juce::File& instrument, const juce::File& effect, juce::File directory);
 #endif
 #endif
 
@@ -71,6 +78,25 @@ public:
         juce::LookAndFeel::setDefaultLookAndFeel(&secondary_alerts);
         auto args = juce::StringArray::fromTokens(command, true);
         for (auto& arg : args) arg = arg.unquoted();
+#ifdef KJ_CLAP_HOST
+        if (!args.isEmpty() && (args[0] == "--clap-processor-child" || args[0] == "--clap-editor-child")) {
+            setApplicationReturnValue(kj::clap::processor_child(args));
+            quit();
+            return;
+        }
+        if (args.size() == 2 && args[0] == "--scan-clap-child") {
+            setApplicationReturnValue(kj::clap::write_scan_child_response(juce::File(args[1])));
+            quit();
+            return;
+        }
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+        if (args.size() == 4 && args[0] == "--verify-clap-scan") {
+            setApplicationReturnValue(verify_clap_scan(juce::File(args[1]), juce::File(args[2]), juce::File(args[3])));
+            quit();
+            return;
+        }
+#endif
+#endif
 #ifdef KJ_VST3_HOST
         if (!args.isEmpty() && (args[0] == "--vst3-processor-child" || args[0] == "--vst3-editor-child")) {
             setApplicationReturnValue(kj::vst3::processor_child(args));
@@ -299,54 +325,176 @@ public:
         window->workspace().set_autosave(kj::default_autosave_folder());
         window->workspace().set_recordings(kj::default_recordings_folder());
         start_samples();
+#if defined(KJ_VST3_HOST) || defined(KJ_CLAP_HOST)
 #ifdef KJ_VST3_HOST
         external = std::make_unique<kj::vst3::Host>(devices, [this](std::string_view type) { window->workspace().refresh_devices(type); });
+#endif
+#ifdef KJ_CLAP_HOST
+        clap_external = std::make_unique<kj::clap::Host>(devices, [this](std::string_view type) { window->workspace().refresh_devices(type); });
+#endif
         kj::ui::Workspace::PluginHost plugins;
         plugins.offers.list = [this] {
             std::vector<kj::ui::DeviceOffer> offers;
+#ifdef KJ_VST3_HOST
             for (const auto& entry : external->offers())
                 offers.push_back({entry.type, entry.description.name.toStdString(),
                                   entry.description.manufacturerName.toStdString(), entry.description.isInstrument,
                                   entry.fingerprint});
+#endif
+#ifdef KJ_CLAP_HOST
+            for (const auto& entry : clap_external->offers())
+                offers.push_back({entry.type, entry.name, entry.publisher, entry.instrument, entry.fingerprint});
+#endif
             return offers;
         };
         plugins.offers.begin = [this](const std::string& type) {
+#ifdef KJ_CLAP_HOST
+            if (type.starts_with("clap.")) {
+                auto load = clap_external->begin(type);
+                return kj::ui::DeviceLoad{std::move(load.work), std::move(load.finish)};
+            }
+#endif
+#ifdef KJ_VST3_HOST
             auto load = external->begin(type);
             return kj::ui::DeviceLoad{std::move(load.work), std::move(load.finish)};
+#else
+            throw kj::Error(kj::ErrorCode::missing, "No plug-in host offers this type");
+#endif
         };
-        plugins.offers.prepare = [this](const std::string& type) { external->prepare(type); };
-        plugins.rescan = [this] { external->rescan(); };
+        plugins.offers.prepare = [this](const std::string& type) {
+#ifdef KJ_CLAP_HOST
+            if (type.starts_with("clap.")) { clap_external->prepare(type); return; }
+#endif
+#ifdef KJ_VST3_HOST
+            external->prepare(type);
+#else
+            throw kj::Error(kj::ErrorCode::missing, "No plug-in host offers this type");
+#endif
+        };
+        plugins.rescan = [this] {
+#ifdef KJ_VST3_HOST
+            external->rescan();
+#endif
+#ifdef KJ_CLAP_HOST
+            clap_external->rescan();
+#endif
+        };
         plugins.folders.list = [this] {
             std::vector<kj::ui::SearchedFolder> folders;
-            for (const auto& folder : external->folders()) {
-                using From = kj::vst3::SearchedFolder::State;
-                using To = kj::ui::SearchedFolder::State;
-                folders.push_back({folder.path, folder.problem, folder.standard,
-                                   folder.state == From::found ? To::found : folder.state == From::missing ? To::missing :
-                                   folder.state == From::incomplete ? To::incomplete : To::waiting, folder.plugins});
-            }
+            const auto add = [&](const std::vector<kj::hosting::SearchedFolder>& list) {
+                for (const auto& folder : list) {
+                    using From = kj::hosting::SearchedFolder::State;
+                    using To = kj::ui::SearchedFolder::State;
+                    const auto state = folder.state == From::found ? To::found : folder.state == From::missing ? To::missing :
+                                       folder.state == From::incomplete ? To::incomplete : To::waiting;
+                    const auto existing = std::ranges::find(folders, folder.path, &kj::ui::SearchedFolder::path);
+                    if (existing == folders.end()) {
+                        folders.push_back({folder.path, folder.problem, folder.standard, state, folder.plugins});
+                    } else {
+                        existing->items += folder.plugins;
+                        existing->standard = existing->standard || folder.standard;
+                        if (state != To::found && (existing->state == To::found || state == To::incomplete)) existing->state = state;
+                        if (folder.problem.isNotEmpty())
+                            existing->problem = existing->problem.isEmpty() ? folder.problem : existing->problem + "; " + folder.problem;
+                    }
+                }
+            };
+#ifdef KJ_VST3_HOST
+            add(external->folders());
+#endif
+#ifdef KJ_CLAP_HOST
+            add(clap_external->folders());
+#endif
             return folders;
         };
-        plugins.folders.progress = [this] { return external->progress(); };
-        plugins.folders.add = [this](const juce::File& folder) { external->add_folder(folder); };
-        plugins.folders.change = [this](const juce::String& path, const juce::File& to) { external->change_folder(path, to); };
-        plugins.folders.remove = [this](const juce::String& path) { external->remove_folder(path); };
+        plugins.folders.progress = [this] {
+            juce::String text;
+#ifdef KJ_VST3_HOST
+            text = external->progress();
+#endif
+#ifdef KJ_CLAP_HOST
+            const auto clap = clap_external->progress();
+            if (clap.isNotEmpty()) text = text.isNotEmpty() ? text + " / " + clap : clap;
+#endif
+            return text;
+        };
+        const auto knows_folder = [](const auto& host, const juce::String& path, bool custom_only) {
+            for (const auto& folder : host->folders())
+                if (folder.path == path && (!custom_only || !folder.standard)) return true;
+            return false;
+        };
+        plugins.folders.add = [this, knows_folder](const juce::File& folder) {
+            bool added = false;
+#ifdef KJ_VST3_HOST
+            if (!knows_folder(external, folder.getFullPathName(), false)) { external->add_folder(folder); added = true; }
+#endif
+#ifdef KJ_CLAP_HOST
+            if (!knows_folder(clap_external, folder.getFullPathName(), false)) { clap_external->add_folder(folder); added = true; }
+#endif
+            if (!added) throw kj::Error(kj::ErrorCode::conflict, "KJ already searches this folder");
+        };
+        plugins.folders.change = [this, knows_folder](const juce::String& path, const juce::File& to) {
+            bool changed = false;
+#ifdef KJ_VST3_HOST
+            if (knows_folder(external, path, true)) { external->change_folder(path, to); changed = true; }
+#endif
+#ifdef KJ_CLAP_HOST
+            if (knows_folder(clap_external, path, true)) { clap_external->change_folder(path, to); changed = true; }
+#endif
+            if (!changed) throw kj::Error(kj::ErrorCode::missing, "This folder is no longer in the list");
+        };
+        plugins.folders.remove = [this, knows_folder](const juce::String& path) {
+            bool removed = false;
+#ifdef KJ_VST3_HOST
+            if (knows_folder(external, path, true)) { external->remove_folder(path); removed = true; }
+#endif
+#ifdef KJ_CLAP_HOST
+            if (knows_folder(clap_external, path, true)) { clap_external->remove_folder(path); removed = true; }
+#endif
+            if (!removed) throw kj::Error(kj::ErrorCode::missing, "This folder is no longer in the list");
+        };
         plugins.show_report = [this] {
+            juce::String report;
+#ifdef KJ_VST3_HOST
+            report = external->report();
+#endif
+#ifdef KJ_CLAP_HOST
+            report = report.isEmpty() ? clap_external->report() : report + "\n\n" + clap_external->report();
+#endif
             juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::InfoIcon)
-                .withTitle("Plug-in Scan Report").withMessage(external->report()).withButton("Close")
+                .withTitle("Plug-in Scan Report").withMessage(report).withButton("Close")
                 .withAssociatedComponent(&window->workspace()), nullptr);
         };
         window->workspace().set_plugin_host(std::move(plugins));
-        window->workspace().set_device_editor([this](auto* provider) { return external->has_editor(provider); },
-            [this](const auto& state, auto commit, auto audition, auto report) {
-                return external->open_editor(state, window->getWindowHandle(), std::move(commit), std::move(audition), std::move(report));
-            });
+        window->workspace().set_device_editor([this](auto* provider) {
+#ifdef KJ_VST3_HOST
+            if (external->has_editor(provider)) return true;
+#endif
+#ifdef KJ_CLAP_HOST
+            if (clap_external->has_editor(provider)) return true;
+#endif
+            return false;
+        }, [this](const auto& state, auto commit, auto audition, auto report) {
+#ifdef KJ_CLAP_HOST
+            if (state.type.starts_with("clap."))
+                return clap_external->open_editor(state, window->getWindowHandle(), std::move(commit), std::move(audition), std::move(report));
 #endif
 #ifdef KJ_VST3_HOST
+            return external->open_editor(state, window->getWindowHandle(), std::move(commit), std::move(audition), std::move(report));
+#else
+            throw kj::Error(kj::ErrorCode::missing, "Original plug-in editor is unavailable");
+#endif
+        });
+#endif
         // Discovery needs no approval: changed modules are scanned in a constrained process, and a plug-in loads
         // when first chosen or when the open project needs it.
+#ifdef KJ_VST3_HOST
         external->start_library([this](juce::String text, bool error) { window->workspace().plugin_status(std::move(text), error); },
                                 [this] { window->workspace().plugins_changed(); });
+#endif
+#ifdef KJ_CLAP_HOST
+        clap_external->start_library([this](juce::String text, bool error) { window->workspace().plugin_status(std::move(text), error); },
+                                     [this] { window->workspace().plugins_changed(); });
 #endif
         // An unknown or retired option, such as --demo in an old shortcut, opens an empty project.
         kj::ui::Workspace::Startup steps{[this](const kj::ui::LoadStep& step) { if (splash) splash->set(step); }, [this] { finish_start(); }};
@@ -418,6 +566,9 @@ public:
 #ifdef KJ_VST3_HOST
         external.reset();
 #endif
+#ifdef KJ_CLAP_HOST
+        clap_external.reset();
+#endif
         properties.saveIfNeeded();
         juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
     }
@@ -436,6 +587,9 @@ private:
     kj::ui::DevicePanels panels = kj::make_application_panels();
 #ifdef KJ_VST3_HOST
     std::unique_ptr<kj::vst3::Host> external;
+#endif
+#ifdef KJ_CLAP_HOST
+    std::unique_ptr<kj::clap::Host> clap_external;
 #endif
     juce::ApplicationProperties properties;
     std::unique_ptr<Window> window;
