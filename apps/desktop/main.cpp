@@ -209,6 +209,13 @@ public:
             quit();
             return;
         }
+        if (args.size() == 2 && args[0] == "--verify-phase") {
+            auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+            setApplicationReturnValue(isolated->verify_phase(
+                juce::File::getCurrentWorkingDirectory().getChildFile(args[1])));
+            quit();
+            return;
+        }
         if (args.size() == 2 && args[0] == "--verify-phase-live") {
             auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
             setApplicationReturnValue(isolated->verify_phase_live(

@@ -41,6 +41,8 @@
 
 namespace kj::ui {
 
+class PhasePanel;
+
 enum Action {
     new_project = 1, open_project, save, save_as, render_window, render_to_audio,
     undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
@@ -51,7 +53,7 @@ enum Action {
     mixer_view, export_reference_wave, assets_view, import_audio, library_view, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, plugin_folders, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
-    versions_view, save_checkpoint, item_properties, relations_view,
+    versions_view, save_checkpoint, item_properties, relations_view, phase_view,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, previous_take, implode_takes, try_part_variant,
     typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications,
     clear_recent, settings_view, recover_unsaved, record_audio, metronome_click, sample_folders,
@@ -126,6 +128,7 @@ public:
     int verify_long_export_device(const juce::File& fixture, const juce::File& folder);
     int verify_multicore(const juce::File& folder);
     int verify_multicore_device(const juce::File& folder, double secondsPerCase, double enduranceMinutes);
+    int verify_phase(const juce::File& folder);
     int verify_phase_live(const juce::File& folder);
 #endif
     static juce::String build_details();
@@ -317,8 +320,11 @@ private:
     VersionsPanel* versions_panel{};
     SendChangesPanel* send_panel{}; // Lives in send_window while it is open.
     RelationsPanel* relations_panel{}; // Lives in relations_window while it is open.
+    std::unique_ptr<juce::DocumentWindow> phase_window;
+    PhasePanel* phase_panel{}; // Lives in phase_window while it is open.
     void show_versions();
     void show_relations();
+    void show_phase();
     void show_send_changes(const Mixer::SoundPlace& place);
     void refresh_versions();
     void select_variant(const std::string& name);
