@@ -125,8 +125,8 @@ public:
     // `file` must expect wave_file_bytes() of the same frames.
     WaveWriter(StagedFile& file, WaveSamples samples, unsigned rate, unsigned channels, std::uint64_t frames,
                std::size_t flush_bytes = wave_buffer_bytes, bool loop = false)
-        : samples_(samples), rate_(rate), channels_(channels), loop_(loop),
-          expected_(wave_data_bytes(samples, channels, frames, loop)),
+        : samples_(samples), rate_(rate), channels_(channels),
+          expected_(wave_data_bytes(samples, channels, frames, loop)), loop_(loop),
           header_(wave_header(samples, rate, channels, expected_, loop, frames)), file_(file), flush_bytes_(flush_bytes) {
         write(header_);
     }
