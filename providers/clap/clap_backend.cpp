@@ -1,5 +1,5 @@
+#include "clap_internal.hpp"
 #include "clap_library.hpp"
-#include "../common/remote_host.hpp"
 #include <kj/display_text.hpp>
 #include <algorithm>
 #include <array>
@@ -15,37 +15,6 @@
 #include <vector>
 
 namespace kj::clap {
-namespace {
-
-struct ClapParam {
-    std::string id, label, unit, group;
-    clap_id clap_id{};
-    ParameterKind kind{ParameterKind::continuous};
-    double minimum{}, maximum{}, step{};
-    ParameterScale scale{ParameterScale::normalized};
-    ParameterValue initial{};
-    std::vector<std::string> labels;
-    std::vector<ParameterChoice> choices;
-    void* cookie{};
-    clap_param_info_flags flags{};
-};
-
-struct ClapOwner {
-    std::string type, name, path, digest;
-    bool instrument{};
-    bool editor{};
-    std::unique_ptr<ClapModule> module;
-    HostContext context;
-    ClapPlugin plugin;
-    std::vector<ClapParam> params;
-    std::vector<ParameterDescriptor> descriptors;
-    std::unordered_map<std::string_view, std::size_t> index;
-    DeviceState defaults;
-    bool clap_notes{true};
-
-    ~ClapOwner() = default;
-};
-
 ParameterValue native_value(const ClapParam& param, double value) {
     const auto kind = param.kind;
     if (kind == ParameterKind::boolean) return value >= 0.5;
@@ -63,6 +32,7 @@ double plugin_value(const ClapParam& param, const ParameterValue& value) {
 
 double initial_plugin_value(const ClapParam& param) { return plugin_value(param, param.initial); }
 
+namespace {
 struct StateStream {
     std::vector<std::uint8_t> bytes;
     std::size_t limit{state_max_payload};
@@ -95,6 +65,7 @@ std::int64_t CLAP_ABI state_read(const clap_istream_t* stream, void* buffer, std
     in->position += count;
     return static_cast<std::int64_t>(count);
 }
+} // namespace
 
 DeviceState capture_state(const ClapOwner& owner) {
     const auto* state = owner.plugin.state();
@@ -126,6 +97,7 @@ void validate_state(const ClapOwner& owner, const DeviceState& state) {
     validate_clap_state(state.opaque.view(), owner.digest);
 }
 
+namespace {
 struct EmptyOutput {
     static bool CLAP_ABI push(const clap_output_events_t*, const clap_event_header_t*) { return true; }
 };
@@ -133,6 +105,7 @@ struct EmptyInput {
     static std::uint32_t CLAP_ABI size(const clap_input_events_t*) { return 0; }
     static const clap_event_header_t* CLAP_ABI get(const clap_input_events_t*, std::uint32_t) { return nullptr; }
 };
+} // namespace
 
 void restore_state(ClapOwner& owner, const DeviceState& state) {
     validate_state(owner, state);
@@ -177,6 +150,41 @@ void restore_state(ClapOwner& owner, const DeviceState& state) {
             return &self->events[index].header;
         }
     } input{events};
+    clap_input_events_t in{&input, &Input::size, &Input::get};
+    clap_output_events_t out{nullptr, &EmptyOutput::push};
+    params_ext->flush(&owner.plugin.plugin(), &in, &out);
+}
+
+void apply_parameter(ClapOwner& owner, std::string_view id, const ParameterValue& value) {
+    const auto found = owner.index.find(id);
+    if (found == owner.index.end()) throw Error(ErrorCode::invalid, "Unknown CLAP parameter");
+    const auto index = found->second;
+    validate_parameter(owner.descriptors[index], value);
+    const auto& param = owner.params[index];
+    const auto* params_ext = owner.plugin.params();
+    if (!params_ext || !params_ext->flush) throw Error(ErrorCode::format, "CLAP parameter metadata changed");
+    clap_event_param_value_t event{};
+    event.header.size = sizeof(event);
+    event.header.time = 0;
+    event.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    event.header.type = CLAP_EVENT_PARAM_VALUE;
+    event.param_id = param.clap_id;
+    event.cookie = param.cookie;
+    event.note_id = -1;
+    event.port_index = -1;
+    event.channel = -1;
+    event.key = -1;
+    event.value = plugin_value(param, value);
+    struct Input {
+        clap_event_param_value_t* event;
+        static std::uint32_t CLAP_ABI size(const clap_input_events_t* list) {
+            return static_cast<const Input*>(list->ctx)->event ? 1u : 0u;
+        }
+        static const clap_event_header_t* CLAP_ABI get(const clap_input_events_t* list, std::uint32_t at) {
+            const auto* self = static_cast<const Input*>(list->ctx);
+            return at == 0 && self->event ? &self->event->header : nullptr;
+        }
+    } input{&event};
     clap_input_events_t in{&input, &Input::size, &Input::get};
     clap_output_events_t out{nullptr, &EmptyOutput::push};
     params_ext->flush(&owner.plugin.plugin(), &in, &out);
@@ -303,6 +311,7 @@ void build_parameters(ClapOwner& owner) {
         owner.index.emplace(owner.descriptors[i].id, i);
 }
 
+namespace {
 class ClapProcessor final : public RetainedProcessor {
 public:
     ClapProcessor(std::shared_ptr<ClapOwner> owner, ProcessorSetup setup)
@@ -831,8 +840,9 @@ std::shared_ptr<::kj::hosting::LocalPlugin> load(const ::kj::hosting::Start& sta
     auto owner = std::make_shared<ClapOwner>();
     owner->path = path.getFullPathName().toStdString();
     owner->digest = binary.digest;
+    owner->plugin_id = plugin_id;
     owner->instrument = start.instrument != 0;
-    owner->module = std::make_unique<ClapModule>(owner->path);
+    owner->module = std::make_shared<ClapModule>(owner->path);
     const auto* factory = owner->module->factory();
     const auto count = factory->get_plugin_count(factory);
     if (count > max_module_classes) throw Error(ErrorCode::limit, "Too many classes in CLAP module");
@@ -881,10 +891,19 @@ std::shared_ptr<::kj::hosting::LocalPlugin> load(const ::kj::hosting::Start& sta
     plugin->create_inspector = [owner](const DeviceState& state) -> std::unique_ptr<DeviceInspector> {
         return std::make_unique<ClapInspector>(owner, state);
     };
-    plugin->probe_editor = [](const DeviceState&) { return false; };
+    plugin->run_window = [owner](const Start& child_start, const DeviceState& state, Shared& shared, HANDLE mapping,
+                                 HANDLE request, HANDLE reply) {
+        return run_editor_window(owner, juce::String::fromUTF8(owner->name.c_str()), state, child_start, shared,
+                                 mapping, request, reply);
+    };
+    plugin->probe_editor = [owner](const DeviceState& state) { return probe_clap_editor(*owner, state); };
     return plugin;
 }
 } // namespace
+
+std::unique_ptr<RetainedProcessor> create_monitor_processor(std::shared_ptr<ClapOwner> owner, ProcessorSetup setup) {
+    return std::make_unique<ClapProcessor>(std::move(owner), setup);
+}
 
 int processor_child(const juce::StringArray& args) noexcept {
     return ::kj::hosting::run_child_process(args,

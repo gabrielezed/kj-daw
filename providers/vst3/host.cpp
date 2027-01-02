@@ -466,7 +466,17 @@ public:
                             parameter.value = exact && std::isfinite(previous) && previous >= 0 && previous <= 1 ? previous : -1.0;
                             rollback = std::move(parameter);
                         }
-                        this->bridge->capture->reply.revert = std::get<double>(rollback->value);
+                        const auto inverse = std::get<double>(rollback->value);
+                        auto& reply = this->bridge->capture->reply;
+                        if (inverse >= 0) {
+                            reply.revert_present = 1;
+                            reply.revert_kind = static_cast<unsigned>(ParameterKind::continuous);
+                            reply.revert = inverse;
+                        } else {
+                            reply.revert_present = 0;
+                            reply.revert_kind = 0;
+                            reply.revert = 0;
+                        }
                     }
                     return true;
                 });
@@ -734,6 +744,7 @@ private:
         presentation::require_frame(id.size() <= reply.parameter.size());
         std::ranges::copy(id, reply.parameter.begin());
         reply.parameter_bytes = static_cast<unsigned>(id.size());
+        reply.value_kind = static_cast<unsigned>(ParameterKind::continuous);
         reply.value = std::get<double>(value);
     }
     void checkpoint(bool play) {
