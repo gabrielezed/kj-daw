@@ -137,6 +137,7 @@
 | [ADR-151](0151-extended-native-delay.md) | Extended native delay, schema 3 compatibility and shared modulated delay line | Proposed, implemented, MIX-014 (#333) |
 | [ADR-152](0152-native-modulation-effect.md) | Native chorus/flanger modulation effect on the shared moving delay line | Proposed, implemented, MIX-015 (#334) |
 | [ADR-153](0153-phase-analysis.md) | Phase analysis of multi-microphone recordings, its job and shared latest result | Proposed, MIX-013 (#332) |
+| [ADR-154](0154-align-a-track-in-time.md) | Align a track in time without changing the project format | Proposed, MIX-013 (#332), stage 4 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

@@ -355,6 +355,9 @@ constexpr std::array operations{
     operation<[](Input& r) { return SetTrackPolarity{entity<TrackId>(r), flag(r)}; }>(
         "tracks.set-polarity", "track:trackId inverted:u32"),
     operation<[](Input& r) {
+        return AlignTrackPhase{entity<TrackId>(r), entity<TrackId>(r), tick(r), tick(r), r.integer<int>()};
+    }>("tracks.align-phase", "track:trackId reference:trackId startTick:tick endTick:tick shiftFrames:i32"),
+    operation<[](Input& r) {
         const auto track = entity<TrackId>(r);
         const auto first = r.integer<unsigned>(), channels = r.integer<unsigned>();
         const auto armed = flag(r), monitor = flag(r);
@@ -680,6 +683,10 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"minimum\":0,\"maximum\":" << max_entity_id;
             if (key == "seed") out << (optional ? ",\"default\":0" : "") << ",\"meaning\":\"of math.random\"";
             else out << ",\"meaning\":\"range of the " << (key.ends_with("Source") ? "source" : "entity") << " IDs that the script made, end excluded; 0 and 0 for none\"";
+        } else if (operation_name == "tracks.align-phase" && (key == "startTick" || key == "endTick")) {
+            out << ",\"unit\":\"project-tick\",\"minimum\":" << (key == "endTick" ? 1 : 0) << ",\"maximum\":" << max_tick;
+        } else if (operation_name == "tracks.align-phase" && key == "shiftFrames") {
+            out << ",\"unit\":\"frames at the recordings' sample rate; positive moves later\",\"minimum\":-2147483648,\"maximum\":2147483647";
         } else if (type == "tick") {
             const bool scope = operation_name == "variants.try" || operation_name == "variants.select";
             const auto unit = (key == "at" || key == "end") ? "project-tick" : key != "start" ? "tick" : operation_name == "sources.add-note" ? "source-tick" :
@@ -1118,7 +1125,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
-                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.set-input" || op.name == "tracks.set-midi-output" || op.name == "tracks.set-midi-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name.starts_with("scripts.") || op.name.starts_with("variants.") || op.name == "tracks.move" || op.name == "clips.split" ||
+                         op.name == "tracks.set-audio" || op.name == "tracks.add-from-item" || op.name == "tracks.set-polarity" || op.name == "tracks.align-phase" || op.name == "tracks.set-input" || op.name == "tracks.set-midi-output" || op.name == "tracks.set-midi-input" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name.starts_with("scripts.") || op.name.starts_with("variants.") || op.name == "tracks.move" || op.name == "clips.split" ||
                          op.name == "assets.add-from-library" || op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" || op.name == "devices.set-label" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
