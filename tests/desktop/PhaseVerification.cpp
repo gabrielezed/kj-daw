@@ -105,6 +105,7 @@ bool save_png(const juce::File& file, const juce::Image& image) {
 int Workspace::verify_phase(const juce::File& folder) {
     const auto log = folder.getChildFile("phase-verification.txt");
     try {
+        if (!folder.isDirectory()) folder.createDirectory();
         need(folder.isDirectory(), "Missing phase verification directory");
         setSize(1280, 800);
         state.replace(grid_project(phase_rate * 2, 3));
@@ -323,6 +324,7 @@ int Workspace::verify_phase(const juce::File& folder) {
 
 int Workspace::verify_phase_live(const juce::File& folder) {
     try {
+        if (!folder.isDirectory()) folder.createDirectory();
         need(folder.isDirectory(), "Missing phase live verification directory");
         setSize(1280, 800);
         state.replace(grid_project(phase_rate * 4, 6));

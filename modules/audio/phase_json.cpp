@@ -20,7 +20,6 @@ std::string real(double value, double scale = 1000.0) {
     return out.str();
 }
 
-std::string integer(std::int64_t value) { return std::to_string(value); }
 std::string flag(bool value) { return value ? "true" : "false"; }
 
 void write_omissions(std::ostream& out, const std::vector<PhaseOmission>& list) {
