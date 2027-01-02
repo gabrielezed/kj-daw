@@ -1,24 +1,18 @@
 #pragma once
 
 #include <kj/devices.hpp>
+#include "../common/editor_protocol.hpp"
+#include "../common/folders.hpp"
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace kj::vst3 {
 
-namespace isolation::presentation { struct Bridge; }
 struct ScanEntry {
     juce::PluginDescription description;
     std::string type, fingerprint;
 };
 
-// A folder searched for plug-ins and what the last search found there.
-struct SearchedFolder {
-    enum class State { waiting, found, missing, incomplete };
-    juce::String path, problem;
-    bool standard{}; // An installed location, which the musician cannot remove.
-    State state{};
-    int plugins{};
-};
+using ::kj::hosting::SearchedFolder;
 
 int processor_child(const juce::StringArray&) noexcept;
 juce::String scan_child(const juce::File& bundle);
@@ -57,7 +51,7 @@ public:
         std::function<void()>, std::function<void(juce::String)>);
     std::pair<std::unique_ptr<juce::Component>, EditorSession> make_editor(const DeviceState&, std::function<void(DeviceState, std::optional<DeviceParameter>)>,
                                                   std::function<void()>, std::function<void(juce::String)>,
-                                                  isolation::presentation::Bridge* = nullptr);
+                                                  ::kj::hosting::presentation::Bridge* = nullptr);
     std::string admit(const ScanEntry&);
 
 private:
