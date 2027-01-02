@@ -7,6 +7,9 @@
 
 namespace kj {
 
+class StagedFile;
+std::size_t schedule_bytes(const ProductionRender& render);
+
 // Renders the master mix of a project into the staged file that `open` returns for a size, and seals it.
 // With `measure_only`, renders no file and only measures the final length and levels for a target pass.
 // `gain_db` scales the mix before peak checks, trimming, measurement and encoding.

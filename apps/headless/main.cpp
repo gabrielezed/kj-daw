@@ -91,7 +91,7 @@ constexpr auto usage =
     "kj-headless script PROJECT SCRIPT.lua|saved:NAME OUTPUT [--args JSON] [--seed N] [--save NAME] [--report] [--overwrite]\n"
     "kj-headless script PROJECT SCRIPT.lua|saved:NAME --preview [--args JSON] [--seed N] [--save NAME]\n"
     "kj-headless discover-script\n"
-    "kj-headless render PROJECT OUTPUT [--stereo | --mono] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--lufs LUFS | --peak DBFS] [--true-peak DBTP] [--solo | --only-tracks ID[,ID...]] [--overwrite | --keep-both] [--report [--loudness]]\n"
+    "kj-headless render PROJECT OUTPUT [--stereo | --mono] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--lufs LUFS | --peak DBFS] [--true-peak DBTP] [--loop] [--solo | --only-tracks ID[,ID...]] [--overwrite | --keep-both] [--report [--loudness]]\n"
     "kj-headless render PROJECT FOLDER --stereo --tracks all|ID[,ID...] [--effects before|after|both] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--keep-both] [--report]\n"
     "kj-headless render PROJECT FOLDER --stereo --versions suggested|all|VARIANT_ID[,VARIANT_ID...] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--keep-both] [--solo] [--report [--loudness]]\n"
     "kj-headless render-to-audio PROJECT TRACK|GROUP|master [--before-effects] [--range START_TICK END_TICK | --section NAME] [--items ITEM[,ITEM...]] [--cut-tail] [--rate HZ] [--name NAME] [--asset-only] [--mute-original] [--report]\n"
@@ -276,7 +276,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     RenderConfig config;
     WaveExportOptions options;
     bool replace{}, keep_both{}, report{}, set_rate{}, set_file_format{}, set_format{}, set_quality{}, set_bitrate{}, set_tail{}, set_silence{};
-    bool stereo_flag{}, mono_flag{}, set_lufs{}, set_peak{}, set_true_peak{};
+    bool stereo_flag{}, mono_flag{}, set_lufs{}, set_peak{}, set_true_peak{}, loop_flag{};
     std::optional<std::string> section;
     std::optional<TrackExportOptions> tracks;
     std::optional<std::string> versions;
@@ -312,7 +312,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
         } else if (option == "--true-peak" && !set_true_peak && args.size() - index >= 2) {
             options.true_peak_ceiling = real_number(args[++index]);
             set_true_peak = true;
-        }
+        } else if (option == "--loop" && !loop_flag) loop_flag = true;
         else if (option == "--overwrite" && !replace && !keep_both) replace = true;
         else if (option == "--keep-both" && !replace && !keep_both) keep_both = true;
         else if (option == "--report" && !report) report = true;
@@ -368,7 +368,9 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     }
     if (section && config.range) throw Error(ErrorCode::invalid, "Choose --range or --section, not both");
     if (stereo_flag && mono_flag) throw Error(ErrorCode::invalid, "Choose --stereo or --mono, not both");
+    if (loop_flag && !config.range && !section) throw Error(ErrorCode::invalid, "--loop requires --range or --section");
     options.mono = mono_flag;
+    options.loop = loop_flag;
     config.production_stereo = stereo_flag || mono_flag;
     if (set_silence && options.tail != WaveTail::trim)
         throw Error(ErrorCode::invalid, "--silence-db requires --tail trim");
@@ -381,6 +383,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     if (!config.tracks.empty() && tracks) throw Error(ErrorCode::invalid, "Choose --tracks or --only-tracks, not both");
     if (!config.tracks.empty() && options.solo) throw Error(ErrorCode::invalid, "Choose --solo or --only-tracks, not both");
     if (tracks && mono_flag) throw Error(ErrorCode::invalid, "--mono applies to one mix, not separate tracks");
+    if (tracks && loop_flag) throw Error(ErrorCode::invalid, "--loop applies to one mix, not separate tracks");
     if (tracks && (has_wave_level_target(options) || options.true_peak_ceiling))
         throw Error(ErrorCode::invalid, "Level targets apply to one mix, not separate tracks");
     if (tracks && !config.production_stereo) throw Error(ErrorCode::invalid, "--tracks requires --stereo");
@@ -388,6 +391,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     if (tracks && options.measure) throw Error(ErrorCode::invalid, "--loudness measures one file, not separate tracks");
     if (versions && (tracks || !config.tracks.empty())) throw Error(ErrorCode::invalid, "--versions writes whole mixes, not tracks");
     if (versions && mono_flag) throw Error(ErrorCode::invalid, "--mono applies to one mix, not versions");
+    if (versions && loop_flag) throw Error(ErrorCode::invalid, "--loop applies to one mix, not versions");
     if (versions && (has_wave_level_target(options) || options.true_peak_ceiling))
         throw Error(ErrorCode::invalid, "Level targets apply to one mix, not versions");
     if (versions && !config.production_stereo) throw Error(ErrorCode::invalid, "--versions requires --stereo");
@@ -478,6 +482,17 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
             if (applied.target_peak) std::cout << ",\"targetPeakDbfs\":" << *applied.target_peak;
             if (applied.true_peak_ceiling) std::cout << ",\"truePeakCeilingDbtp\":" << *applied.true_peak_ceiling;
             std::cout << ",\"gainDb\":" << result.gain_db << ",\"targetCapped\":" << (result.target_capped ? "true" : "false");
+        }
+        if (applied.loop) {
+            std::cout << ",\"loop\":true,\"loopFrames\":" << result.loop_frames
+                      << ",\"loopBoundaryStep\":" << result.loop_boundary_step
+                      << ",\"loopPassDifference\":" << result.loop_pass_difference
+                      << ",\"loopWarnings\":[";
+            for (std::size_t index = 0; index < result.loop_warnings.size(); ++index) {
+                if (index) std::cout << ',';
+                std::cout << json_quote(result.loop_warnings[index]);
+            }
+            std::cout << ']';
         }
         write_external_warnings(warnings);
         std::cout << ",\"fileName\":" << json_quote(utf8(destination.path().filename())) << "}\n";

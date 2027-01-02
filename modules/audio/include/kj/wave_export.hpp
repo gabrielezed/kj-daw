@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace kj {
 
@@ -62,6 +63,7 @@ struct WaveExportOptions {
     std::optional<double> target_lufs{};      // Integrated BS.1770 loudness target in LUFS.
     std::optional<double> target_peak{};      // Sample-peak target in dBFS.
     std::optional<double> true_peak_ceiling{}; // True-peak ceiling in dBTP; defaults to -1 with a target.
+    bool loop{};                              // Render the chosen range as a seamless periodic loop in a WAV file.
     bool operator==(const WaveExportOptions&) const = default;
 };
 // The ceiling a request applies with a target; null when no target or ceiling was asked for.
@@ -113,6 +115,10 @@ struct WaveExportResult {
     std::string_view measurements_stage{"pre-encode"}; // Peak, loudness and over-range are measured before encoding.
     double gain_db{};             // Static gain applied to meet a target or ceiling; 0 for plain exports.
     bool target_capped{};         // True when the true-peak ceiling limited a requested level target.
+    std::uint64_t loop_frames{};  // Frames in the written loop pass; zero for a non-loop export.
+    double loop_boundary_step{};  // Largest sample step across the wrap from the pass end to the next pass start.
+    double loop_pass_difference{};// Largest sample difference between the written pass and the following pass.
+    std::vector<std::string> loop_warnings{}; // Free-running modulation or passes that did not match.
     // Samples that an integer format clamped. Float and lossy files do not integer-clamp.
     std::uint64_t clipped_samples() const noexcept {
         if (options.format == AudioFileFormat::ogg || options.format == AudioFileFormat::mp3) return 0;

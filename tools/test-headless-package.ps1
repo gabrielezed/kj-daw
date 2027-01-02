@@ -30,6 +30,7 @@ function Get-WavInfo([string]$Path) {
     Assert-True ([Text.Encoding]::ASCII.GetString($bytes, 0, 4) -eq 'RIFF') "Missing RIFF header: $Path"
     Assert-True ([Text.Encoding]::ASCII.GetString($bytes, 8, 4) -eq 'WAVE') "Missing WAVE header: $Path"
     $channels = 0; $rate = 0; $bits = 0; $block = 0; $data = -1
+    $loopCount = 0; $loopStart = -1; $loopEnd = -1
     $pos = 12
     while ($pos + 8 -le $bytes.Length) {
         $id = [Text.Encoding]::ASCII.GetString($bytes, $pos, 4)
@@ -39,6 +40,10 @@ function Get-WavInfo([string]$Path) {
             $rate = [BitConverter]::ToUInt32($bytes, $pos + 12)
             $block = [BitConverter]::ToUInt16($bytes, $pos + 20)
             $bits = [BitConverter]::ToUInt16($bytes, $pos + 22)
+        } elseif ($id -eq 'smpl') {
+            $loopCount = [BitConverter]::ToUInt32($bytes, $pos + 8 + 28)
+            $loopStart = [BitConverter]::ToUInt32($bytes, $pos + 8 + 44)
+            $loopEnd = [BitConverter]::ToUInt32($bytes, $pos + 8 + 48)
         } elseif ($id -eq 'data') {
             $data = $size
             break
@@ -46,7 +51,7 @@ function Get-WavInfo([string]$Path) {
         $pos += 8 + $size + ($size % 2)
     }
     Assert-True ($data -ge 0 -and $block -gt 0) "WAV has no fmt/data chunk: $Path"
-    [pscustomobject]@{ Channels = $channels; Rate = $rate; Bits = $bits; Frames = $data / $block; Bytes = $bytes.Length }
+    [pscustomobject]@{ Channels = $channels; Rate = $rate; Bits = $bits; Frames = $data / $block; Bytes = $bytes.Length; LoopCount = $loopCount; LoopStart = $loopStart; LoopEnd = $loopEnd }
 }
 
 function Get-RequiredGlibc([string[]]$Paths) {
@@ -195,17 +200,21 @@ try {
             $hashes['interfaceOgg'] = (Get-FileHash 'out/interface.ogg' -Algorithm SHA256).Hash
             $hashes['interfaceMono'] = (Get-FileHash 'out/interface-mono.wav' -Algorithm SHA256).Hash
 
-            # One seamless music loop: middle copy equals the next copy, exact length, no clipping.
+            # One seamless music loop: periodic render, exact length, loop points and no clipping.
             Invoke-Headless @('script', 'work/empty.kj', 'skills/kj-headless/examples/loop.lua', 'work/loop.kj', '--overwrite') | Out-Null
-            $loopReport = Invoke-Headless @('render', 'work/loop.kj', 'out/loop.wav', '--stereo', '--section', 'Loop', '--tail', 'cut', '--report', '--loudness', '--overwrite') | ConvertFrom-Json -Depth 32
+            $loopReport = Invoke-Headless @('render', 'work/loop.kj', 'out/loop.wav', '--stereo', '--loop', '--section', 'Loop', '--tail', 'cut', '--report', '--loudness', '--overwrite') | ConvertFrom-Json -Depth 32
             $loop = Get-WavInfo 'out/loop.wav'
             Assert-True ($loop.Channels -eq 2 -and $loop.Rate -eq 48000 -and $loop.Bits -eq 16) "Unexpected loop WAV format"
-            Assert-True ($loop.Frames -eq 480000) "Loop is $($loop.Frames) frames, expected 480000"
+            Assert-True ($loop.Frames -eq 480000 -and $loopReport.loopFrames -eq 480000) "Loop is $($loop.Frames) frames, expected 480000"
             Assert-True ($loopReport.clippedSamples -eq 0) "Loop clipped"
-            Invoke-Headless @('render', 'work/loop.kj', 'out/loop-next.wav', '--stereo', '--range', '30720', '46080', '--tail', 'cut', '--overwrite') | Out-Null
+            Assert-True ($loopReport.loop -eq $true -and $loopReport.loopPassDifference -eq 0 -and $loopReport.loopWarnings.Count -eq 0) "Loop report is not steady: $($loopReport | ConvertTo-Json -Compress)"
+            Assert-True ($loop.LoopCount -eq 1 -and $loop.LoopStart -eq 0 -and $loop.LoopEnd -eq 479999) "WAV loop points are missing or wrong"
             $hashes['loop'] = (Get-FileHash 'out/loop.wav' -Algorithm SHA256).Hash
-            $hashes['loopNext'] = (Get-FileHash 'out/loop-next.wav' -Algorithm SHA256).Hash
-            Assert-True ($hashes['loop'] -eq $hashes['loopNext']) "Loop copy is not periodic: the next pass differs"
+            $monoLoopReport = Invoke-Headless @('render', 'work/loop.kj', 'out/loop-mono.wav', '--mono', '--loop', '--section', 'Loop', '--lufs', '-20', '--report', '--overwrite') | ConvertFrom-Json -Depth 32
+            $monoLoop = Get-WavInfo 'out/loop-mono.wav'
+            Assert-True ($monoLoop.Channels -eq 1 -and $monoLoop.Frames -eq 480000 -and $monoLoop.LoopCount -eq 1 -and $monoLoop.LoopStart -eq 0 -and $monoLoop.LoopEnd -eq 479999) "Mono loop WAV shape or loop points are wrong"
+            Assert-True ([Math]::Abs([double]$monoLoopReport.integratedLufs + 20) -le 0.05 -and $monoLoopReport.loopPassDifference -eq 0 -and $monoLoopReport.loopWarnings.Count -eq 0) "Mono loop target or steadiness failed"
+            $hashes['loopMono'] = (Get-FileHash 'out/loop-mono.wav' -Algorithm SHA256).Hash
 
             # One layered track: mix and one post-effects file per layer.
             Invoke-Headless @('script', 'work/empty.kj', 'skills/kj-headless/examples/layered.lua', 'work/layered.kj', '--overwrite') | Out-Null
@@ -239,7 +248,7 @@ try {
             }
         }
 
-        Write-Output "PASS package $($roots[0].Name): checksums, notices, version $version, four examples and mono delivery twice"
+        Write-Output "PASS package $($roots[0].Name): checksums, notices, version $version, four examples, mono delivery and stereo/mono loop export twice"
     } finally {
         Pop-Location
     }

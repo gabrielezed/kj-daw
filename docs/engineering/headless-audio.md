@@ -61,14 +61,16 @@ Use `--mono` for a positional game sound and `--lufs` (or `--peak`) to aim its l
 
 ## One seamless music loop
 
-An effect tail at a loop boundary depends on the previous pass. `loop.lua` sets 96 BPM so its four-bar phrase lasts exactly 10 seconds (the longest render pre-roll), writes the phrase three times (Drum kick, Wave Synth bass, pad and arpeggio), and marks the middle copy as the section `Loop`. It disables drum variation and Wave Synth free phases/random modulation so the passes are deterministic; otherwise a free-running phase or a noisy hit can change from pass to pass. Rendering that middle copy after a full preceding pass gives the steady-state signal: reverb from before the section wraps into its start, and the end contains the same tail that leads into the start in the repeated arrangement. `--tail cut` keeps the exact section length, 480,000 stereo frames for 4 bars at 96 BPM and 48 kHz. Do not use `--tail trim` on a loop: it changes the length.
+`loop.lua` sets 96 BPM so its four-bar phrase lasts exactly 10 seconds (480,000 frames at 48 kHz), writes the phrase once (Drum kick, Wave Synth bass, pad and arpeggio) and marks it as the section `Loop`. It disables drum variation, Wave Synth free oscillator phases and random modulation so passes are deterministic; otherwise a free-running phase, LFO or a noisy hit can change from pass to pass.
+
+`render --loop --section Loop` renders that range as a periodic steady state: earlier passes warm up the prepared effects for their declared tails, the output has exactly the range's frames, and WAV writes a `smpl` chunk with loop start `0` and inclusive end `frames - 1`. The report adds `loop: true`, `loopFrames`, `loopBoundaryStep` (the sample step across the wrap), `loopPassDifference` (largest difference between the written pass and the following pass) and `loopWarnings`. A warning names free-running LFOs or modulation, a processor whose passes did not match, or an audio item that started before the range, which tells you to check the loop before shipping it. `--loop` needs `--range` or `--section`, a production WAV (`--stereo` or `--mono`), and exact-length tail `auto` or `cut`; it is refused for `--tracks`, `--versions` and FLAC, OGG or MP3. Do not use `--tail trim` on a loop: it changes the length.
 
 ```powershell
 .\kj-headless.exe script work\empty.kj skills\kj-headless\examples\loop.lua work\loop.kj --overwrite
-.\kj-headless.exe render work\loop.kj out\loop.wav --stereo --section Loop --tail cut --report --loudness --overwrite
+.\kj-headless.exe render work\loop.kj out\loop.wav --stereo --loop --section Loop --tail cut --report --loudness --overwrite
 ```
 
-Set the whole file as the loop in the game engine or audio tool. This KJ release does not write WAV loop-point markers, and it has no automatic loop-length command yet.
+Use the WAV loop points in an audio tool, or set the whole file as the loop in a game engine. For a positional version with a level target, use `--mono --loop --section Loop --lufs -20`. Measure the result and listen in the target engine before calling it seamless.
 
 ## One layered track
 
@@ -85,6 +87,6 @@ Get-ChildItem out\layers | Select-Object Name
 
 - Inspect the output of `discover-routing` before guessing a device type or parameter. Use `--report` on scripts to see created IDs and the chosen seed; add `--save NAME` to keep a generator in the project and run it later with `saved:NAME`.
 - Native instruments (`kj.drum`, `kj.wave-synth`, `kj.poly-synth`, `kj.sampler`, `kj.reference-sine`) and effects (reverb, delay, compressor, limiter, EQ, distortion and others) are built in. VST3 hosting belongs to the Windows desktop and is not available in the headless package.
-- `--rate`, `--format`, `--file-format`, `--range START_TICK END_TICK`, `--section NAME`, `--tail auto|full|trim|cut`, `--silence-db DB`, `--dither`, `--mono`, `--lufs`, `--peak`, `--true-peak` and `--keep-both` work on production renders (`--stereo` or `--mono`). Defaults are 48 kHz, 16-bit PCM WAV, tail `auto`, no dither.
+- `--rate`, `--format`, `--file-format`, `--range START_TICK END_TICK`, `--section NAME`, `--tail auto|full|trim|cut`, `--silence-db DB`, `--dither`, `--mono`, `--lufs`, `--peak`, `--true-peak`, `--loop` and `--keep-both` work on production renders (`--stereo` or `--mono`). Defaults are 48 kHz, 16-bit PCM WAV, tail `auto`, no dither.
 - A project file (`.kj`) and its folders are kept between runs; the rendered audio files are the deliverables. Report loudness and peaks from the report JSON and say what was measured versus heard.
 - Before claiming a game asset is seamless or usable, loop it in the target engine and listen to it. The repository's `docs/verification/headless-package.md` lists what was measured and what remains open.

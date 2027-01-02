@@ -30,7 +30,7 @@ Preserve projects, archives and builds.
 
 ## Next candidates
 
-- **HEADLESS-001** #338: [overwrite](../verification/headless-overwrite.md), [mono/targets](../verification/headless-mono-loudness.md), stages 3-4, listening.
+- **HEADLESS-001** #338: [overwrite](../verification/headless-overwrite.md), [mono/targets](../verification/headless-mono-loudness.md), [loop](../verification/headless-loop.md), stage 4, listening.
 - **HISTORY-006, VARIANT-002** [variants](../specifications/19-variants-and-history.md), [plan](https://github.com/gabrielezed/kj-daw/issues/286): [switch measured](../verification/song-switch.md), [in-session](../decisions/0120-song-switch-in-the-open-session.md).
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56): agent task passed ([record](../verification/windows-mcp.md)). Next: consent, listening.
 - **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).

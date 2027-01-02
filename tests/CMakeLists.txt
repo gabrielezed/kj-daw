@@ -36,6 +36,7 @@ target_sources(kj-tests PRIVATE unit/markers.cpp unit/output_name.cpp unit/solo_
 target_sources(kj-tests PRIVATE unit/render_options_tail.cpp)
 target_sources(kj-tests PRIVATE unit/audio_export_formats.cpp)
 target_sources(kj-tests PRIVATE unit/export_mono_loudness.cpp)
+target_sources(kj-tests PRIVATE unit/export_loop.cpp)
 target_sources(kj-tests PRIVATE unit/output_overwrite.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_params.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_tables.cpp)
@@ -158,6 +159,15 @@ add_test(NAME headless-delivery
         -P "${CMAKE_CURRENT_SOURCE_DIR}/integration/headless-delivery.cmake"
 )
 set_tests_properties(headless-delivery PROPERTIES LABELS "integration;audio;contract" TIMEOUT 180)
+
+add_test(NAME headless-loop
+    COMMAND "${CMAKE_COMMAND}"
+        "-DKJ=$<TARGET_FILE:kj-headless>"
+        "-DLOOP_LUA=${PROJECT_SOURCE_DIR}/skills/kj-headless/examples/loop.lua"
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/integration/headless-loop.cmake"
+)
+set_tests_properties(headless-loop PROPERTIES LABELS "integration;audio;contract" TIMEOUT 180)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)

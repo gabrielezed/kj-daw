@@ -52,7 +52,10 @@ keep producing byte-identical files.
   manual repeated-pass render. WAV writes a `smpl` chunk with loop start `0` and inclusive end
   `frames - 1`; unsupported formats refuse `--loop`. The report gives loop frames, boundary step, the difference
   between the first and following pass, and a warning when free-running modulation or a non-periodic processor
-  keeps passes from matching. The guide's three-pass script is simplified to use `render --loop`.
+  keeps passes from matching. Events whose start lies in the range repeat: long MIDI clips contribute only their
+  notes in that window, pattern placements are expanded into clips, and an audio item crossing the range start
+  is reported in the warnings. Free-running modulation is found by comparing the following pass instead of naming
+  concrete devices in generic code. The guide's three-pass script is simplified to use `render --loop`.
 - **Surfaces and compatibility.** `render` accepts `--mono`, `--lufs`, `--peak`, `--true-peak` and `--loop`
   with the same validation as the shared API; `RenderPanel` exposes channel mode and target controls and stores
   them as delivery settings; live `export.wav` adds optional words at the end of its existing record and MCP
@@ -81,8 +84,10 @@ keep producing byte-identical files.
 - Target export renders the mix twice when a target or ceiling is used (measurement then writing), so its time
   is about twice a plain export; plain exports stay single-pass and byte-identical. Cancellation is checked in
   both passes and nothing is published until the second pass seals.
-- Loop rendering adds warm-up work proportional to the declared effect tails; long loops or many passes can
-  hit the existing render time and work limits, which are reported with the same limit errors.
+- Loop rendering adds warm-up work proportional to the declared effect tails and renders the following pass for
+  comparison (two passes, or one measurement pass plus two written passes with a target); long loops or many
+  passes can hit the existing render time and work limits, reported with the same limit errors. A range whose
+  tick length is not a whole number of frames reports the shorter or longer following pass in `loopWarnings`.
 - Output loudness is measured before lossy encoding, as all existing measurements are; OGG/MP3 decoders can
   differ slightly.
 - The desktop Render window grows two compact controls (channel and target) without changing existing defaults

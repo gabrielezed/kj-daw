@@ -3,6 +3,7 @@
 #include "audio_encoder.hpp"
 #include "production_render.hpp"
 #include "production_wave.hpp"
+#include "loop_render.hpp"
 #include "wave_writer.hpp"
 
 #include <kj/listening.hpp>
@@ -34,6 +35,8 @@ void protect_project(const OutputDestination& destination) {
     if (current.bad()) throw Error(ErrorCode::io, "Cannot inspect the existing export destination");
 }
 
+} // namespace
+
 std::size_t schedule_bytes(const ProductionRender& render) {
     const auto& plan = render.plan;
     auto retained = plan.boundaries.capacity() * sizeof(MusicalBoundary) +
@@ -51,8 +54,6 @@ std::size_t schedule_bytes(const ProductionRender& render) {
                return bytes;
            }() : 0);
 }
-
-} // namespace
 
 // An export shares the recordings that the project already holds, so their size is a fact to report, not a limit.
 AssetBytes asset_bytes(const Project& project) {
@@ -125,6 +126,12 @@ void validate_wave_options(const WaveExportOptions& options, bool production_ste
         throw Error(ErrorCode::invalid, "File format, sample format, dither, tail and Solo options require a stereo render");
     if (!production_stereo && (options.mono || options.target_lufs || options.target_peak || options.true_peak_ceiling))
         throw Error(ErrorCode::invalid, "Mono output and level targets require a production render");
+    if (options.loop && !production_stereo)
+        throw Error(ErrorCode::invalid, "Loop export requires a production render; pass --stereo or --mono");
+    if (options.loop && options.format != AudioFileFormat::wav)
+        throw Error(ErrorCode::invalid, "Loop export writes WAV files only");
+    if (options.loop && options.tail != WaveTail::automatic && options.tail != WaveTail::cut)
+        throw Error(ErrorCode::invalid, "Loop export uses the exact range length; use tail auto or cut, not trim or full");
     if (options.target_lufs && options.target_peak)
         throw Error(ErrorCode::invalid, "Choose a loudness target or a peak target, not both");
     const auto valid_level = [](double value) { return std::isfinite(value); };
@@ -208,12 +215,15 @@ std::string describe_wave_options(const WaveExportOptions& options) {
     if (options.target_peak) text += ", target " + std::to_string(*options.target_peak) + " dBFS peak";
     if (const auto ceiling = effective_true_peak_ceiling(options))
         text += ", true peak at most " + std::to_string(*ceiling) + " dBTP";
+    if (options.loop) text += ", loop";
     if (options.solo) text += ", only what Solo leaves audible";
     return text;
 }
 
 WaveEstimate estimate_wave(const Project& project, const RenderConfig& config, const WaveExportOptions& options) {
     validate_wave_options(options, true, config.sample_rate);
+    if (options.loop && !config.range)
+        throw Error(ErrorCode::invalid, "Loop export requires a range or section");
     const TempoIndex timing{project.tempos, config.sample_rate};
     const auto extent = playback_extent(project);
     const auto ticks = config.range.value_or(TickRange{{}, extent});
@@ -258,6 +268,8 @@ WaveExportResult write_production_wave(const Project& source, const RenderConfig
                                        double gain_db, bool measure_only) {
     std::optional<Project> whole;
     if (!options.solo && any_solo(source)) whole = without_solo(source);
+    if (options.loop)
+        return write_loop_wave(source, config, devices, options, buffering, stop, notify, open, gain_db, measure_only);
     const auto& project = whole ? *whole : source;
     const auto assets = asset_bytes(project);
     auto settings = config;
@@ -386,6 +398,8 @@ WaveExportResult export_wave(const Project& source, const RenderConfig& config, 
     if (has_wave_level_target(effective) && !effective.true_peak_ceiling)
         effective.true_peak_ceiling = default_true_peak_ceiling_dbtp;
     validate_wave_options(effective, config.production_stereo, config.sample_rate);
+    if (effective.loop && !config.range)
+        throw Error(ErrorCode::invalid, "Loop export requires a range or section");
     if (options.solo && !config.tracks.empty())
         throw Error(ErrorCode::invalid, "Choose Solo or chosen tracks, not both");
     std::optional<Project> whole;

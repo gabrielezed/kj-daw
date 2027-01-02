@@ -22,7 +22,7 @@ public:
     WaveFileEncoder(StagedFile& file, const WaveExportOptions& options, unsigned rate, std::uint64_t max_frames,
                     std::uint64_t dither_stream, std::size_t flush_bytes)
         : max_frames_(max_frames), use_dither_(options.dither), dither_(dither_stream),
-          writer_(file, options.samples, rate, options.mono ? 1u : 2u, max_frames, flush_bytes) {}
+          writer_(file, options.samples, rate, options.mono ? 1u : 2u, max_frames, flush_bytes, options.loop) {}
 
     void write(std::span<const float> left, std::span<const float> right, std::stop_token stop) override {
         if (left.empty()) return;
@@ -357,7 +357,7 @@ private:
 
 std::uint64_t estimated_file_bytes(const WaveExportOptions& options, unsigned rate, std::uint64_t frames) {
     const auto channels = options.mono ? 1u : 2u;
-    if (options.format == AudioFileFormat::wav) return wave_file_bytes(options.samples, channels, frames);
+    if (options.format == AudioFileFormat::wav) return wave_file_bytes(options.samples, channels, frames, options.loop);
     if (options.format == AudioFileFormat::flac) {
         const auto pcm = std::uint64_t{channels} * sample_bytes(options.samples) * frames;
         return pcm * 6 / 10 + 4096;
@@ -372,7 +372,7 @@ std::uint64_t estimated_file_bytes(const WaveExportOptions& options, unsigned ra
 
 std::uint64_t staging_space_bytes(const WaveExportOptions& options, unsigned rate, std::uint64_t frames) {
     const auto channels = options.mono ? 1u : 2u;
-    if (options.format == AudioFileFormat::wav) return wave_file_bytes(options.samples, channels, frames);
+    if (options.format == AudioFileFormat::wav) return wave_file_bytes(options.samples, channels, frames, options.loop);
     if (options.format == AudioFileFormat::flac)
         return std::uint64_t{channels} * sample_bytes(options.samples) * frames + 65536;
     return estimated_file_bytes(options, rate, frames) * 2 + 65536;

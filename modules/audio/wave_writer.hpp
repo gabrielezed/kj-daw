@@ -22,24 +22,29 @@ inline unsigned sample_bytes(WaveSamples samples) {
     return samples == WaveSamples::pcm16 ? 2 : samples == WaveSamples::pcm24 ? 3 : 4;
 }
 
-inline std::size_t header_bytes(WaveSamples samples) { return samples == WaveSamples::float32 ? 58 : 44; }
+inline constexpr std::size_t wave_smpl_chunk_bytes = 68; // One forward loop, from 0 to frames - 1.
+inline std::size_t header_bytes(WaveSamples samples, bool loop = false) {
+    return (samples == WaveSamples::float32 ? 58 : 44) + (loop ? wave_smpl_chunk_bytes : 0);
+}
 
-inline std::uint64_t wave_data_bytes(WaveSamples samples, unsigned channels, std::uint64_t frames) {
+inline std::uint64_t wave_data_bytes(WaveSamples samples, unsigned channels, std::uint64_t frames, bool loop = false) {
     const auto stride = channels * sample_bytes(samples);
     // The RIFF size also counts a pad byte after an odd data length, which only mono 24-bit could have.
-    if (frames > (std::numeric_limits<std::uint32_t>::max() - header_bytes(samples)) / stride)
+    if (frames > (std::numeric_limits<std::uint32_t>::max() - header_bytes(samples, loop)) / stride)
         throw Error(ErrorCode::limit, "WAV export exceeds the RIFF size limit. Choose a lower rate, fewer bits or a shorter range.");
     return frames * stride;
 }
 
-inline std::uint64_t wave_file_bytes(WaveSamples samples, unsigned channels, std::uint64_t frames) {
-    const auto data = wave_data_bytes(samples, channels, frames);
-    return data + (data & 1u) + header_bytes(samples); // RIFF pads an odd data chunk, as mono 24-bit can have.
+inline std::uint64_t wave_file_bytes(WaveSamples samples, unsigned channels, std::uint64_t frames, bool loop = false) {
+    const auto data = wave_data_bytes(samples, channels, frames, loop);
+    return data + (data & 1u) + header_bytes(samples, loop); // RIFF pads an odd data chunk, as mono 24-bit can have.
 }
 
-inline std::vector<char> wave_header(WaveSamples samples, unsigned rate, unsigned channels, std::uint64_t data_bytes) {
+inline std::vector<char> wave_header(WaveSamples samples, unsigned rate, unsigned channels, std::uint64_t data_bytes,
+                                     bool loop = false, std::uint64_t frames = 0) {
+    if (loop && frames == 0) throw Error(ErrorCode::invalid, "A loop WAV needs at least one frame");
     std::vector<char> header;
-    header.reserve(header_bytes(samples));
+    header.reserve(header_bytes(samples, loop));
     const auto tag = [&](std::string_view value) { header.insert(header.end(), value.begin(), value.end()); };
     const auto little = [&](std::uint64_t value, unsigned count) {
         for (unsigned index = 0; index < count; ++index)
@@ -48,7 +53,7 @@ inline std::vector<char> wave_header(WaveSamples samples, unsigned rate, unsigne
     const auto width = sample_bytes(samples);
     const bool floating = samples == WaveSamples::float32;
     tag("RIFF");
-    little(header_bytes(samples) - 8 + data_bytes + (data_bytes & 1u), 4);
+    little(header_bytes(samples, loop) - 8 + data_bytes + (data_bytes & 1u), 4);
     tag("WAVEfmt ");
     little(floating ? 18 : 16, 4);
     little(floating ? 3 : 1, 2);
@@ -63,6 +68,26 @@ inline std::vector<char> wave_header(WaveSamples samples, unsigned rate, unsigne
         tag("fact");
         little(4, 4);
         little(data_bytes / (channels * width), 4);
+    }
+    if (loop) {
+        // The RIFF smpl chunk: one forward loop over the whole file, inclusive end.
+        tag("smpl");
+        little(60, 4);
+        little(0, 4); // manufacturer
+        little(0, 4); // product
+        little(1'000'000'000u / rate, 4); // sample period in ns
+        little(60, 4); // MIDI unity note
+        little(0, 4); // MIDI pitch fraction
+        little(0, 4); // SMPTE format
+        little(0, 4); // SMPTE offset
+        little(1, 4); // loop count
+        little(0, 4); // sampler data
+        little(0, 4); // cue point ID
+        little(0, 4); // forward loop
+        little(0, 4); // start frame
+        little(frames - 1, 4); // inclusive end frame
+        little(0, 4); // fraction
+        little(0, 4); // infinite play count
     }
     tag("data");
     little(data_bytes, 4);
@@ -99,9 +124,10 @@ class WaveWriter {
 public:
     // `file` must expect wave_file_bytes() of the same frames.
     WaveWriter(StagedFile& file, WaveSamples samples, unsigned rate, unsigned channels, std::uint64_t frames,
-               std::size_t flush_bytes = wave_buffer_bytes)
-        : samples_(samples), rate_(rate), channels_(channels), expected_(wave_data_bytes(samples, channels, frames)),
-          header_(wave_header(samples, rate, channels, expected_)), file_(file), flush_bytes_(flush_bytes) {
+               std::size_t flush_bytes = wave_buffer_bytes, bool loop = false)
+        : samples_(samples), rate_(rate), channels_(channels), loop_(loop),
+          expected_(wave_data_bytes(samples, channels, frames, loop)),
+          header_(wave_header(samples, rate, channels, expected_, loop, frames)), file_(file), flush_bytes_(flush_bytes) {
         write(header_);
     }
 
@@ -127,6 +153,7 @@ public:
 
     // Keeps only the first frames of what was written, which can be less than announced.
     void shorten(std::uint64_t frames, std::stop_token stop) {
+        if (loop_) throw Error(ErrorCode::invalid, "A loop WAV keeps its exact length");
         const auto data = wave_data_bytes(samples_, channels_, frames);
         if (data > received_) throw Error(ErrorCode::io, "Received less audio than the shortened WAV header requires");
         flush(stop);
@@ -158,6 +185,7 @@ private:
     WaveSamples samples_;
     unsigned rate_, channels_;
     std::uint64_t expected_, received_{};
+    bool loop_{};
     std::vector<char> header_;
     StagedFile& file_;
     std::array<char, wave_buffer_bytes> buffer_;
@@ -232,7 +260,7 @@ struct TailFollower {
           threshold(std::pow(10.0, (tail == WaveTail::trim ? options.silence_db : wave_silence_min_db) / 20.0)) {
         if (options.format == AudioFileFormat::wav) {
             const auto stride = std::uint64_t{options.mono ? 1u : 2u} * sample_bytes(options.samples);
-            const auto most = (std::numeric_limits<std::uint32_t>::max() - header_bytes(options.samples)) / stride;
+            const auto most = (std::numeric_limits<std::uint32_t>::max() - header_bytes(options.samples, options.loop)) / stride;
             prepared.ring_end = std::max(prepared.end, std::min(prepared.ring_end, prepared.start + most));
         }
         longest = prepared.ring_end - prepared.start;
