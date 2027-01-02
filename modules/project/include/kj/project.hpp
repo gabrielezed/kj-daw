@@ -558,6 +558,8 @@ std::optional<PlacedPair> placed_pair(const Project&, TrackId from, TrackId to, 
 // What a measured pair does in the arrangement now: with the places of its items and the polarity switches up to the top.
 struct HeardPair { std::int64_t delay_us{}; bool inverted{}; };
 std::optional<HeardPair> heard_pair(const Project&, const Relation&);
+// Whether a track is turned over as heard, including the parents that it plays through (ADR-092, ADR-091).
+bool track_inverted_as_heard(const Project&, TrackId);
 // The relation of this kind between two tracks, in either direction.
 const Relation* find_relation(const Project&, RelationKind, TrackId, TrackId);
 // Throws missing when no script has this name.
