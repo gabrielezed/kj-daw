@@ -9,6 +9,10 @@ option(KJ_SANITIZERS "Enable ASan and UBSan with Linux GCC or Clang" OFF)
 option(KJ_TSAN "Enable ThreadSanitizer with Linux GCC or Clang" OFF)
 option(KJ_CLANG_TIDY "Run clang-tidy on first-party code" OFF)
 option(KJ_BUILD_DESKTOP "Build the JUCE desktop workspace" OFF)
+option(KJ_STATIC_RUNTIME "Link the C and C++ runtime statically for a self-contained package" OFF)
+if(KJ_STATIC_RUNTIME AND MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 if(KJ_SANITIZERS AND KJ_TSAN)
     message(FATAL_ERROR "KJ_SANITIZERS and KJ_TSAN cannot be enabled together")
@@ -108,9 +112,12 @@ target_link_libraries(kj_project PUBLIC kj_device_contracts)
 target_link_libraries(kj_commands PUBLIC kj_project PRIVATE Threads::Threads)
 target_link_libraries(kj_api PUBLIC kj_commands kj_signal PRIVATE kj_compatibility)
 target_link_libraries(kj_platform PRIVATE kj_foundation Threads::Threads)
-if(WIN32 AND KJ_BUILD_DESKTOP)
-    target_sources(kj_platform PRIVATE modules/platform/local_pipe.cpp)
-    target_link_libraries(kj_platform PRIVATE advapi32 bcrypt userenv)
+if(WIN32)
+    if(KJ_BUILD_DESKTOP)
+        target_sources(kj_platform PRIVATE modules/platform/local_pipe.cpp)
+        target_link_libraries(kj_platform PRIVATE bcrypt)
+    endif()
+    target_link_libraries(kj_platform PRIVATE advapi32 userenv)
 endif()
 target_link_libraries(kj_script_protocol PUBLIC kj_foundation)
 target_link_libraries(kj_scripting PUBLIC kj_script_protocol kj_api PRIVATE kj_audio kj_platform Threads::Threads)
@@ -160,6 +167,42 @@ target_include_directories(kj-wave-synth-bench PRIVATE "${PROJECT_SOURCE_DIR}/pr
 target_link_libraries(kj-wave-synth-bench PRIVATE kj_wave_synth kj_poly_synth kj_device_contracts)
 
 include(cmake/KJScriptHost.cmake)
+
+if(KJ_STATIC_RUNTIME)
+    if(MINGW)
+        target_link_options(kj-headless PRIVATE -static)
+    elseif(UNIX AND NOT APPLE)
+        target_link_options(kj-headless PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(kj-script PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+endif()
+add_dependencies(kj-headless kj-script)
+# The notices of code compiled into kj-headless travel with it.
+add_custom_command(TARGET kj-headless POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/third_party/signalsmith-stretch/licenses"
+            "$<TARGET_FILE_DIR:kj-headless>/licenses/signalsmith"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:kj-headless>/licenses/xiph"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_OGG_SOURCE}/COPYING"
+            "$<TARGET_FILE_DIR:kj-headless>/licenses/xiph/ogg-COPYING.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_VORBIS_SOURCE}/COPYING"
+            "$<TARGET_FILE_DIR:kj-headless>/licenses/xiph/vorbis-COPYING.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_FLAC_SOURCE}/COPYING.Xiph"
+            "$<TARGET_FILE_DIR:kj-headless>/licenses/xiph/flac-COPYING.Xiph.txt"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:kj-headless>/licenses/zstd"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_ZSTD_SOURCE}/LICENSE"
+            "$<TARGET_FILE_DIR:kj-headless>/licenses/zstd/LICENSE.txt"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:kj-headless>/licenses/lame"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_LAME_SOURCE}/COPYING"
+            "$<TARGET_FILE_DIR:kj-headless>/licenses/lame/COPYING.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KJ_LAME_SOURCE}/LICENSE"
+            "$<TARGET_FILE_DIR:kj-headless>/licenses/lame/LICENSE.txt"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:kj-headless>/licenses/lua"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PROJECT_SOURCE_DIR}/third_party/lua/LICENSE.txt"
+            "$<TARGET_FILE_DIR:kj-headless>/licenses/lua/LICENSE.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PROJECT_SOURCE_DIR}/LICENSE"
+            "$<TARGET_FILE_DIR:kj-headless>/LICENSE"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
+            "$<TARGET_FILE_DIR:kj-headless>/THIRD_PARTY_NOTICES.md" VERBATIM)
 
 include(CTest)
 if(BUILD_TESTING)

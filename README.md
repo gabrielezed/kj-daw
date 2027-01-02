@@ -133,6 +133,10 @@ cmake --preset debug && cmake --build --preset debug && ctest --preset debug
 .local/build/debug/bin/kj-headless render tests/fixtures/copper-coast.kj copper-coast.wav --stereo
 ```
 
+## Headless audio generation
+
+CI builds and uploads the artifacts `kj-headless-windows-x64` and `kj-headless-linux-x64`, each containing `kj-headless-<version>-<platform>.zip` or `.tar.gz` with `kj-headless`, `kj-script`, version, checksums, license notices, the agent skill and a guide. They generate sound effects, interface sounds, loops and layered tracks without a window, display or audio device. Build a package locally with `tools/package-headless.ps1` and verify it with `tools/test-headless-package.ps1`; see the [headless audio guide](docs/engineering/headless-audio.md) and the [`kj-headless` skill](skills/kj-headless/SKILL.md).
+
 ## Contributing
 
 The code is written by coding agents directed by the owner. Agents start from [AGENTS.md](AGENTS.md). Direction is in the [Project Vision](PROJECT_VISION.md) and the [roadmap](docs/roadmap/README.md).
