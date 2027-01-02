@@ -192,7 +192,7 @@ TEST_CASE("The tail of a range holds no later material", "[unit][audio][export]"
     const auto track = both.audio(tone(8000, .5f));
     both.audio(tone(8000, .9f), second, track);
     both.delay(track);
-    for (const auto options : {WaveExportOptions{.tail = WaveTail::full}, WaveExportOptions{.tail = WaveTail::trim}}) {
+    for (const auto& options : {WaveExportOptions{.tail = WaveTail::full}, WaveExportOptions{.tail = WaveTail::trim}}) {
         const auto expected = alone.render("range.wav", options, first), actual = both.render("range.wav", options, first);
         CHECK(actual.frames > 8000);
         CHECK(actual.frames == expected.frames);
@@ -248,7 +248,7 @@ TEST_CASE("Unusable export options fail before the destination changes", "[unit]
     song.audio(tone(8000, .5f));
     song.render("kept.wav", {});
     const auto before = song.read("kept.wav").bytes;
-    for (const auto options : {WaveExportOptions{.samples = WaveSamples::float32, .dither = true},
+    for (const auto& options : {WaveExportOptions{.samples = WaveSamples::float32, .dither = true},
                                WaveExportOptions{.tail = WaveTail::trim, .silence_db = -20},
                                WaveExportOptions{.tail = WaveTail::trim, .silence_db = -120}})
         CHECK_THROWS_AS(song.render("kept.wav", options), Error);

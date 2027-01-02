@@ -33,7 +33,8 @@ inline std::uint64_t wave_data_bytes(WaveSamples samples, unsigned channels, std
 }
 
 inline std::uint64_t wave_file_bytes(WaveSamples samples, unsigned channels, std::uint64_t frames) {
-    return wave_data_bytes(samples, channels, frames) + header_bytes(samples);
+    const auto data = wave_data_bytes(samples, channels, frames);
+    return data + (data & 1u) + header_bytes(samples); // RIFF pads an odd data chunk, as mono 24-bit can have.
 }
 
 inline std::vector<char> wave_header(WaveSamples samples, unsigned rate, unsigned channels, std::uint64_t data_bytes) {
@@ -47,7 +48,7 @@ inline std::vector<char> wave_header(WaveSamples samples, unsigned rate, unsigne
     const auto width = sample_bytes(samples);
     const bool floating = samples == WaveSamples::float32;
     tag("RIFF");
-    little(header_bytes(samples) - 8 + data_bytes, 4);
+    little(header_bytes(samples) - 8 + data_bytes + (data_bytes & 1u), 4);
     tag("WAVEfmt ");
     little(floating ? 18 : 16, 4);
     little(floating ? 3 : 1, 2);
@@ -110,34 +111,39 @@ public:
     }
 
     // Integer formats use the symmetric full scale of PCM16 playback and clamp after dither.
+    // A mono writer takes the single channel from `left`; a stereo writer interleaves left and right.
     void append(std::span<const float> left, std::span<const float> right, Dither* dither, std::stop_token stop) {
         const auto width = sample_bytes(samples_);
-        reserve(left.size() * 2, width);
+        reserve(left.size() * channels_, width);
         const auto encode = [&](float sample) {
             if (samples_ == WaveSamples::float32) return put(std::bit_cast<std::uint32_t>(sample), 4, stop);
             put(static_cast<std::uint32_t>(quantize_integer_sample(sample, samples_, dither)), width, stop);
         };
         for (std::size_t i = 0; i < left.size(); ++i) {
             encode(left[i]);
-            encode(right[i]);
+            if (channels_ == 2) encode(right[i]);
         }
     }
 
     // Keeps only the first frames of what was written, which can be less than announced.
     void shorten(std::uint64_t frames, std::stop_token stop) {
-        if (wave_data_bytes(samples_, channels_, frames) > received_) check_received();
+        const auto data = wave_data_bytes(samples_, channels_, frames);
+        if (data > received_) throw Error(ErrorCode::io, "Received less audio than the shortened WAV header requires");
         flush(stop);
-        expected_ = received_ = wave_data_bytes(samples_, channels_, frames);
+        expected_ = received_ = data;
         header_ = wave_header(samples_, rate_, channels_, expected_);
         file_.stream().seekp(0);
         write(header_);
-        file_.shorten(expected_ + header_.size());
+        pad_written_ = false;
+        write_pad();
+        file_.shorten(expected_ + (expected_ & 1u) + header_.size());
     }
 
     // Completes the file and checks its header. Its owner publishes it.
     void seal(std::stop_token stop = {}) {
         check_received();
         flush(stop);
+        write_pad();
         const auto& staged = file_.seal();
         {
             std::ifstream input(staged, std::ios::binary);
@@ -157,6 +163,7 @@ private:
     std::array<char, wave_buffer_bytes> buffer_;
     std::size_t flush_bytes_;
     std::size_t used_{};
+    bool pad_written_{};
 
     void check_received() const {
         if (received_ != expected_) throw Error(ErrorCode::io, "Received less audio than the WAV header requires");
@@ -178,6 +185,15 @@ private:
     void write(std::span<const char> bytes) {
         if (!file_.stream().write(bytes.data(), static_cast<std::streamsize>(bytes.size())))
             throw Error(ErrorCode::io, "WAV write failed. Check free space and destination access.");
+    }
+
+    // A RIFF data chunk with an odd length, possible for mono 24-bit, ends with one zero pad byte.
+    void write_pad() {
+        if (!(expected_ & 1u) || pad_written_) return;
+        file_.stream().seekp(static_cast<std::streamoff>(header_.size() + expected_), std::ios::beg);
+        const char zero = 0;
+        write(std::span(&zero, 1));
+        pad_written_ = true;
     }
 
     void flush(std::stop_token stop) {
@@ -215,7 +231,7 @@ struct TailFollower {
           // A trimmed file follows the tail down to its own threshold, another one until 16 bits cannot hold it.
           threshold(std::pow(10.0, (tail == WaveTail::trim ? options.silence_db : wave_silence_min_db) / 20.0)) {
         if (options.format == AudioFileFormat::wav) {
-            const auto stride = std::uint64_t{2} * sample_bytes(options.samples);
+            const auto stride = std::uint64_t{options.mono ? 1u : 2u} * sample_bytes(options.samples);
             const auto most = (std::numeric_limits<std::uint32_t>::max() - header_bytes(options.samples)) / stride;
             prepared.ring_end = std::max(prepared.end, std::min(prepared.ring_end, prepared.start + most));
         }

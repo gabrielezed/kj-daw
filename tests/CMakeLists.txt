@@ -35,6 +35,7 @@ target_sources(kj-tests PRIVATE unit/effect_units.cpp unit/rhythm_effects.cpp un
 target_sources(kj-tests PRIVATE unit/markers.cpp unit/output_name.cpp unit/solo_listening.cpp unit/wave_export.cpp unit/track_export.cpp unit/version_export.cpp unit/channel_render.cpp unit/mix_comparison.cpp)
 target_sources(kj-tests PRIVATE unit/render_options_tail.cpp)
 target_sources(kj-tests PRIVATE unit/audio_export_formats.cpp)
+target_sources(kj-tests PRIVATE unit/export_mono_loudness.cpp)
 target_sources(kj-tests PRIVATE unit/output_overwrite.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_params.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_tables.cpp)
@@ -149,11 +150,28 @@ add_test(NAME headless-overwrite
 )
 set_tests_properties(headless-overwrite PROPERTIES LABELS "integration;persistence;contract" TIMEOUT 120)
 
+add_test(NAME headless-delivery
+    COMMAND "${CMAKE_COMMAND}"
+        "-DKJ=$<TARGET_FILE:kj-headless>"
+        "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/integration/headless-delivery.cmake"
+)
+set_tests_properties(headless-delivery PROPERTIES LABELS "integration;audio;contract" TIMEOUT 180)
+
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME desktop-text-encoding COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/integration/ui_text.py" "${PROJECT_SOURCE_DIR}")
     set_tests_properties(desktop-text-encoding PROPERTIES LABELS "unit")
+    find_program(KJ_FFMPEG_EXECUTABLE NAMES ffmpeg)
+    if(KJ_FFMPEG_EXECUTABLE)
+        add_test(NAME headless-loudness-meter COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/integration/headless_loudness_meter.py"
+            "$<TARGET_FILE:kj-headless>" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/evening-study.kj"
+            "${CMAKE_CURRENT_BINARY_DIR}/loudness-meter" "${KJ_FFMPEG_EXECUTABLE}")
+        set_tests_properties(headless-loudness-meter PROPERTIES LABELS "integration;audio" TIMEOUT 120)
+    endif()
     add_test(NAME routing-workflow COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/generate_routing.py" "$<TARGET_FILE:kj-headless>")
     set_tests_properties(routing-workflow PROPERTIES LABELS "audio;integration")

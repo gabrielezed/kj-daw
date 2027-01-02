@@ -187,8 +187,13 @@ try {
             Invoke-Headless @('render', 'work/interface.kj', 'out/interface.ogg', '--stereo', '--tail', 'trim', '--file-format', 'ogg', '--quality', '6', '--report', '--overwrite') | Out-Null
             $ogg = [IO.File]::ReadAllBytes((Join-Path $package 'out/interface.ogg'))
             Assert-True ($ogg.Length -gt 4 -and [Text.Encoding]::ASCII.GetString($ogg, 0, 4) -eq 'OggS') "Interface OGG is not an Ogg stream"
+            $monoReport = Invoke-Headless @('render', 'work/interface.kj', 'out/interface-mono.wav', '--mono', '--tail', 'trim', '--lufs', '-24', '--report', '--overwrite') | ConvertFrom-Json -Depth 32
+            $mono = Get-WavInfo 'out/interface-mono.wav'
+            Assert-True ($mono.Channels -eq 1 -and $mono.Rate -eq 48000 -and $mono.Frames -gt 0) "Unexpected interface mono WAV shape"
+            Assert-True ([Math]::Abs([double]$monoReport.integratedLufs + 24) -le 0.05 -and $monoReport.targetCapped -eq $false) "Mono loudness target was not met"
             $hashes['interfaceWav'] = (Get-FileHash 'out/interface.wav' -Algorithm SHA256).Hash
             $hashes['interfaceOgg'] = (Get-FileHash 'out/interface.ogg' -Algorithm SHA256).Hash
+            $hashes['interfaceMono'] = (Get-FileHash 'out/interface-mono.wav' -Algorithm SHA256).Hash
 
             # One seamless music loop: middle copy equals the next copy, exact length, no clipping.
             Invoke-Headless @('script', 'work/empty.kj', 'skills/kj-headless/examples/loop.lua', 'work/loop.kj', '--overwrite') | Out-Null
@@ -234,7 +239,7 @@ try {
             }
         }
 
-        Write-Output "PASS package $($roots[0].Name): checksums, notices, version $version, four examples twice"
+        Write-Output "PASS package $($roots[0].Name): checksums, notices, version $version, four examples and mono delivery twice"
     } finally {
         Pop-Location
     }

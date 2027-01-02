@@ -2653,7 +2653,8 @@ std::shared_ptr<WaveExportTask> Workspace::run_wave_export(WaveDestination desti
                                                            RenderConfig config, bool replace,
                                                            const WaveExportOptions& options) {
     const auto path = destination.path();
-    const auto format = config.production_stereo ? "Stereo WAV, " + describe_wave_options(options) : std::string("Reference mono PCM16 WAV");
+    const auto format = !config.production_stereo ? std::string("Reference mono PCM16 WAV")
+        : (options.mono ? "Mono WAV, " : "Stereo WAV, ") + describe_wave_options(options);
     return run_export(path, snapshot, config, format,
         [destination = std::move(destination), snapshot, config, replace, options, devices = state.devices](WaveExportTask& task, const auto& progress) {
             task.outcome.result = kj::export_wave(*snapshot, config, devices, destination, replace, task.control, progress, {}, options);
@@ -3850,7 +3851,8 @@ void Workspace::start_render() {
         const auto path = available_folder(folder, output_file_name(render_panel->file_name().toStdString(), ""));
         recent.use_folder(RecentFiles::Kind::exports, juce_path(folder));
         if (const auto task = run_version_export(AtomicFolder::target(path), state.view.project,
-                                                 {chosen.sample_rate, range, true, &transport.domain()}, render_panel->version_choice(), chosen.options))
+                                                 {chosen.sample_rate, range, true, &transport.domain()}, render_panel->version_choice(),
+                                                 RenderSettings::without_delivery(chosen.options)))
             render_panel->follow(task);
         return;
     }

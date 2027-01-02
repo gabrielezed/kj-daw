@@ -15,15 +15,15 @@ Use the `kj-headless` (Windows: `kj-headless.exe`) and `kj-script` programs from
 3. Write a Lua script with `kj.tracks.add`, `devices.assign-instrument`, `devices.invoke`, `devices.set-parameter`, `inserts.add`, `inserts.set-parameter`, `clips.add`, `midi.add_notes`, `markers.add` and optional `kj.render`/`kj.analyze`.
 4. Run it on the empty project to make a new project:
    `kj-headless script work/empty.kj SCRIPT.lua work/asset.kj --seed N --args '{"key":value}' --report --overwrite`
-5. Render the new project with `--stereo` (required for instruments, effects and mixer):
+5. Render the new project with `--stereo` for a two-channel mix, or `--mono` for a one-channel production mix folded as `(left + right) / 2`; without either, the historical reference sine ignores the instruments:
    `kj-headless render work/asset.kj out/asset.wav --stereo --tail trim --report --loudness --overwrite`
-   Use `--tail cut` and `--section NAME` for a seamless loop; never `--tail trim` for a loop.
+   Aim a level with `--lufs LUFS` or `--peak DBFS` and optional `--true-peak DBTP` (default `-1` with a target); the report adds `gainDb` and `targetCapped`. These choices apply to one mix, not `--tracks` or `--versions`. Use `--tail cut` and `--section NAME` for a seamless loop; never `--tail trim` for a loop.
 6. Read the JSON report: check `peakDbfs`, `integratedLufs`, `truePeakDbtp` and `clippedSamples` before delivering. Measurements are not listening.
 
 ## Package examples and commands
 
 - **Impact with variations**: `impact.lua` (`--seed` and optional `--args '{"pitch":0}'`), render with `--stereo --tail trim --report --loudness`. Same script, seed and args are deterministic; different seeds vary pitch, decay and reverb.
-- **Interface sound**: `interface.lua` (`--args '{"transpose":0}'`), render WAV and `--file-format ogg --quality 6` or `flac`/`mp3`.
+- **Interface sound**: `interface.lua` (`--args '{"transpose":0}'`), render WAV and `--file-format ogg --quality 6` or `flac`/`mp3`; for a mono game asset with a level target use `render work/interface.kj out/interface-mono.wav --mono --tail trim --lufs -24 --report --overwrite`.
 - **Music loop**: `loop.lua` writes the phrase three times and marks the middle pass `Loop`; render `--stereo --section Loop --tail cut`. WAV loop-point metadata is not written; set the whole-file loop in the target engine.
 - **Layered track**: `layered.lua` builds named tracks; render the mix and `render work/layered.kj out/layers --stereo --tracks all --tail trim --report --keep-both` for one post-effects file per layer. The folder is never replaced; `--keep-both` picks the next free name on a rerun.
 
@@ -33,7 +33,7 @@ Use the `kj-headless` (Windows: `kj-headless.exe`) and `kj-script` programs from
 - `kj-headless discover-script > out/kj.lua` writes Lua type annotations for editors.
 - Script names replace `-` with `_`; fields are checked and never guessed. Use `kj.args`, `kj.seed`, `kj.ppq`, `kj.check()`, and `pcall` for recoverable failures.
 - Values: device parameters take numbers in their unit, booleans, or text such as `"120hz"`; use `devices.invoke{ track=..., operation="load-sound", arguments="sound=i:401" }` and `load-patch` with `"patch=i:8"`. Use `inserts.add{ channel=track, type="kj.reverb", value=0 }` for processor effects and `inserts.set-parameter`.
-- `--stereo` is mandatory for production audio; the default mono profile is the historical reference sine and ignores devices.
+- `--stereo` or `--mono` selects production audio (`--mono` folds left and right by `(L+R)/2`); the default profile without either is the historical reference sine and ignores devices. `--mono`, `--lufs`, `--peak` and `--true-peak` are refused with `--tracks` and `--versions`.
 - Formats: WAV `--format pcm16|pcm24|float32`, FLAC `pcm16|pcm24`, OGG `--quality 0..10`, MP3 `--bitrate 128|192|256|320` at 44.1/48 kHz. Defaults: 48 kHz, 16-bit PCM WAV.
 - Native instruments and effects only; VST3 hosting is desktop Windows only. No network, file I/O or clock in Lua scripts.
 
@@ -42,4 +42,4 @@ Use the `kj-headless` (Windows: `kj-headless.exe`) and `kj-script` programs from
 - Do not modify the package file list; create projects and audio in separate folders.
 - `new`, `apply`, `import-midi`, `script` and `plan` refuse existing outputs with `conflict` unless `--overwrite` is passed; older project formats stay refused with `version`. `render` refuses an existing file unless `--overwrite` or `--keep-both` is passed. Do not pass `--overwrite` merely to make a command succeed; keep existing outputs unless replacing them is intended.
 - Read `SHA256SUMS.txt` and `VERSION.txt` when reporting a build (on Linux it states the minimum glibc); keep `LICENSE` and `THIRD_PARTY_NOTICES.md` with redistributed packages.
-- Say which files you created, their format, sample rate, duration, loudness and peak, and what remains unverified by ear. Loop and listen in the target game engine before promising a seamless or usable asset.
+- Say which files you created, their format, sample rate, channels, duration, loudness and peak, including the report's `gainDb`, `targetCapped` and pre-encode measurements, and what remains unverified by ear. Loop and listen in the target game engine before promising a seamless or usable asset.

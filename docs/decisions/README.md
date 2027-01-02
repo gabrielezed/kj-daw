@@ -136,6 +136,7 @@
 | [ADR-150](0150-dependent-mix-scheduler.md) | Dependency-aware mix scheduler and opt-in live multicore playback | Proposed, ENGINE-001 phase 2 |
 | [ADR-151](0151-extended-native-delay.md) | Extended native delay, schema 3 compatibility and shared modulated delay line | Proposed, implemented, MIX-014 (#333) |
 | [ADR-152](0152-native-modulation-effect.md) | Native chorus/flanger modulation effect on the shared moving delay line | Proposed, implemented, MIX-015 (#334) |
+| [ADR-156](0156-mono-loudness-and-loops.md) | Mono fold-down, loudness/peak targets with true-peak ceiling and seamless loop export in the shared render contract | Proposed, #338 step 2 (mono/targets implemented; loops pending) |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

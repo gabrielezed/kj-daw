@@ -158,6 +158,8 @@ std::vector<TrackExportSkip> silent_channels(const Project& project) {
 
 TrackExportPlan plan_track_export(const Project& project, const TrackExportOptions& options) {
     validate_wave_options(options.wave, true);
+    if (options.wave.mono || has_wave_level_target(options.wave) || options.wave.true_peak_ceiling)
+        throw Error(ErrorCode::invalid, "Mono output and level targets apply to one mix, not separate tracks");
     if (options.wave.solo) throw Error(ErrorCode::invalid, "Separate tracks ignore Solo. Choose the tracks instead");
     if (!options.before && !options.after) throw Error(ErrorCode::invalid, "Choose files before effects, after effects or both");
     const auto channels = options.channels.empty() ? default_export_channels(project) : options.channels;
