@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace kj {
 
@@ -43,6 +44,9 @@ inline constexpr unsigned wave_trim_hold_ms = 250; // Kept after the last sample
 // ADR-070: where effects may ring for longer than playback_effect_tail_seconds, the file follows the sound itself until it
 // stays silent for wave_ring_silence_seconds, which spans the gap between slow echoes.
 inline constexpr unsigned wave_tail_max_seconds = 60, wave_ring_silence_seconds = 5;
+inline constexpr double default_true_peak_ceiling_dbtp = -1.0;
+inline constexpr double wave_target_min_lufs = -70.0, wave_target_max_lufs = 0.0;
+inline constexpr double wave_target_min_db = -96.0, wave_target_max_db = 0.0;
 
 // Everything but the default sample format and tail requires the production profile.
 struct WaveExportOptions {
@@ -55,8 +59,22 @@ struct WaveExportOptions {
     AudioFileFormat format{AudioFileFormat::wav};
     std::optional<int> quality{};             // OGG Vorbis quality (0..10; unset uses vorbis_quality_default).
     std::optional<unsigned> bitrate_kbps{};   // MP3 constant bitrate (128, 192, 256 or 320; unset uses mp3_bitrate_default_kbps).
+    bool mono{};                              // Fold the production mix to (left + right) / 2 on one channel.
+    std::optional<double> target_lufs{};      // Integrated BS.1770 loudness target in LUFS.
+    std::optional<double> target_peak{};      // Sample-peak target in dBFS.
+    std::optional<double> true_peak_ceiling{}; // True-peak ceiling in dBTP; defaults to -1 with a target.
+    bool loop{};                              // Render the chosen range as a seamless periodic loop in a WAV file.
     bool operator==(const WaveExportOptions&) const = default;
 };
+// The ceiling a request applies with a target; null when no target or ceiling was asked for.
+inline std::optional<double> effective_true_peak_ceiling(const WaveExportOptions& options) noexcept {
+    if (options.true_peak_ceiling) return options.true_peak_ceiling;
+    if (options.target_lufs || options.target_peak) return default_true_peak_ceiling_dbtp;
+    return std::nullopt;
+}
+inline bool has_wave_level_target(const WaveExportOptions& options) noexcept {
+    return options.target_lufs.has_value() || options.target_peak.has_value();
+}
 
 std::string_view audio_file_format_name(AudioFileFormat) noexcept; // "wav", "flac", "ogg" or "mp3".
 std::string_view audio_file_extension(AudioFileFormat) noexcept;   // ".wav", ".flac", ".ogg" or ".mp3".
@@ -67,6 +85,7 @@ std::string_view wave_tail_name(WaveTail) noexcept;       // "auto", "full", "tr
 WaveSamples parse_wave_samples(std::string_view);
 WaveTail parse_wave_tail(std::string_view);
 // Throws invalid for an unusable combination (including unsupported sample rate for MP3 when rate is supplied).
+// `production_stereo` selects the production profile; options.mono folds it to one channel.
 void validate_wave_options(const WaveExportOptions&, bool production_stereo,
                            std::optional<unsigned> sample_rate = std::nullopt);
 // The options in words, for people: "24-bit PCM, dithered, stops when silent (-80 dBFS)".
@@ -94,6 +113,12 @@ struct WaveExportResult {
     double left_peak{}, right_peak{};           // Largest absolute sample before clamping and dither. 1 is full scale.
     std::optional<double> loudness_lufs{}, true_peak_dbtp{}; // Null for silence, and unless measured.
     std::string_view measurements_stage{"pre-encode"}; // Peak, loudness and over-range are measured before encoding.
+    double gain_db{};             // Static gain applied to meet a target or ceiling; 0 for plain exports.
+    bool target_capped{};         // True when the true-peak ceiling limited a requested level target.
+    std::uint64_t loop_frames{};  // Frames in the written loop pass; zero for a non-loop export.
+    double loop_boundary_step{};  // Largest sample step across the wrap from the pass end to the next pass start.
+    double loop_pass_difference{};// Largest sample difference between the written pass and the following pass.
+    std::vector<std::string> loop_warnings{}; // Free-running modulation or passes that did not match.
     // Samples that an integer format clamped. Float and lossy files do not integer-clamp.
     std::uint64_t clipped_samples() const noexcept {
         if (options.format == AudioFileFormat::ogg || options.format == AudioFileFormat::mp3) return 0;

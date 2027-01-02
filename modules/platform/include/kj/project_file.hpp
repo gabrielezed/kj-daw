@@ -81,6 +81,7 @@ private:
 void append_local_file(const std::filesystem::path&, std::uint64_t keep, std::span<const std::uint8_t>);
 void flush_project_file(const std::filesystem::path& path);
 void flush_project_directory(const std::filesystem::path& path);
+// Renames a staged file atomically. With replace false it throws conflict when the target exists.
 void publish_project_file(const std::filesystem::path& staged, const std::filesystem::path& target,
                           bool replace);
 // Renames a staged directory on one volume. Throws conflict when the target exists.

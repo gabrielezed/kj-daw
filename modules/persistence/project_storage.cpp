@@ -370,20 +370,13 @@ struct ProjectStorage::Impl {
         }
     }
 
-    void publish(const std::string& expected) {
+    void publish(const std::string& expected, ExistingFile existing = ExistingFile::replace) {
         storage_checkpoint("before-publication");
         const auto current = inspect();
         if (digest_of(current.saved) != base || digest_of(current.candidate) != expected)
             throw Error(ErrorCode::conflict, "Publication inputs changed. Recovery files were preserved.");
         ensure_assets(current.candidate->project, current.saved, false);
-        try {
-            publish_project_file(candidate, target, base != "-");
-            storage_checkpoint("after-publication");
-            flush_project_directory(folder);
-            flush_project_directory(target.parent_path());
-            if (!inspect().confirmed) inconsistent();
-            storage_checkpoint("publication-confirmed");
-        } catch (const std::exception& error) {
+        const auto wrap_failure = [&](const std::exception& failure) {
             bool prior_intact = false;
             try {
                 const auto after_failure = inspect();
@@ -394,7 +387,21 @@ struct ProjectStorage::Impl {
             }
             const auto message = prior_intact ? "Save failed. The previous state and recovery candidate were kept. "
                                               : "Save could not be confirmed. Reopen to check recovery. ";
-            throw Error(ErrorCode::io, message + std::string(error.what()));
+            return Error(ErrorCode::io, message + std::string(failure.what()));
+        };
+        try {
+            publish_project_file(candidate, target, base != "-");
+            storage_checkpoint("after-publication");
+            flush_project_directory(folder);
+            flush_project_directory(target.parent_path());
+            if (!inspect().confirmed) inconsistent();
+            storage_checkpoint("publication-confirmed");
+        } catch (const Error& error) {
+            if (existing == ExistingFile::refuse && base == "-" && error.code == ErrorCode::conflict)
+                throw; // Saving the caller removes its refused first-save staging and propagates the conflict.
+            throw wrap_failure(error);
+        } catch (const std::exception& error) {
+            throw wrap_failure(error);
         }
         base = expected;
         proposed = "-";
@@ -434,9 +441,11 @@ ProjectRecovery ProjectStorage::open() const {
     return result;
 }
 
-void ProjectStorage::save(const Project& project, OlderFile older) {
+void ProjectStorage::save(const Project& project, OlderFile older, ExistingFile existing) {
     auto& store = *impl_;
     validate(project);
+    if (existing == ExistingFile::refuse && regular_file_exists(store.target))
+        throw Error(ErrorCode::conflict, "Output project file already exists. Choose a new file or pass --overwrite.");
     const auto current = store.unchanged();
     const bool upgrade = current.saved && current.saved->format < project_format_version;
     if (upgrade && older == OlderFile::refuse)
@@ -462,7 +471,15 @@ void ProjectStorage::save(const Project& project, OlderFile older) {
     store.proposed = checked->digest;
     store.interrupted = true;
     storage_checkpoint("ready");
-    store.publish(checked->digest);
+    try {
+        store.publish(checked->digest, existing);
+    } catch (const Error& error) {
+        if (existing == ExistingFile::refuse && store.base == "-" && error.code == ErrorCode::conflict) {
+            // A file that appeared under a refused new output is not ours to recover. Remove only our staging.
+            try { store.discard(); } catch (...) {}
+        }
+        throw;
+    }
 }
 
 Project ProjectStorage::publish_candidate() {
@@ -751,8 +768,11 @@ Project load_project(const fs::path& path) {
     return project;
 }
 
-void save_project(const fs::path& path, const Project& project) {
-    ProjectStorage(path).save(project);
+void save_project(const fs::path& path, const Project& project, ProjectSaveMode mode) {
+    if (mode == ProjectSaveMode::refuse_existing && publication_stamp(path))
+        throw Error(ErrorCode::conflict, "Output project file already exists. Choose a new file or pass --overwrite.");
+    ProjectStorage(path).save(project, ProjectStorage::OlderFile::refuse,
+        mode == ProjectSaveMode::refuse_existing ? ProjectStorage::ExistingFile::refuse : ProjectStorage::ExistingFile::replace);
 }
 
 } // namespace kj

@@ -63,7 +63,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 
 - `kj-headless --version | discover | discover-production | discover-devices | discover-assets | discover-patterns | discover-routing`
 - `kj-headless discover-analyzers`
-- `kj-headless new OUTPUT NAME`
+- `kj-headless new OUTPUT NAME [--overwrite]`
 - `kj-headless inspect PROJECT | validate PROJECT`
 - `kj-headless recover PROJECT status|publish|keep-saved`
 - `kj-headless recover PROJECT copy NEW_OUTPUT`
@@ -73,7 +73,8 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless migrate PROJECT NEW_OUTPUT`
 - `kj-headless versions PROJECT | checkpoint PROJECT NAME`
 - `kj-headless diff PROJECT_A PROJECT_B`
-- `kj-headless plan PROJECT DESCRIPTION.json [OUTPUT]`
+- `kj-headless plan PROJECT DESCRIPTION.json [OUTPUT [--overwrite]]`
+- `kj-headless batch DESCRIPTION.json [--jobs N] [--overwrite]`
 - `kj-headless combine BASE OURS THEIRS [--take ENTITY[,ENTITY...]]`
 - `kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT`
 - `kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME`
@@ -98,14 +99,14 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless library-analyze [SOUND_ID] | library-set-tag SOUND_ID kind|sound|class|root|key|tempo [VALUE|none]`
 - `kj-headless import-audio PROJECT WAV NAME [--report]`
 - `kj-headless restore-audio PROJECT ASSET_ID WAV`
-- `kj-headless import-midi PROJECT MIDI OUTPUT [--report]`
+- `kj-headless import-midi PROJECT MIDI OUTPUT [--report] [--overwrite]`
 - `kj-headless export-midi PROJECT MIDI`
 - `kj-headless preview PROJECT BATCH [--report [--short]]`
-- `kj-headless apply PROJECT BATCH OUTPUT`
-- `kj-headless script PROJECT SCRIPT.lua|saved:NAME OUTPUT [--args JSON] [--seed N] [--save NAME] [--report]`
+- `kj-headless apply PROJECT BATCH OUTPUT [--short] [--overwrite]`
+- `kj-headless script PROJECT SCRIPT.lua|saved:NAME OUTPUT [--args JSON] [--seed N] [--save NAME] [--report] [--overwrite]`
 - `kj-headless script PROJECT SCRIPT.lua|saved:NAME --preview [--args JSON] [--seed N] [--save NAME]`
 - `kj-headless discover-script`
-- `kj-headless render PROJECT OUTPUT [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--solo | --only-tracks ID[,ID...]] [--overwrite | --keep-both] [--report [--loudness]]`
+- `kj-headless render PROJECT OUTPUT [--stereo | --mono] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--lufs LUFS | --peak DBFS] [--true-peak DBTP] [--loop] [--solo | --only-tracks ID[,ID...]] [--overwrite | --keep-both] [--report [--loudness]]`
 - `kj-headless render PROJECT FOLDER --stereo --tracks all|ID[,ID...] [--effects before|after|both] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--keep-both] [--report]`
 - `kj-headless render PROJECT FOLDER --stereo --versions suggested|all|VARIANT_ID[,VARIANT_ID...] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--file-format wav|flac|ogg|mp3] [--format pcm16|pcm24|float32] [--quality 0..10] [--bitrate 128|192|256|320] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--keep-both] [--solo] [--report [--loudness]]`
 - `kj-headless render-to-audio PROJECT TRACK|GROUP|master [--before-effects] [--range START_TICK END_TICK | --section NAME] [--items ITEM[,ITEM...]] [--cut-tail] [--rate HZ] [--name NAME] [--asset-only] [--mute-original] [--report]`

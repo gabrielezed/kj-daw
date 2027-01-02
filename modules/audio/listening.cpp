@@ -20,6 +20,12 @@ void listening_fft(std::vector<std::complex<double>>& values) {
     signal_fft(values);
 }
 
+void ListeningAccumulator::feed_float(std::span<const float> interleaved) {
+    std::vector<std::int16_t> pcm(interleaved.size());
+    for (std::size_t i = 0; i < interleaved.size(); ++i) pcm[i] = quantize_pcm16(interleaved[i]);
+    feed(pcm);
+}
+
 namespace {
 
 double linear(std::int16_t sample) { return static_cast<double>(sample) / (sample < 0 ? 32768.0 : 32767.0); }
@@ -115,22 +121,11 @@ public:
     }
 
     void feed(std::span<const std::int16_t> interleaved) override {
-        for (std::size_t at = 0; at + channels_ <= interleaved.size(); at += channels_) {
-            const auto index = static_cast<std::size_t>(fed_ / data_->block);
-            if (index == data_->energy.size()) grow();
-            for (unsigned c = 0; c < channels_; ++c) {
-                const auto x = linear(interleaved[at + c]);
-                const auto weighted = filters_[c][1](filters_[c][0](x));
-                data_->energy[index] += weighted * weighted;
-                data_->squares[index] += x * x / channels_;
-                data_->sample_peak[index] = std::max(data_->sample_peak[index], std::abs(x));
-                push(c, x);
-            }
-            ++data_->frames[index];
-            ++fed_;
-            // The window of frame f ends at sample f + half_taps.
-            if (fed_ > half_taps) peak(fed_ - half_taps - 1);
-        }
+        feed_input(interleaved, [](std::int16_t sample) { return linear(sample); });
+    }
+
+    void feed_float(std::span<const float> interleaved) override {
+        feed_input(interleaved, [](float sample) { return static_cast<double>(sample); });
     }
 
     std::shared_ptr<const void> finish() override {
@@ -148,6 +143,26 @@ public:
 
 private:
     static constexpr std::size_t span = 2 * half_taps; // Samples j = -11 ... 12 around the measured frame.
+
+    template<class Sample, class Convert>
+    void feed_input(std::span<const Sample> interleaved, Convert convert) {
+        for (std::size_t at = 0; at + channels_ <= interleaved.size(); at += channels_) {
+            const auto index = static_cast<std::size_t>(fed_ / data_->block);
+            if (index == data_->energy.size()) grow();
+            for (unsigned c = 0; c < channels_; ++c) {
+                const auto x = convert(interleaved[at + c]);
+                const auto weighted = filters_[c][1](filters_[c][0](x));
+                data_->energy[index] += weighted * weighted;
+                data_->squares[index] += x * x / channels_;
+                data_->sample_peak[index] = std::max(data_->sample_peak[index], std::abs(x));
+                push(c, x);
+            }
+            ++data_->frames[index];
+            ++fed_;
+            // The window of frame f ends at sample f + half_taps.
+            if (fed_ > half_taps) peak(fed_ - half_taps - 1);
+        }
+    }
 
     void grow() {
         data_->energy.push_back(0);
@@ -710,6 +725,12 @@ ListeningStream::~ListeningStream() = default;
 void ListeningStream::feed(std::span<const std::int16_t> interleaved) {
     if (interleaved.size() % channels_) throw Error(ErrorCode::invalid, "Listening input must hold whole frames");
     for (auto& accumulator : accumulators_) accumulator->feed(interleaved);
+    frames_ += interleaved.size() / channels_;
+}
+
+void ListeningStream::feed_float(std::span<const float> interleaved) {
+    if (interleaved.size() % channels_) throw Error(ErrorCode::invalid, "Listening input must hold whole frames");
+    for (auto& accumulator : accumulators_) accumulator->feed_float(interleaved);
     frames_ += interleaved.size() / channels_;
 }
 

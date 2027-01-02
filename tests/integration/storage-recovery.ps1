@@ -127,9 +127,9 @@ Original $path
 $path = Fixture 'writer-conflict'
 $child = (Start-Checkpoint hold $path held).Process
 try {
-    Run @('new', $path, 'Conflicting') 'conflict: Another process' 1
+    Run @('new', $path, 'Conflicting', '--overwrite') 'conflict: Another process' 1
     $alias = Join-Path $root 'WRITER-CONFLICT.KJ'
-    Run @('new', $alias, 'Conflicting') 'conflict: Another process' 1
+    Run @('new', $alias, 'Conflicting', '--overwrite') 'conflict: Another process' 1
     Run @('recover', $path, 'status') 'conflict: Another process' 1
     Run @('inspect', $path) 'Evening Study'
 } finally {
@@ -137,13 +137,13 @@ try {
     $child.WaitForExit()
 }
 Original $path
-Run @('new', $path, 'Writer released')
+Run @('new', $path, 'Writer released', '--overwrite')
 Run @('inspect', $path) 'Writer released'
 
 $path = Fixture 'read-only-target'
 [IO.File]::SetAttributes($path, [IO.FileAttributes]::ReadOnly)
 try {
-    Run @('new', $path, 'Denied') 'Save failed. The previous state and recovery candidate were kept' 1
+    Run @('new', $path, 'Denied', '--overwrite') 'Save failed. The previous state and recovery candidate were kept' 1
     Original $path
     Run @('recover', $path, 'status') 'saved=yes candidate=yes'
 } finally {
@@ -155,7 +155,7 @@ Original $path
 $path = Fixture 'hard-linked-project'
 $alias = Join-Path $root 'hard-link.kj'
 New-Item -ItemType HardLink -Path $alias -Target $path | Out-Null
-Run @('new', $alias, 'Denied') 'Publication requires a regular file with one name' 1
+Run @('new', $alias, 'Denied', '--overwrite') 'Publication requires a regular file with one name' 1
 Run @('inspect', $alias) 'Evening Study'
 Original $path
 
@@ -212,7 +212,7 @@ Original $path
 $path = Join-Path $root 'newer-format.kj'
 [IO.File]::WriteAllText($path, ('KJ-PROJECT 99', 'future' -join [Environment]::NewLine))
 $newer = (Get-FileHash -LiteralPath $path).Hash
-Run @('new', $path, 'Downgrade') 'version: Unsupported project format' 1
+Run @('new', $path, 'Downgrade', '--overwrite') 'version: Unsupported project format' 1
 Assert ((Get-FileHash -LiteralPath $path).Hash -eq $newer) 'Newer format was overwritten'
 foreach ($invalid in @{
     'truncated' = ('KJ-PROJECT 1', 'project "Bad" 120000 1' -join [Environment]::NewLine)

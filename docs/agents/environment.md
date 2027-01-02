@@ -17,7 +17,7 @@ For a debug session, launch the Debug CLI with the fixture arguments in the [REA
 
 ## Headless package
 
-Headless packages carry `kj-headless`, `kj-script`, the guide `GUIDE.md`, the agent skill `skills/kj-headless`, `VERSION.txt`, `SHA256SUMS.txt`, `LICENSE`, `THIRD_PARTY_NOTICES.md` and dependency notices in `licenses/`. Build with `KJ_STATIC_RUNTIME=ON` so Windows MSVC links the C runtime statically and Linux links libstdc++/libgcc statically. `CMakeLists.txt` copies the notices beside the binary.
+Headless packages carry `kj-headless`, `kj-script`, the guide `GUIDE.md`, the agent skill `skills/kj-headless`, `VERSION.txt`, `SHA256SUMS.txt`, `LICENSE`, `THIRD_PARTY_NOTICES.md` and dependency notices in `licenses/`. Build with `KJ_STATIC_RUNTIME=ON` so Windows MSVC links the C runtime statically and Linux links libstdc++/libgcc statically. `CMakeLists.txt` copies the notices beside the binary. Linux packages need glibc 2.38 or newer (built on Ubuntu 24.04, glibc 2.39, and measured from the packaged ELF symbols into `VERSION.txt`); `tools/package-headless.ps1` reads the minimum with `readelf`.
 
 ```powershell
 cmake -S . -B .local/build/headless-package -G Ninja -DCMAKE_BUILD_TYPE=Release `

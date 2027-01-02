@@ -32,6 +32,8 @@ class ListeningAccumulator {
 public:
     virtual ~ListeningAccumulator() = default;
     virtual void feed(std::span<const std::int16_t> interleaved) = 0;
+    // Interleaved float samples in full-scale units. The default converts to PCM16; loudness reads them directly.
+    virtual void feed_float(std::span<const float> interleaved);
     virtual std::shared_ptr<const void> finish() = 0;
 };
 
@@ -100,6 +102,7 @@ public:
     ListeningStream(ListeningStream&&) noexcept;
     ~ListeningStream();
     void feed(std::span<const std::int16_t> interleaved);
+    void feed_float(std::span<const float> interleaved);
     std::uint64_t frames() const noexcept { return frames_; }
     ListeningResult finish(std::span<const ListeningSegment>);
 

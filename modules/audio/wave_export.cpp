@@ -3,6 +3,7 @@
 #include "audio_encoder.hpp"
 #include "production_render.hpp"
 #include "production_wave.hpp"
+#include "loop_render.hpp"
 #include "wave_writer.hpp"
 
 #include <kj/listening.hpp>
@@ -10,7 +11,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <set>
+#include <vector>
 
 namespace kj {
 namespace {
@@ -32,6 +35,8 @@ void protect_project(const OutputDestination& destination) {
     if (current.bad()) throw Error(ErrorCode::io, "Cannot inspect the existing export destination");
 }
 
+} // namespace
+
 std::size_t schedule_bytes(const ProductionRender& render) {
     const auto& plan = render.plan;
     auto retained = plan.boundaries.capacity() * sizeof(MusicalBoundary) +
@@ -49,8 +54,6 @@ std::size_t schedule_bytes(const ProductionRender& render) {
                return bytes;
            }() : 0);
 }
-
-} // namespace
 
 // An export shares the recordings that the project already holds, so their size is a fact to report, not a limit.
 AssetBytes asset_bytes(const Project& project) {
@@ -121,6 +124,29 @@ void validate_wave_options(const WaveExportOptions& options, bool production_ste
                                options.bitrate_kbps.has_value() || options.samples != WaveSamples::pcm16 ||
                                options.dither || options.tail != WaveTail::automatic || options.solo))
         throw Error(ErrorCode::invalid, "File format, sample format, dither, tail and Solo options require a stereo render");
+    if (!production_stereo && (options.mono || options.target_lufs || options.target_peak || options.true_peak_ceiling))
+        throw Error(ErrorCode::invalid, "Mono output and level targets require a production render");
+    if (options.loop && !production_stereo)
+        throw Error(ErrorCode::invalid, "Loop export requires a production render; pass --stereo or --mono");
+    if (options.loop && options.format != AudioFileFormat::wav)
+        throw Error(ErrorCode::invalid, "Loop export writes WAV files only");
+    if (options.loop && options.tail != WaveTail::automatic && options.tail != WaveTail::cut)
+        throw Error(ErrorCode::invalid, "Loop export uses the exact range length; use tail auto or cut, not trim or full");
+    if (options.target_lufs && options.target_peak)
+        throw Error(ErrorCode::invalid, "Choose a loudness target or a peak target, not both");
+    const auto valid_level = [](double value) { return std::isfinite(value); };
+    if (options.target_lufs && (!valid_level(*options.target_lufs) || *options.target_lufs < wave_target_min_lufs ||
+                                *options.target_lufs > wave_target_max_lufs))
+        throw Error(ErrorCode::invalid, "Loudness target must lie between " + std::to_string(static_cast<int>(wave_target_min_lufs)) +
+                    " and " + std::to_string(static_cast<int>(wave_target_max_lufs)) + " LUFS");
+    if (options.target_peak && (!valid_level(*options.target_peak) || *options.target_peak < wave_target_min_db ||
+                                *options.target_peak > wave_target_max_db))
+        throw Error(ErrorCode::invalid, "Peak target must lie between " + std::to_string(static_cast<int>(wave_target_min_db)) +
+                    " and " + std::to_string(static_cast<int>(wave_target_max_db)) + " dBFS");
+    if (options.true_peak_ceiling && (!valid_level(*options.true_peak_ceiling) ||
+                                     *options.true_peak_ceiling < wave_target_min_db || *options.true_peak_ceiling > wave_target_max_db))
+        throw Error(ErrorCode::invalid, "True-peak ceiling must lie between " + std::to_string(static_cast<int>(wave_target_min_db)) +
+                    " and " + std::to_string(static_cast<int>(wave_target_max_db)) + " dBTP");
     if (options.silence_db < wave_silence_min_db || options.silence_db > wave_silence_max_db)
         throw Error(ErrorCode::invalid, "The silence threshold must lie between " + std::to_string(wave_silence_min_db) +
                     " and " + std::to_string(wave_silence_max_db) + " dBFS");
@@ -184,12 +210,20 @@ std::string describe_wave_options(const WaveExportOptions& options) {
     if (options.tail == WaveTail::full) text += ", with its full tail";
     if (options.tail == WaveTail::trim) text += ", stops when silent (" + std::to_string(options.silence_db) + " dBFS)";
     if (options.tail == WaveTail::cut) text += ", cut at the end";
+    if (options.mono) text += ", mono (L+R)/2";
+    if (options.target_lufs) text += ", target " + std::to_string(*options.target_lufs) + " LUFS";
+    if (options.target_peak) text += ", target " + std::to_string(*options.target_peak) + " dBFS peak";
+    if (const auto ceiling = effective_true_peak_ceiling(options))
+        text += ", true peak at most " + std::to_string(*ceiling) + " dBTP";
+    if (options.loop) text += ", loop";
     if (options.solo) text += ", only what Solo leaves audible";
     return text;
 }
 
 WaveEstimate estimate_wave(const Project& project, const RenderConfig& config, const WaveExportOptions& options) {
     validate_wave_options(options, true, config.sample_rate);
+    if (options.loop && !config.range)
+        throw Error(ErrorCode::invalid, "Loop export requires a range or section");
     const TempoIndex timing{project.tempos, config.sample_rate};
     const auto extent = playback_extent(project);
     const auto ticks = config.range.value_or(TickRange{{}, extent});
@@ -230,9 +264,12 @@ WaveDestination select_wave_destination(const fs::path& path, const fs::path& so
 WaveExportResult write_production_wave(const Project& source, const RenderConfig& config, const DeviceCatalog& devices,
                                        const WaveExportOptions& options, ExportBuffering buffering, std::stop_token stop,
                                        const std::function<void(ExportStage, std::uint64_t, std::uint64_t)>& notify,
-                                       const std::function<StagedFile&(std::uint64_t bytes)>& open) {
+                                       const std::function<StagedFile&(std::uint64_t bytes)>& open,
+                                       double gain_db, bool measure_only) {
     std::optional<Project> whole;
     if (!options.solo && any_solo(source)) whole = without_solo(source);
+    if (options.loop)
+        return write_loop_wave(source, config, devices, options, buffering, stop, notify, open, gain_db, measure_only);
     const auto& project = whole ? *whole : source;
     const auto assets = asset_bytes(project);
     auto settings = config;
@@ -240,40 +277,88 @@ WaveExportResult write_production_wave(const Project& source, const RenderConfig
     auto render = prepare_production_render(project, settings, devices, false, stop);
     const auto frames = render.end - render.start;
     TailFollower tail(render, options, settings);
-    auto& output = open(staging_space_bytes(options, config.sample_rate, tail.longest));
-    BoundedTailSink sink(make_audio_encoder(output, options, config.sample_rate, tail.longest, 0, buffering.wave_buffer_bytes),
-                         output.staging_directory() / "tail.spill", 512 * 1024);
+    const unsigned channels = options.mono ? 1u : 2u;
+    std::unique_ptr<BoundedTailSink> sink;
+    if (!measure_only) {
+        auto& output = open(staging_space_bytes(options, config.sample_rate, tail.longest));
+        sink = std::make_unique<BoundedTailSink>(
+            make_audio_encoder(output, options, config.sample_rate, tail.longest, 0, buffering.wave_buffer_bytes),
+            output.staging_directory() / "tail.spill", 512 * 1024, channels);
+    }
     notify(ExportStage::rendering, 0, frames);
-    WaveExportResult result{config.sample_rate, 2, frames, render.start, render.work, 0, 0,
+    WaveExportResult result{config.sample_rate, channels, frames, render.start, render.work, 0, 0,
             render.plan.voices.size() + render.plan.processor_notes, schedule_bytes(render), wave_buffer_bytes,
             sizeof(MixScratch) + playback_block * 2 * (sizeof(float) + sizeof(std::int16_t)),
             assets.decoded, assets.encoded, render.mix.latency, render.plan.effect_tail, false};
     result.options = options;
     std::optional<ListeningStream> listening;
-    if (options.measure) {
-        const std::array analyzers{&listening_analyzer("loudness")};
-        listening.emplace(analyzers, config.sample_rate, 2);
-    }
+    std::optional<ListeningStream> meter;
+    const std::array analyzers{&listening_analyzer("loudness")};
+    const bool targeted = has_wave_level_target(options) || options.true_peak_ceiling.has_value();
+    if (measure_only || targeted)
+        meter.emplace(analyzers, config.sample_rate, channels);
+    else if (options.measure)
+        listening.emplace(analyzers, config.sample_rate, channels);
+    const double gain = gain_db == 0.0 ? 1.0 : std::pow(10.0, gain_db / 20.0);
+    const float gain_float = static_cast<float>(gain);
+    std::vector<float> mono(playback_block), scaled_left(playback_block), scaled_right(playback_block);
+    std::vector<float> meter_frame(playback_block * 2);
     std::uint64_t last_report{};
-    std::array<std::int16_t, playback_block * 2> pcm;
+    std::array<std::int16_t, playback_block> pcm;
+    std::array<std::int16_t, playback_block * 2> pcm_stereo;
     process_production_mix(render, buffering.block_frames, stop, [&](std::span<const float> left, std::span<const float> right) {
-        for (std::size_t i = 0; i < left.size(); ++i) {
-            const double l = std::abs(left[i]), r = std::abs(right[i]);
+        const auto count = left.size();
+        std::span<const float> out_left = left, out_right = right;
+        if (options.mono) {
+            for (std::size_t i = 0; i < count; ++i) {
+                float value = 0.5f * (left[i] + right[i]);
+                if (gain_db != 0.0) value *= gain_float;
+                mono[i] = value;
+            }
+            out_left = std::span(mono).first(count);
+            out_right = {};
+        } else if (gain_db != 0.0) {
+            for (std::size_t i = 0; i < count; ++i) {
+                scaled_left[i] = left[i] * gain_float;
+                scaled_right[i] = right[i] * gain_float;
+            }
+            out_left = std::span(scaled_left).first(count);
+            out_right = std::span(scaled_right).first(count);
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            const double l = std::abs(out_left[i]);
+            const double r = options.mono ? 0.0 : std::abs(out_right[i]);
             result.left_over_range += l > 1.0;
             result.right_over_range += r > 1.0;
             result.left_peak = std::max(result.left_peak, l);
             result.right_peak = std::max(result.right_peak, r);
             if (std::max(l, r) >= tail.threshold) tail.sounding_end = tail.completed + i + 1;
         }
-        sink.push(left, right, tail.guaranteed_end(), stop);
-        if (listening) {
-            for (std::size_t i = 0; i < left.size(); ++i) {
-                pcm[2 * i] = quantize_pcm16(left[i]);
-                pcm[2 * i + 1] = quantize_pcm16(right[i]);
+        if (sink) sink->push(out_left, out_right, tail.guaranteed_end(), stop);
+        if (meter) {
+            if (options.mono) {
+                meter->feed_float(out_left);
+            } else {
+                for (std::size_t i = 0; i < count; ++i) {
+                    meter_frame[2 * i] = out_left[i];
+                    meter_frame[2 * i + 1] = out_right[i];
+                }
+                meter->feed_float(std::span(meter_frame).first(count * 2));
             }
-            listening->feed(std::span(pcm).first(left.size() * 2));
         }
-        tail.completed += left.size();
+        if (listening) {
+            if (options.mono) {
+                for (std::size_t i = 0; i < count; ++i) pcm[i] = quantize_pcm16(out_left[i]);
+                listening->feed(std::span(pcm).first(count));
+            } else {
+                for (std::size_t i = 0; i < count; ++i) {
+                    pcm_stereo[2 * i] = quantize_pcm16(out_left[i]);
+                    pcm_stereo[2 * i + 1] = quantize_pcm16(out_right[i]);
+                }
+                listening->feed(std::span(pcm_stereo).first(count * 2));
+            }
+        }
+        tail.completed += count;
         if (tail.completed - last_report >= 4096 || tail.completed == frames) {
             notify(ExportStage::rendering, tail.completed, std::max(tail.completed, frames));
             last_report = tail.completed;
@@ -293,7 +378,15 @@ WaveExportResult write_production_wave(const Project& source, const RenderConfig
                 result.true_peak_dbtp = std::max(*measure.value, 20 * std::log10(std::max(result.left_peak, result.right_peak)));
         }
     }
-    sink.finish(result.frames, stop);
+    if (meter) {
+        const double sample_peak = std::max(result.left_peak, result.right_peak);
+        for (const auto& measure : meter->finish({}).whole) {
+            if (measure.name == "loudness.integratedLufs") result.loudness_lufs = measure.value;
+            if (measure.name == "loudness.truePeakDbtp" && measure.value)
+                result.true_peak_dbtp = std::max(*measure.value, sample_peak > 0 ? 20 * std::log10(sample_peak) : *measure.value);
+        }
+    }
+    if (sink) sink->finish(result.frames, stop);
     return result;
 }
 
@@ -301,7 +394,12 @@ WaveExportResult export_wave(const Project& source, const RenderConfig& config, 
                              const WaveDestination& target, bool replace, ExportControl& control,
                              const std::function<void(ExportProgress)>& progress, ExportBuffering buffering,
                              const WaveExportOptions& options) {
-    validate_wave_options(options, config.production_stereo, config.sample_rate);
+    WaveExportOptions effective = options;
+    if (has_wave_level_target(effective) && !effective.true_peak_ceiling)
+        effective.true_peak_ceiling = default_true_peak_ceiling_dbtp;
+    validate_wave_options(effective, config.production_stereo, config.sample_rate);
+    if (effective.loop && !config.range)
+        throw Error(ErrorCode::invalid, "Loop export requires a range or section");
     if (options.solo && !config.tracks.empty())
         throw Error(ErrorCode::invalid, "Choose Solo or chosen tracks, not both");
     std::optional<Project> whole;
@@ -336,10 +434,47 @@ WaveExportResult export_wave(const Project& source, const RenderConfig& config, 
         return {config.sample_rate, 1, frames, signal.start_frame, signal.scheduled_note_frames,
                 signal.over_range_samples, 0, 0, 0, wave_buffer_bytes};
     }
+    const bool needs_gain = has_wave_level_target(effective) || effective.true_peak_ceiling.has_value();
+    double gain_db = 0.0;
+    bool capped = false;
+    WaveExportResult measured;
+    if (needs_gain) {
+        measured = write_production_wave(project, config, devices, effective, buffering, stop,
+            [](ExportStage, std::uint64_t, std::uint64_t) {}, {}, 0.0, true);
+        if (effective.target_lufs) {
+            if (!measured.loudness_lufs)
+                throw Error(ErrorCode::invalid, "This render is silent or too short to measure integrated loudness");
+            gain_db = *effective.target_lufs - *measured.loudness_lufs;
+        } else if (effective.target_peak) {
+            const double peak = std::max(measured.left_peak, measured.right_peak);
+            if (!(peak > 0.0)) throw Error(ErrorCode::invalid, "This render is silent; no peak to target");
+            gain_db = *effective.target_peak - 20.0 * std::log10(peak);
+        }
+        if (const auto ceiling = effective_true_peak_ceiling(effective)) {
+            const double peak = std::max(measured.left_peak, measured.right_peak);
+            const double source_true_peak = measured.true_peak_dbtp.value_or(peak > 0 ? 20.0 * std::log10(peak)
+                                                                                    : -std::numeric_limits<double>::infinity());
+            if (std::isfinite(source_true_peak)) {
+                const double allowed = *ceiling - source_true_peak;
+                if (has_wave_level_target(effective)) {
+                    if (gain_db > allowed) {
+                        gain_db = allowed;
+                        capped = true;
+                    }
+                } else if (allowed < 0.0) {
+                    gain_db = allowed;
+                }
+            }
+        }
+    }
     std::optional<AtomicFile> output;
-    auto result = write_production_wave(project, config, devices, options, buffering, stop, notify, [&](std::uint64_t bytes) -> StagedFile& {
+    auto result = write_production_wave(project, config, devices, effective, buffering, stop, notify, [&](std::uint64_t bytes) -> StagedFile& {
         return output.emplace(destination, replace, bytes).file();
-    });
+    }, gain_db, false);
+    if (needs_gain) {
+        result.gain_db = gain_db;
+        result.target_capped = capped;
+    }
     output->publish(publish);
     return result;
 }

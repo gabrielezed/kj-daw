@@ -30,13 +30,13 @@ std::unique_ptr<AudioFileEncoder> make_audio_encoder(StagedFile& file, const Wav
                                                      std::uint64_t max_frames, std::uint64_t dither_stream = 0,
                                                      std::size_t wave_flush_bytes = wave_buffer_bytes);
 
-// Holds back stereo float frames after the guaranteed keep point so compressed encoders never encode trimmed
-// silence and never encode twice. Spills to a temporary file inside the staging directory if a quiet span
-// exceeds the in-memory cap.
+// Holds back float frames after the guaranteed keep point so compressed encoders never encode trimmed
+// silence and never encode twice. One channel takes `left` alone; two channels interleave left and right.
+// Spills to a temporary file inside the staging directory if a quiet span exceeds the in-memory cap.
 class BoundedTailSink {
 public:
     BoundedTailSink(std::unique_ptr<AudioFileEncoder> encoder, std::filesystem::path spill_path,
-                    std::size_t max_mem_frames);
+                    std::size_t max_mem_frames, unsigned channels = 2);
     ~BoundedTailSink();
     BoundedTailSink(const BoundedTailSink&) = delete;
     BoundedTailSink& operator=(const BoundedTailSink&) = delete;
@@ -53,6 +53,7 @@ private:
     std::unique_ptr<AudioFileEncoder> encoder_;
     std::filesystem::path spill_path_;
     std::size_t max_mem_frames_;
+    unsigned channels_;
     std::vector<float> mem_left_, mem_right_;
     std::size_t mem_offset_{};
     std::fstream spill_;

@@ -18,7 +18,10 @@ inline constexpr unsigned project_format_version = 40;
 Project read_project(std::istream& stream, unsigned* format = nullptr);
 void write_project(std::ostream& stream, const Project& project);
 Project load_project(const std::filesystem::path& path);
-void save_project(const std::filesystem::path& path, const Project& project);
+enum class ProjectSaveMode { replace_existing, refuse_existing };
+// Refusing leaves an existing target byte-for-byte as it was; replacement is atomic.
+void save_project(const std::filesystem::path& path, const Project& project,
+                  ProjectSaveMode mode = ProjectSaveMode::replace_existing);
 
 struct ProjectRecovery {
     std::optional<Project> saved;
@@ -82,7 +85,9 @@ public:
     ProjectRecovery open() const;
     // What a save does when the file still has an older format: fail, or first keep its exact bytes beside it (ADR-086).
     enum class OlderFile { refuse, keep_copy };
-    void save(const Project& project, OlderFile older = OlderFile::refuse);
+    // Refuse existing regular files instead of replacing them, also when one appears after this object was opened.
+    enum class ExistingFile { replace, refuse };
+    void save(const Project& project, OlderFile older = OlderFile::refuse, ExistingFile existing = ExistingFile::replace);
     Project publish_candidate();
     Project keep_saved();
     void copy_candidate(const std::filesystem::path& destination);
