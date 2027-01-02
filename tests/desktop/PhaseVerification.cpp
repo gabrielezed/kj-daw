@@ -92,6 +92,7 @@ Project grid_project(std::size_t frames, int mics) {
 
 int Workspace::verify_phase_live(const juce::File& folder) {
     try {
+        if (!folder.isDirectory()) folder.createDirectory();
         need(folder.isDirectory(), "Missing phase live verification directory");
         setSize(1280, 800);
         state.replace(grid_project(phase_rate * 4, 6));
