@@ -327,20 +327,23 @@ std::optional<PlacedPair> placed_pair(const Project& project, TrackId from, Trac
     return longest == pairs.end() ? std::nullopt : std::optional(longest->second);
 }
 
+bool track_inverted_as_heard(const Project& project, TrackId id) {
+    for (bool inverted = false;;) {
+        const auto track = std::ranges::find(project.tracks, id, &Track::id);
+        if (track == project.tracks.end()) throw Error(ErrorCode::missing, "Track does not exist");
+        inverted ^= track->mix.inverted;
+        if (!plays_into_parent(*track)) return inverted;
+        id = track->parent;
+    }
+}
+
 std::optional<HeardPair> heard_pair(const Project& project, const Relation& relation) {
     if (!relation.measured) return std::nullopt;
     const auto placed = placed_pair(project, relation.from, relation.to, &*relation.measured);
     if (!placed) return std::nullopt;
-    const auto turned = [&](TrackId id) {
-        for (bool inverted = false;;) {
-            const auto track = std::ranges::find(project.tracks, id, &Track::id);
-            inverted ^= track->mix.inverted;
-            if (!plays_into_parent(*track)) return inverted;
-            id = track->parent;
-        }
-    };
     return HeardPair{relation.measured->delay_us + placed->shift * 1'000'000 / static_cast<std::int64_t>(placed->rate),
-                     (relation.measured->inverted != turned(relation.from)) != turned(relation.to)};
+                     (relation.measured->inverted != track_inverted_as_heard(project, relation.from)) !=
+                         track_inverted_as_heard(project, relation.to)};
 }
 
 const Marker& find_section(const Project& project, std::string_view name) {
