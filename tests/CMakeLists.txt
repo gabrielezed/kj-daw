@@ -188,7 +188,7 @@ if(WIN32)
         kj_configure(kj-storage-faults)
         target_compile_definitions(kj-storage-faults PRIVATE KJ_PERSISTENCE_TEST=1)
         target_include_directories(kj-storage-faults PRIVATE
-            ../modules/persistence/include ../modules/ui)
+            ../modules/persistence/include ../modules/ui ../modules/audio/include)
         target_link_libraries(kj-storage-faults PRIVATE kj_zstd kj_platform kj_media kj_commands kj_compatibility kj_application_devices
             kj_media_services)
         add_test(NAME storage-process-recovery COMMAND "${KJ_RECOVERY_PWSH}" -NoProfile -File
