@@ -19,6 +19,7 @@ struct RenderSettings {
     enum class Existing { ask, replace, number };
     enum class Source { mix, tracks, versions };
     enum class Effects { before, after, both };
+    enum class Delivery { off, lufs, peak, ceiling };
     Source source{Source::mix};
     Effects effects{Effects::after};
     // Tracks and groups switched on or off by hand, in the project with this title. The others follow the default.
@@ -29,8 +30,35 @@ struct RenderSettings {
     std::string section;
     unsigned sample_rate{48'000};
     WaveExportOptions options{.dither = true, .tail = WaveTail::trim, .measure = true};
+    Delivery delivery{Delivery::off};
+    double target_lufs{-16.0}, target_peak{-1.0}, ceiling{-1.0};
     Existing existing{Existing::ask};
     juce::File folder; // Empty until the musician chooses one: the project's folder is then proposed.
+
+    // Fold the channel and target choices into the shared export value. Level fields stay only for the active mode.
+    void apply_delivery(WaveExportOptions& option) const {
+        option.mono = options.mono;
+        option.target_lufs.reset();
+        option.target_peak.reset();
+        option.true_peak_ceiling.reset();
+        if (delivery == Delivery::lufs) {
+            option.target_lufs = target_lufs;
+            option.true_peak_ceiling = ceiling;
+        } else if (delivery == Delivery::peak) {
+            option.target_peak = target_peak;
+            option.true_peak_ceiling = ceiling;
+        } else if (delivery == Delivery::ceiling) {
+            option.true_peak_ceiling = ceiling;
+        }
+    }
+    void apply_delivery() { apply_delivery(options); }
+    static WaveExportOptions without_delivery(WaveExportOptions option) {
+        option.mono = false;
+        option.target_lufs.reset();
+        option.target_peak.reset();
+        option.true_peak_ceiling.reset();
+        return option;
+    }
 
     void load(juce::PropertiesFile& store) {
         const auto rate = store.getIntValue("renderRate", 48'000);
@@ -58,6 +86,15 @@ struct RenderSettings {
                 stored.dither = false;
             }
             if (stored.tail == WaveTail::automatic) stored.tail = WaveTail::trim;
+            stored.mono = store.getBoolValue("renderMono", false);
+            delivery = static_cast<Delivery>(std::clamp(store.getIntValue("renderDelivery", 0), 0, 3));
+            const auto clamp_level = [](double value, double low, double high, double fallback) {
+                return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
+            };
+            target_lufs = clamp_level(store.getDoubleValue("renderTargetLufs", -16.0), wave_target_min_lufs, wave_target_max_lufs, -16.0);
+            target_peak = clamp_level(store.getDoubleValue("renderTargetPeak", -1.0), wave_target_min_db, wave_target_max_db, -1.0);
+            ceiling = clamp_level(store.getDoubleValue("renderCeiling", -1.0), wave_target_min_db, wave_target_max_db, -1.0);
+            apply_delivery(stored);
             validate_wave_options(stored, true, sample_rate);
             options = stored;
         } catch (const Error&) {} // Settings of another version keep their defaults.
@@ -77,6 +114,11 @@ struct RenderSettings {
         store.setValue("renderDither", options.dither);
         store.setValue("renderTail", text(wave_tail_name(options.tail)));
         store.setValue("renderSilenceDb", options.silence_db);
+        store.setValue("renderMono", options.mono);
+        store.setValue("renderDelivery", static_cast<int>(delivery));
+        store.setValue("renderTargetLufs", target_lufs);
+        store.setValue("renderTargetPeak", target_peak);
+        store.setValue("renderCeiling", ceiling);
         store.setValue("renderExisting", static_cast<int>(existing));
         store.setValue("renderSource", static_cast<int>(source));
         store.setValue("renderEffects", static_cast<int>(effects));
@@ -89,7 +131,7 @@ struct RenderSettings {
 // export and shows its estimate, progress and measurements. The workspace starts and cancels the work.
 class RenderPanel final : public juce::Component {
 public:
-    static constexpr int panel_width = 690, panel_height = 666, tracks_width = 290;
+    static constexpr int panel_width = 690, panel_height = 790, tracks_width = 290;
 
     RenderPanel(Theme& appearance, RenderSettings initial)
         : settings(std::move(initial)), theme(appearance), back(appearance),
@@ -151,6 +193,14 @@ public:
         choose(existing, {{"ASK", "Asks before it replaces a file"}, {"REPLACE", "Replaces the file when the render is complete"},
                           {"KEEP BOTH", "Adds a number to the new file name"}},
                [this](int index) { settings.existing = static_cast<RenderSettings::Existing>(index); });
+        choose(channel, {{"STEREO", "Two channels, left and right"}, {"MONO", "One channel: (left + right) / 2"}},
+               [this](int index) { settings.options.mono = index == 1; });
+        choose(target, {{"OFF", "No level target or ceiling"}, {"LUFS", "Integrated BS.1770 loudness target in LUFS"},
+                        {"PEAK", "Sample-peak target in dBFS"}, {"CEILING", "True-peak ceiling in dBTP only"}},
+               [this](int index) {
+                   settings.delivery = static_cast<RenderSettings::Delivery>(index);
+                   settings.apply_delivery();
+               });
 
         sections.setTitle("Section to render");
         sections.onChange = [this] {
@@ -208,6 +258,38 @@ public:
             settings.options.silence_db = juce::roundToInt(threshold.getValue());
             changed();
         };
+        target_value.setTitle("Level target");
+        target_value.setTooltip("Aim the output at this integrated loudness or sample peak with static linear gain");
+        target_value.setRotaryParameters(juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+        target_value.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 78, 18);
+        target_value.setWantsKeyboardFocus(true);
+        target_value.onValueChange = [this] {
+            if (settings.delivery == RenderSettings::Delivery::lufs) settings.target_lufs = target_value.getValue();
+            else if (settings.delivery == RenderSettings::Delivery::peak) settings.target_peak = target_value.getValue();
+            settings.apply_delivery();
+            changed();
+        };
+        ceiling_value.setTitle("True-peak ceiling");
+        ceiling_value.setTooltip("The output stays at or below this true peak; a target defaults it to -1 dBTP");
+        ceiling_value.setRange(wave_target_min_db, wave_target_max_db, 0.1);
+        ceiling_value.setRotaryParameters(juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+        ceiling_value.setTextValueSuffix(" dBTP");
+        ceiling_value.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 78, 18);
+        ceiling_value.setDoubleClickReturnValue(true, -1.0);
+        ceiling_value.setWantsKeyboardFocus(true);
+        ceiling_value.onValueChange = [this] {
+            settings.ceiling = ceiling_value.getValue();
+            settings.apply_delivery();
+            changed();
+        };
+        target_label.setText("Target", juce::dontSendNotification);
+        target_label.setJustificationType(juce::Justification::centredRight);
+        target_label.setFont(font(12));
+        target_label.setBorderSize({});
+        ceiling_label.setText("True-peak ceiling", juce::dontSendNotification);
+        ceiling_label.setJustificationType(juce::Justification::centredRight);
+        ceiling_label.setFont(font(12));
+        ceiling_label.setBorderSize({});
         name.setTitle("File name");
         name.setInputRestrictions(120);
         name.setJustification(juce::Justification::centredLeft);
@@ -235,8 +317,13 @@ public:
         addChildComponent(tracks);
         for (auto* child : std::initializer_list<juce::Component*>{&sections, &solo, &dither, &dither_label, &quality,
                                                                    &quality_label, &quality_info, &existing_label,
-                                                                   &threshold, &name, &folder, &browse})
+                                                                   &threshold, &target_label, &target_value, &ceiling_label,
+                                                                   &ceiling_value, &name, &folder, &browse})
             back.addAndMakeVisible(child);
+        target_label.setVisible(false);
+        target_value.setVisible(false);
+        ceiling_label.setVisible(false);
+        ceiling_value.setVisible(false);
         addAndMakeVisible(display);
         addAndMakeVisible(start);
         addChildComponent(progress);
@@ -330,7 +417,8 @@ public:
 
     // Throws when no track is chosen: an export without a list would take the default ones.
     TrackExportOptions track_options() const {
-        TrackExportOptions options{settings.options, settings.effects != RenderSettings::Effects::after,
+        TrackExportOptions options{RenderSettings::without_delivery(settings.options),
+                                   settings.effects != RenderSettings::Effects::after,
                                    settings.effects != RenderSettings::Effects::before};
         for (const auto& row : tracks.rows) if (row.chosen && row.available) options.channels.push_back(row.id);
         options.wave.solo = false; // The list chooses the tracks.
@@ -355,8 +443,11 @@ public:
         for (auto id : {juce::Slider::textBoxOutlineColourId, juce::Slider::textBoxBackgroundColourId}) {
             threshold.setColour(id, juce::Colours::transparentBlack);
             quality.setColour(id, juce::Colours::transparentBlack);
+            target_value.setColour(id, juce::Colours::transparentBlack);
+            ceiling_value.setColour(id, juce::Colours::transparentBlack);
         }
-        for (auto* label : {&folder, &dither_label, &quality_label, &existing_label}) label->setColour(juce::Label::textColourId, theme.colors.muted);
+        for (auto* label : {&folder, &dither_label, &quality_label, &existing_label, &target_label, &ceiling_label})
+            label->setColour(juce::Label::textColourId, theme.colors.muted);
         quality_info.setColour(juce::Label::textColourId, theme.colors.ink);
         start.setColour(juce::TextButton::buttonColourId, theme.colors.accent);
         start.setColour(juce::TextButton::textColourOffId, theme.colors.well);
@@ -434,6 +525,20 @@ public:
             button->setBounds(ending.removeFromTop(27));
             ending.removeFromTop(6);
         }
+        inner.removeFromTop(gap);
+
+        auto delivery = panel(inner.removeFromTop(118), "Delivery");
+        auto delivery_row = delivery.removeFromTop(27);
+        row(delivery_row.removeFromLeft(188), channel, 88);
+        delivery_row.removeFromLeft(18);
+        row(delivery_row, target, 76);
+        delivery.removeFromTop(3);
+        auto level_row = delivery.removeFromTop(48);
+        target_label.setBounds(level_row.removeFromLeft(46));
+        target_value.setBounds(level_row.removeFromLeft(82));
+        level_row.removeFromLeft(22);
+        ceiling_label.setBounds(level_row.removeFromLeft(132));
+        ceiling_value.setBounds(level_row.removeFromLeft(82));
         inner.removeFromTop(gap);
 
         auto file = panel(inner, "File");
@@ -706,6 +811,42 @@ private:
         rate[2]->setVisible(!is_mp3);
         rate[3]->setVisible(!is_mp3);
         light(tail, static_cast<std::size_t>(std::ranges::find(tails, options.tail) - tails.begin()));
+        const bool delivery_enabled = !folder_of_files();
+        light(channel, options.mono ? 1 : 0);
+        light(target, static_cast<std::size_t>(settings.delivery));
+        for (auto& button : channel) {
+            button->setEnabled(delivery_enabled);
+            button->setAlpha(delivery_enabled ? 1.0f : 0.4f);
+        }
+        for (auto& button : target) {
+            button->setEnabled(delivery_enabled);
+            button->setAlpha(delivery_enabled ? 1.0f : 0.4f);
+        }
+        const bool lufs_target = settings.delivery == RenderSettings::Delivery::lufs;
+        const bool peak_target = settings.delivery == RenderSettings::Delivery::peak;
+        const bool ceiling_only = settings.delivery == RenderSettings::Delivery::ceiling;
+        const bool show_target = lufs_target || peak_target;
+        const bool show_ceiling = show_target || ceiling_only;
+        target_value.setVisible(show_target);
+        target_label.setVisible(show_target);
+        ceiling_value.setVisible(show_ceiling);
+        ceiling_label.setVisible(show_ceiling);
+        if (show_target) {
+            target_value.setRange(lufs_target ? wave_target_min_lufs : wave_target_min_db,
+                                  lufs_target ? wave_target_max_lufs : wave_target_max_db, 0.1);
+            target_value.setTextValueSuffix(lufs_target ? " LUFS" : " dBFS");
+            target_value.setDoubleClickReturnValue(true, lufs_target ? -16.0 : -1.0);
+            target_value.setValue(lufs_target ? settings.target_lufs : settings.target_peak, juce::dontSendNotification);
+            target_value.setEnabled(delivery_enabled);
+            target_value.setAlpha(delivery_enabled ? 1.0f : 0.4f);
+            target_label.setAlpha(delivery_enabled ? 1.0f : 0.4f);
+        }
+        if (show_ceiling) {
+            ceiling_value.setValue(settings.ceiling, juce::dontSendNotification);
+            ceiling_value.setEnabled(delivery_enabled);
+            ceiling_value.setAlpha(delivery_enabled ? 1.0f : 0.4f);
+            ceiling_label.setAlpha(delivery_enabled ? 1.0f : 0.4f);
+        }
         // A folder of files never joins or replaces another one, so it always gets a free name.
         light(existing, static_cast<std::size_t>(folder_of_files() ? RenderSettings::Existing::number : settings.existing));
         for (auto& button : existing) button->setEnabled(!folder_of_files());
@@ -754,7 +895,8 @@ private:
         bool ready = false;
         try {
             const auto chosen = ticks();
-            const auto estimate = estimate_wave(*project, {settings.sample_rate, chosen, true}, options);
+            const auto estimate_options = folder_of_files() ? RenderSettings::without_delivery(options) : options;
+            const auto estimate = estimate_wave(*project, {settings.sample_rate, chosen, true}, estimate_options);
             ready = estimate.frames > 0;
             const juce::String about = estimate.may_have_tail ? (options.tail == WaveTail::trim ? "~ " : "+ ") : "";
             const juce::String size_about = (estimate.size_estimated || (estimate.may_have_tail && options.tail == WaveTail::trim))
@@ -764,7 +906,8 @@ private:
                 : is_mp3 ? "MP3 " + juce::String(static_cast<int>(mp3_kbps)) + " kbps"
                 : juce::String(options.samples == WaveSamples::pcm16 ? "16-bit" :
                                options.samples == WaveSamples::pcm24 ? "24-bit" : "32-bit float") +
-                  (options.format == AudioFileFormat::flac ? " FLAC" : " WAV");
+                  (options.format == AudioFileFormat::flac ? " FLAC" : " WAV") +
+                  (!folder_of_files() && options.mono ? " mono" : "");
             display.expected = {{estimate.may_have_tail && options.tail != WaveTail::trim ? "LENGTH, PLUS TAIL" : "LENGTH",
                                  about + clock(static_cast<double>(estimate.frames) / settings.sample_rate)},
                                 {"FILE SIZE", size_about + juce::String(static_cast<double>(estimate.bytes) / 1e6, 1) + " MB"},
@@ -875,8 +1018,10 @@ private:
                 display.message = "Rendered " + file + ", " + clock(static_cast<double>(result.frames) / result.sample_rate) +
                     (result.trimmed_frames >= result.sample_rate / 10
                         ? ", " + clock(static_cast<double>(result.trimmed_frames) / result.sample_rate) + " of silence removed" : juce::String()) +
+                    (result.gain_db != 0.0 ? ", gain " + juce::String(result.gain_db, 2) + " dB" : juce::String()) +
+                    (result.target_capped ? ", capped by the true-peak ceiling" : juce::String()) +
                     (result.effect_tail_truncated ? ". An effect still sounded at the end, so its tail is cut" : "");
-                display.attention = result.clipped_samples() > 0 || result.effect_tail_truncated;
+                display.attention = result.clipped_samples() > 0 || result.effect_tail_truncated || result.target_capped;
                 display.error = false;
             } else {
                 display.error = task->state == WaveExportTask::State::failed;
@@ -896,15 +1041,17 @@ private:
 
     Theme& theme;
     ControlPanels back;
-    Bank source, effects, range, file_format, samples, bitrate, rate, tail, existing;
+    Bank source, effects, range, file_format, samples, bitrate, rate, tail, existing, channel, target;
     juce::ComboBox sections;
     std::vector<std::string> section_names;
     LampButton solo;
     LedToggle dither;
     juce::Slider quality{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow};
     juce::Slider threshold{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow};
+    juce::Slider target_value{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow};
+    juce::Slider ceiling_value{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow};
     juce::TextEditor name;
-    juce::Label folder, dither_label, quality_label, quality_info, existing_label;
+    juce::Label folder, dither_label, quality_label, quality_info, existing_label, target_label, ceiling_label;
     juce::TextButton browse{"Choose Folder..."}, start{"Render"}, reveal{"Show in Folder"};
     double fraction{-1.0};
     juce::ProgressBar progress{fraction};

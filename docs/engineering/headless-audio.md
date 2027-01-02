@@ -6,12 +6,13 @@ The commands below are Windows PowerShell, run from the extracted package root. 
 
 ## Before you start
 
-- Always pass `--stereo` to `render` for instruments, effects and the mixer. Without it, `render` uses the historical mono reference sine and ignores devices.
+- Pass `--stereo` for a two-channel production mix, or `--mono` for a one-channel production mix folded as `(left + right) / 2` (no extra gain). Without either, `render` keeps the historical mono reference sine and ignores devices. `--stereo` and `--mono` are mutually exclusive.
 - `new`, `apply`, `import-midi`, `script` and `plan` refuse an existing output project with `conflict`. Pass `--overwrite` only when replacing it is intended; older project formats are still refused with `version`. `render` refuses an existing audio file unless you pass `--overwrite` (or `--keep-both` to write another file), and refuses an existing track folder unless you pass `--keep-both`. The commands below include these options so the guide can be run again in place.
 - A script runs on an input project and writes a new output project. Use one empty seed project for many scripts; it can be reused because the script output is a separate file.
 - `--seed` seeds Lua's `math.random` (and `kj.random(seed)` for independent streams). The same program, project, arguments and seed produce the same project and byte-identical WAV on the same build and platform. Cross-platform byte equality is not guaranteed.
 - `--args` passes a JSON object read as `kj.args` in the script. Fields with hyphens in discovery names use underscores in Lua (`devices.set_parameter`, `midi.add_notes`). Device values are numbers in the parameter's unit, booleans, or text such as `"120hz"`.
 - `--report` prints one JSON object on stdout. Add `--loudness` to `render` for true peak and integrated LUFS. Measurements do not replace listening.
+- `--lufs LUFS` or `--peak DBFS` aims the master mix at a level using static linear gain; `--true-peak DBTP` sets the true-peak ceiling (default `-1` dBTP with a target, and alone it only attenuates if needed). The report adds `gainDb`, `targetCapped`, `integratedLufs` and `truePeakDbtp`; a silent or too-short loudness target fails with `invalid`, and mono and targets are refused for `--tracks` and `--versions`.
 
 ```powershell
 New-Item -ItemType Directory -Force work, out | Out-Null
@@ -53,7 +54,10 @@ Get-FileHash out\impact-1.wav, out\impact-repeat.wav -Algorithm SHA256
 .\kj-headless.exe script work\empty.kj skills\kj-headless\examples\interface.lua work\interface.kj --overwrite
 .\kj-headless.exe render work\interface.kj out\interface.wav --stereo --tail trim --report --loudness --overwrite
 .\kj-headless.exe render work\interface.kj out\interface.ogg --stereo --tail trim --file-format ogg --quality 6 --report --overwrite
+.\kj-headless.exe render work\interface.kj out\interface-mono.wav --mono --tail trim --lufs -24 --report --overwrite
 ```
+
+Use `--mono` for a positional game sound and `--lufs` (or `--peak`) to aim its level with static gain under the default true-peak ceiling. If the ceiling limits the requested level, the report says `"targetCapped":true`; add no limiter automatically, so reduce the target or master in the mix. `--peak -6` is the alternative sample-peak target.
 
 ## One seamless music loop
 
@@ -81,6 +85,6 @@ Get-ChildItem out\layers | Select-Object Name
 
 - Inspect the output of `discover-routing` before guessing a device type or parameter. Use `--report` on scripts to see created IDs and the chosen seed; add `--save NAME` to keep a generator in the project and run it later with `saved:NAME`.
 - Native instruments (`kj.drum`, `kj.wave-synth`, `kj.poly-synth`, `kj.sampler`, `kj.reference-sine`) and effects (reverb, delay, compressor, limiter, EQ, distortion and others) are built in. VST3 hosting belongs to the Windows desktop and is not available in the headless package.
-- `--rate`, `--format`, `--file-format`, `--range START_TICK END_TICK`, `--section NAME`, `--tail auto|full|trim|cut`, `--silence-db DB`, `--dither` and `--keep-both` work on stereo renders. Defaults are 48 kHz, 16-bit PCM WAV, tail `auto`, no dither.
+- `--rate`, `--format`, `--file-format`, `--range START_TICK END_TICK`, `--section NAME`, `--tail auto|full|trim|cut`, `--silence-db DB`, `--dither`, `--mono`, `--lufs`, `--peak`, `--true-peak` and `--keep-both` work on production renders (`--stereo` or `--mono`). Defaults are 48 kHz, 16-bit PCM WAV, tail `auto`, no dither.
 - A project file (`.kj`) and its folders are kept between runs; the rendered audio files are the deliverables. Report loudness and peaks from the report JSON and say what was measured versus heard.
 - Before claiming a game asset is seamless or usable, loop it in the target engine and listen to it. The repository's `docs/verification/headless-package.md` lists what was measured and what remains open.

@@ -21,6 +21,7 @@
 
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <future>
 #include <set>
@@ -610,8 +611,9 @@ struct LiveSession::Request {
         return next_word(record);
     }
 
-    // Optional words in a fixed order: sample format, dither, tail, its threshold after trim, solo, file format and quality.
-    void read_wave_options(Record& record, std::string word) {
+    // Optional words in a fixed order: sample format, dither, tail, its threshold after trim, solo, file format,
+    // quality or bitrate, and for a single mix mono, lufs, peak and truePeak.
+    void read_wave_options(Record& record, std::string word, bool allow_delivery) {
         auto& wave_options = track_options.wave;
         wave_options.measure = true;
         bool set_samples{};
@@ -659,6 +661,29 @@ struct LiveSession::Request {
                 next();
             }
         }
+        const auto take_decimal = [&](const char* token, std::optional<double>& field) {
+            if (word != token) return false;
+            next();
+            if (word.empty()) throw Error(ErrorCode::invalid, std::string("Expected a decimal number after ") + token);
+            double value{};
+            const auto* end = word.data() + word.size();
+            const auto parsed = std::from_chars(word.data(), end, value);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value))
+                throw Error(ErrorCode::format, "Invalid decimal number");
+            field = value;
+            next();
+            return true;
+        };
+        if (word == "mono") {
+            wave_options.mono = true;
+            next();
+        }
+        if (word == "lufs") take_decimal("lufs", wave_options.target_lufs);
+        if (word == "peak") take_decimal("peak", wave_options.target_peak);
+        if (word == "truePeak") take_decimal("truePeak", wave_options.true_peak_ceiling);
+        if (!allow_delivery && (wave_options.mono || wave_options.target_lufs || wave_options.target_peak ||
+                                wave_options.true_peak_ceiling))
+            throw Error(ErrorCode::invalid, "Mono output and level targets apply to one mix, not separate tracks or versions");
         if (number_token(word))
             throw Error(ErrorCode::invalid, "silenceDb requires tail trim, quality requires fileFormat ogg, and bitrateKbps requires fileFormat mp3");
         if (!word.empty()) throw Error(ErrorCode::format, "Unexpected export option");
@@ -929,7 +954,8 @@ struct LiveSession::Request {
             render_config.production_stereo = true;
             read_tick_range(header);
             read_wave_options(header, method == export_tracks ? read_track_choices(header)
-                                    : method == export_versions ? read_version_choices(header) : next_word(header));
+                                    : method == export_versions ? read_version_choices(header) : next_word(header),
+                              method == export_wav);
         }
         if (method == transport_restart_effect || method == transport_restart_instrument) {
             parent = header.integer<std::uint64_t>();
@@ -1484,7 +1510,7 @@ var peak_decibels(double peak) { return decibels(peak > 0 ? std::optional{20 * s
 
 var describe_format(const WaveExportOptions& wave, unsigned sample_rate) {
     auto format = object({{"fileFormat", std::string(audio_file_format_name(wave.format)).c_str()},
-        {"sampleRateHz", int(sample_rate)}, {"channels", 2},
+        {"sampleRateHz", int(sample_rate)}, {"channels", wave.mono ? 1 : 2},
         {"samples", std::string(wave_samples_name(wave.samples)).c_str()}, {"dither", wave.dither}});
     if (wave.format == AudioFileFormat::ogg)
         format.getDynamicObject()->setProperty("quality", wave.quality.value_or(vorbis_quality_default));
@@ -1718,6 +1744,14 @@ void LiveSession::advance_export() {
     out.setProperty("truePeakDbtp", decibels(task.result.true_peak_dbtp));
     out.setProperty("integratedLufs", decibels(task.result.loudness_lufs));
     out.setProperty("clippedSamples", number(task.result.clipped_samples()));
+    if (wave.mono) out.setProperty("mono", true);
+    if (wave.target_lufs) out.setProperty("targetLufs", *wave.target_lufs);
+    if (wave.target_peak) out.setProperty("targetPeakDbfs", *wave.target_peak);
+    if (wave.true_peak_ceiling) out.setProperty("truePeakCeilingDbtp", *wave.true_peak_ceiling);
+    if (wave.target_lufs || wave.target_peak || wave.true_peak_ceiling) {
+        out.setProperty("gainDb", task.result.gain_db);
+        out.setProperty("targetCapped", task.result.target_capped);
+    }
     record_outcome(file_outcomes, {finished.id, finished.owner, "completed", {}, {}, std::move(result)});
 }
 
@@ -2927,7 +2961,8 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
         request->info.content = (r.section ? "Section \"" + *r.section + "\"" : range ? std::string("Part of the arrangement")
                                                                                      : std::string("Whole arrangement")) +
             (range ? ", from " + bar_at(range->start) + " to " + bar_at({range->end.value - 1}) : "") +
-            ", stereo " + file_type_label + " at " + std::to_string(rate) + " Hz, " + describe_wave_options(request->options.wave);
+            (request->options.wave.mono ? ", mono " : ", stereo ") + file_type_label + " at " + std::to_string(rate) +
+            " Hz, " + describe_wave_options(request->options.wave);
         if (r.method == export_tracks) {
             const auto plan = plan_track_export(*request->project, request->options);
             request->info.files = plan.files.size();

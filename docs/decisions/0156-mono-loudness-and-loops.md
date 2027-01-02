@@ -1,6 +1,6 @@
 # ADR-156 | Mono fold-down, loudness targets and seamless loops in shared export
 
-Status: proposed. Extends [ADR-061](0061-render-options.md), [ADR-074](0074-separate-track-files.md) and
+Status: proposed; mono fold-down and loudness/peak targets implemented in step 2 stage 2, loop export in stage 3. Extends [ADR-061](0061-render-options.md), [ADR-074](0074-separate-track-files.md) and
 [ADR-111](0111-audio-export-formats.md); uses the loudness and true-peak definitions of
 [ADR-040](0040-listening-analysis.md). Part of #338 step 2.
 

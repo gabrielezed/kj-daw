@@ -33,6 +33,8 @@ VersionExportResult export_versions(std::span<const ExportVersion> versions, con
                                     const std::filesystem::path& folder, const std::string& song, ExportControl& control,
                                     const WaveExportOptions& options, const std::function<void(ExportProgress)>& progress) {
     validate_wave_options(options, true, config.sample_rate);
+    if (options.mono || has_wave_level_target(options) || options.true_peak_ceiling)
+        throw Error(ErrorCode::invalid, "Mono output and level targets apply to one mix, not versions");
     if (versions.empty()) throw Error(ErrorCode::invalid, "Choose at least one version");
     if (versions.size() > version_export_max_files)
         throw Error(ErrorCode::limit, "Choose up to " + std::to_string(version_export_max_files) + " versions");
