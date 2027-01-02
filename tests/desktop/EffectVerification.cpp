@@ -199,8 +199,65 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         theme.apply(dark);
         close_fx_editor();
 
+        // MIX-014 (#333): the extended delay panel, its repeat display and every new control.
+        state.commit({RemoveInsert{track.value, limiter}, AddInsert{track.value, "kj.delay", 0}});
+        const auto delay_slot = state.view.project->tracks.front().inserts.back().id;
+        state.commit({SetInsertParameter{track.value, delay_slot, "time", 180.0},
+                      SetInsertParameter{track.value, delay_slot, "link", false},
+                      SetInsertParameter{track.value, delay_slot, "time-right", 270.0},
+                      SetInsertParameter{track.value, delay_slot, "feedback", 55.0},
+                      SetInsertParameter{track.value, delay_slot, "ping-pong", true},
+                      SetInsertParameter{track.value, delay_slot, "width", 130.0},
+                      SetInsertParameter{track.value, delay_slot, "low-cut", 160.0},
+                      SetInsertParameter{track.value, delay_slot, "high-cut", 6'000.0},
+                      SetInsertParameter{track.value, delay_slot, "mod-depth", 3.0},
+                      SetInsertParameter{track.value, delay_slot, "saturation", 35.0},
+                      SetInsertParameter{track.value, delay_slot, "ducking", 30.0}});
+        ready();
+        show_fx_editor(track.value, delay_slot);
+        require(fx_controls != nullptr, "The delay editor did not open");
+        auto& delay_editor = *fx_controls;
+        require(control<juce::Component>(delay_editor, "Delay panel") != nullptr, "The delay has no dedicated panel");
+        require(control<juce::Component>(delay_editor, "Delay repeats") != nullptr, "The delay has no repeat display");
+        for (const auto& parameter : state.devices.processor_effect("kj.delay")->parameters) {
+            auto* found = control<juce::Component>(delay_editor, juce::String(std::string(parameter.label)));
+            require(found && found->isVisible() && found->getWidth() >= 24 && found->getHeight() >= 20 &&
+                        delay_editor.getLocalBounds().contains(delay_editor.getLocalArea(found->getParentComponent(), found->getBounds())),
+                    "A delay parameter has no control: " + std::string(parameter.id));
+        }
+        const auto before_delay = state.view.revision;
+        auto* feedback = control<DeviceKnob>(delay_editor, "Feedback");
+        require(feedback != nullptr, "The delay feedback knob is missing");
+        transport.seek({});
+        play(30);
+        feedback->onDragStart();
+        feedback->setValue(72, juce::sendNotificationSync);
+        play(20);
+        require(state.view.revision == before_delay, "A delay knob drag committed before its release");
+        feedback->onDragEnd();
+        ready();
+        require(state.view.revision == before_delay + 1 &&
+                    *device_value(state.devices.effective_effect(find_insert(track.value, delay_slot)->state), "feedback") ==
+                        ParameterValue{72.0},
+                "A delay knob drag did not make one revision");
+        dispatch(undo);
+        refresh_fx();
+        ready();
+        require(feedback->getValue() == 55, "Undo did not refresh the delay panel");
+        transport.seek({});
+        play(170);
+        for (const bool darker : {false, true}) {
+            theme.apply(darker);
+            delay_editor.sendLookAndFeelChange();
+            capture(darker ? "delay-dark" : "delay-light", 2, delay_editor);
+        }
+        theme.apply(dark);
+        close_fx_editor();
+        state.commit({RemoveInsert{track.value, delay_slot}, AddInsert{track.value, "kj.limiter", 0}});
+        ready();
+
         // MIX-006 (#174): the equalizer panel. Its curve is a second way to the same parameters.
-        state.commit({RemoveInsert{track.value, limiter}, AddInsert{track.value, "kj.eq", 0}, AddTrack{"Bass"}});
+        state.commit({RemoveInsert{track.value, state.view.project->tracks.front().inserts.back().id}, AddInsert{track.value, "kj.eq", 0}, AddTrack{"Bass"}});
         const auto eq = find_insert(track.value, state.view.project->tracks.front().inserts.back().id)->id;
         ready();
         show_fx_editor(track.value, eq);

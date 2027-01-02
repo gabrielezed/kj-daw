@@ -266,6 +266,5 @@ template<class Dsp> InstrumentProvider effect(std::string_view id, std::string_v
 }
 InstrumentProvider gate() { return effect<Gate>("kj.gate", "Gate"); }
 InstrumentProvider filter() { return effect<Filter>("kj.filter", "Filter"); }
-InstrumentProvider delay() { return effect<Echo<false>>("kj.delay", "Delay"); }
 InstrumentProvider reverb() { return effect<Echo<true>>("kj.reverb", "Reverb"); }
 }

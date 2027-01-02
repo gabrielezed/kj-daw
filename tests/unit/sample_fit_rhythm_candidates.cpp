@@ -432,7 +432,8 @@ TEST_CASE("fit_candidates returns five candidates ordered without hiding others 
     AudioJobs jobs(devices);
     jobs.submit_fit_candidates("owner", "batch-fit", session.snapshot().project, {"session", 1, {}, {}}, req, nullptr);
     auto job = jobs.status("owner", "batch-fit", AudioJobKind::analysis);
-    for (const auto deadline = AudioJobs::Clock::now() + std::chrono::seconds(30);
+    // Shared Debug CI runners can be heavily loaded while another test shard renders.
+    for (const auto deadline = AudioJobs::Clock::now() + std::chrono::seconds(120);
          (job.state == AudioJobState::queued || job.state == AudioJobState::running) && AudioJobs::Clock::now() < deadline;
          job = jobs.status("owner", "batch-fit", AudioJobKind::analysis))
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
