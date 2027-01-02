@@ -346,7 +346,7 @@ TEST_CASE("Invalid target and mono requests fail before writing", "[unit][audio]
     Song song;
     song.add_audio(stereo(16000, .25f, .2f), 2);
     const auto range = TickRange{{0}, {3840}};
-    const auto kept = song.render("kept.wav", {.samples = WaveSamples::pcm24, .tail = WaveTail::cut, .measure = true}, range);
+    song.render("kept.wav", {.samples = WaveSamples::pcm24, .tail = WaveTail::cut, .measure = true}, range);
     std::ifstream input(song.folder / "kept.wav", std::ios::binary);
     const std::vector<unsigned char> before{std::istreambuf_iterator<char>(input), {}};
     const auto files = song.files();
