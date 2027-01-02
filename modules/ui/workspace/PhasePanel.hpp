@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../components/LampButton.hpp"
+#include "../core/Text.hpp"
 #include "../core/WorkspaceState.hpp"
 
 #include <kj/audio_jobs.hpp>
@@ -265,7 +266,7 @@ private:
             progressPermille = 0;
             if (report) report("Phase analysis started");
         } catch (const std::exception& error) {
-            if (report) report(juce::String::fromUTF8(error.what()));
+            if (report) report(error_text(error));
         }
         enable();
         repaint();
@@ -276,7 +277,7 @@ private:
             if (cancel) cancel(jobId);
             if (report) report("Cancelling phase analysis");
         } catch (const std::exception& error) {
-            if (report) report(juce::String::fromUTF8(error.what()));
+            if (report) report(error_text(error));
         }
     }
     const PhasePairResult* currentPair() const {
@@ -325,7 +326,7 @@ private:
             apply(std::array<Command, 1>{Command{SetTrackPolarity{target, !found->mix.inverted}}}, state.view.revision);
             if (report) report("Polarity inverted on " + juce::String(found->name));
         } catch (const std::exception& error) {
-            if (report) report(juce::String::fromUTF8(error.what()));
+            if (report) report(error_text(error));
         }
         enable();
         repaint();
@@ -364,7 +365,7 @@ private:
             }
             if (report) report("Saved delay and polarity to Roles and Relations");
         } catch (const std::exception& error) {
-            if (report) report(juce::String::fromUTF8(error.what()));
+            if (report) report(error_text(error));
         }
         enable();
         repaint();
