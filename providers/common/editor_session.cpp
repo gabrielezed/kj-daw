@@ -107,7 +107,8 @@ struct Session {
         bool publishing{};
         try {
             if (r.parameter_bytes && r.parameter_bytes <= r.parameter.size())
-                edit = DeviceParameter{std::string(r.parameter.data(), r.parameter_bytes), r.value};
+                edit = DeviceParameter{std::string(r.parameter.data(), r.parameter_bytes),
+                                       decode_editor_value(r.value, r.value_kind)};
             const auto current = child->link.receive(*snapshot, instrument, [&](auto bytes) {
                 DeviceState next{initial.type, initial.schema};
                 next.opaque = std::vector<std::uint8_t>(bytes.begin(), bytes.end());
@@ -129,8 +130,8 @@ struct Session {
         if (r.cancel || r.proposal.serial) rollback.reset();
         if (edit && !r.proposal.serial && sink) {
             rollback.reset();
-            if (sink(edit->id, edit->value) && r.revert >= 0)
-                rollback = DeviceParameter{edit->id, r.revert};
+            if (sink(edit->id, edit->value) && r.revert_present)
+                rollback = DeviceParameter{edit->id, decode_editor_value(r.revert, r.revert_kind)};
         }
         if (r.audition && audition) audition();
         return true;

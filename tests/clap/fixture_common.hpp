@@ -47,7 +47,39 @@ struct Diagnostics {
     std::uint32_t thread_failures{};
     std::uint32_t gui_requests{};
     std::uint32_t close_requests{};
+    std::uint32_t gui_creates{}, gui_shows{}, gui_hides{}, gui_destroys{};
+    std::uint32_t gui_parents{}, gui_transients{}, gui_scales{}, gui_resizes{};
+    std::uint32_t gui_click_edits{}, gui_own_changes{};
+    std::uint32_t gui_width{}, gui_height{}, gui_floating{};
+    Diagnostics();
 };
+inline Diagnostics::Diagnostics() { std::memset(this, 0, sizeof(Diagnostics)); }
+
+inline const char* const gui_class_name = "KJClapFixtureWindow";
+
+inline bool is_editor_child() {
+    static const bool result = [] {
+        return std::wcsstr(GetCommandLineW(), L" --clap-editor-child ") != nullptr;
+    }();
+    return result;
+}
+
+inline void editor_fault(const wchar_t* phase) {
+    if (!is_editor_child()) return;
+    wchar_t target[32]{}, name[128]{};
+    const auto length = GetEnvironmentVariableW(L"KJ_TEST_CLAP_EDITOR_PHASE", target, 32);
+    if (!length || length >= 32 || std::wcscmp(target + 1, phase) != 0) return;
+    const auto size = GetEnvironmentVariableW(L"KJ_TEST_CLAP_EDITOR_EVENT", name, 128);
+    if (!size || size >= 128) return;
+    const auto event = OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, name);
+    if (!event) return;
+    const auto armed = WaitForSingleObject(event, 0) == WAIT_OBJECT_0;
+    if (armed) ResetEvent(event);
+    CloseHandle(event);
+    if (!armed) return;
+    if (*target == L'H') Sleep(INFINITE);
+    if (*target == L'C') TerminateProcess(GetCurrentProcess(), 75);
+}
 
 inline constexpr char state_magic[8] = {'K', 'J', 'C', 'L', 'A', 'P', 'F', 'X'};
 inline constexpr std::uint32_t state_version = 1;
@@ -93,6 +125,7 @@ struct ModuleInfo {
     bool refused_state() const { return variant("refused-state"); }
     bool huge_state() const { return variant("huge"); }
     bool no_window() const { return variant("no-window"); }
+    bool floating_only() const { return variant("floating-only"); }
     bool hard_realtime() const { return variant("hard-realtime"); }
     bool slow_start() const { return variant("slow-start"); }
     bool crash_start() const { return variant("crash"); }
@@ -653,6 +686,7 @@ private:
     static bool CLAP_ABI state_save(const clap_plugin_t* plugin, const clap_ostream_t* stream) {
         auto& p = self(plugin);
         p.require_main();
+        editor_fault(L"capture");
         if (!stream || !stream->write) return false;
         std::vector<std::uint8_t> payload;
         payload.resize(16 + p.values_.size() * 8 + 4 + sizeof(Diagnostics));
@@ -665,7 +699,12 @@ private:
         for (const auto value : p.values_) { std::memcpy(payload.data() + at, &value, 8); at += 8; }
         const float trim = p.trim_;
         std::memcpy(payload.data() + at, &trim, 4); at += 4;
-        std::memcpy(payload.data() + at, &p.diag_, sizeof(Diagnostics));
+        if (is_editor_child()) {
+            const Diagnostics stable{};
+            std::memcpy(payload.data() + at, &stable, sizeof(Diagnostics));
+        } else {
+            std::memcpy(payload.data() + at, &p.diag_, sizeof(Diagnostics));
+        }
         if (p.module_.wrong_size()) payload.resize(payload.size() > 4 ? payload.size() - 4 : 0);
         if (!write_all(stream, payload.data(), payload.size())) return false;
         if (p.module_.huge_state()) {
@@ -776,8 +815,282 @@ private:
         return self(plugin).module_.hard_realtime();
     }
     static bool CLAP_ABI render_set(const clap_plugin_t*, clap_plugin_render_mode) { return true; }
+    // GUI: a real Win32 child/float window where clicks edit state like a vendor editor.
+    static LRESULT CALLBACK gui_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+        auto* p = reinterpret_cast<FixturePlugin*>(static_cast<std::uintptr_t>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)));
+        if (message == WM_NCCREATE) {
+            auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
+            p = static_cast<FixturePlugin*>(create->lpCreateParams);
+            if (p) {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(p));
+                p->gui_hwnd_ = hwnd;
+            }
+        }
+        if (!p) return DefWindowProcW(hwnd, message, wparam, lparam);
+        switch (message) {
+        case WM_LBUTTONDOWN:
+            editor_fault(L"gesture");
+            p->click_edit(false);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_RBUTTONDOWN:
+            editor_fault(L"gesture");
+            p->click_edit(true);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_LBUTTONDBLCLK: {
+            if (!p->host_ || !p->host_->get_extension) return 0;
+            const auto* host_gui = static_cast<const clap_host_gui_t*>(
+                p->host_->get_extension(p->host_, CLAP_EXT_GUI));
+            if (!host_gui || !host_gui->request_resize) return 0;
+            const auto width = p->gui_width_ + 40;
+            const auto height = p->gui_height_ + 20;
+            if (host_gui->request_resize(p->host_, width, height)) {
+                p->gui_width_ = width;
+                p->gui_height_ = height;
+                if (p->gui_hwnd_)
+                    SetWindowPos(p->gui_hwnd_, nullptr, 0, 0, static_cast<int>(width), static_cast<int>(height),
+                                 SWP_NOZORDER | SWP_NOACTIVATE);
+                ++p->diag_.gui_resizes;
+                p->diag_.gui_width = width;
+                p->diag_.gui_height = height;
+            }
+            return 0;
+        }
+        case WM_CLOSE:
+            if (p->gui_floating_) {
+                p->close_floating();
+                return 0;
+            }
+            break;
+        case WM_NCDESTROY:
+            if (p->gui_hwnd_ == hwnd) p->gui_hwnd_ = nullptr;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            break;
+        default: break;
+        }
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+    static void ensure_gui_class() {
+        static const ATOM atom = [] {
+            WNDCLASSW wc{};
+            wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+            wc.lpfnWndProc = &FixturePlugin::gui_wnd_proc;
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
+            wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(LTGRAY_BRUSH));
+            wc.lpszClassName = L"KJClapFixtureWindow";
+            return RegisterClassW(&wc);
+        }();
+        (void)atom;
+    }
+    void click_edit(bool secondary) {
+        ++diag_.gui_click_edits;
+        if (secondary) {
+            trim_ = trim_ == 1.0f ? 1.25f : 1.0f;
+            return;
+        }
+        const auto id = module_.instrument ? 10u : 20u;
+        const auto index = find_param(id);
+        if (index >= 0) {
+            auto& value = values_[static_cast<std::size_t>(index)];
+            value = value == 0.75 ? 0.25 : 0.75;
+        }
+    }
+    void close_floating() {
+        if (const auto hwnd = gui_hwnd_) {
+            gui_hwnd_ = nullptr;
+            DestroyWindow(hwnd);
+        }
+        ++diag_.close_requests;
+        if (host_ && host_->get_extension) {
+            const auto* host_gui = static_cast<const clap_host_gui_t*>(
+                host_->get_extension(host_, CLAP_EXT_GUI));
+            if (host_gui && host_gui->closed) host_gui->closed(host_, true);
+        }
+    }
+    static bool CLAP_ABI gui_is_api_supported(const clap_plugin_t* plugin, const char* api, bool is_floating) {
+        const auto& p = self(plugin);
+        p.require_main();
+        if (!api || std::strcmp(api, CLAP_WINDOW_API_WIN32) != 0) return false;
+        if (p.module_.floating_only()) return is_floating;
+        return true;
+    }
+    static bool CLAP_ABI gui_get_preferred_api(const clap_plugin_t* plugin, const char** api, bool* is_floating) {
+        const auto& p = self(plugin);
+        p.require_main();
+        if (!api || !is_floating) return false;
+        *api = CLAP_WINDOW_API_WIN32;
+        *is_floating = p.module_.floating_only();
+        return true;
+    }
+    static bool CLAP_ABI gui_create(const clap_plugin_t* plugin, const char* api, bool is_floating) {
+        auto& p = self(plugin);
+        p.require_main();
+        if (p.gui_created_ || !api || std::strcmp(api, CLAP_WINDOW_API_WIN32) != 0) return false;
+        if (p.module_.floating_only() && !is_floating) return false;
+        editor_fault(L"create");
+        ensure_gui_class();
+        p.gui_created_ = true;
+        p.gui_floating_ = is_floating;
+        ++p.diag_.gui_creates;
+        p.diag_.gui_floating = is_floating ? 1u : 0u;
+        p.diag_.gui_width = p.gui_width_;
+        p.diag_.gui_height = p.gui_height_;
+        if (is_floating) {
+            const auto ex = WS_EX_TOOLWINDOW;
+            const auto style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME;
+            const auto hwnd = CreateWindowExW(ex, L"KJClapFixtureWindow", L"KJ CLAP Fixture", style,
+                                              0, 0, static_cast<int>(p.gui_width_), static_cast<int>(p.gui_height_),
+                                              nullptr, nullptr, GetModuleHandleW(nullptr), &p);
+            if (!hwnd) {
+                p.gui_created_ = false;
+                return false;
+            }
+            p.gui_hwnd_ = hwnd;
+        }
+        return true;
+    }
+    static void CLAP_ABI gui_destroy(const clap_plugin_t* plugin) {
+        auto& p = self(plugin);
+        p.require_main();
+        if (!p.gui_created_) return;
+        if (p.gui_hwnd_) {
+            const auto hwnd = p.gui_hwnd_;
+            p.gui_hwnd_ = nullptr;
+            DestroyWindow(hwnd);
+        }
+        p.gui_created_ = false;
+        p.gui_floating_ = false;
+        p.gui_parent_ = nullptr;
+        p.gui_transient_ = nullptr;
+        ++p.diag_.gui_destroys;
+    }
+    static bool CLAP_ABI gui_set_scale(const clap_plugin_t* plugin, double scale) {
+        auto& p = self(plugin);
+        p.require_main();
+        if (!p.gui_created_ || !std::isfinite(scale) || scale <= 0) return false;
+        p.gui_scale_ = scale;
+        ++p.diag_.gui_scales;
+        return true;
+    }
+    static bool CLAP_ABI gui_get_size(const clap_plugin_t* plugin, std::uint32_t* width, std::uint32_t* height) {
+        const auto& p = self(plugin);
+        p.require_main();
+        if (!p.gui_created_ || !width || !height) return false;
+        *width = p.gui_width_;
+        *height = p.gui_height_;
+        return true;
+    }
+    static bool CLAP_ABI gui_can_resize(const clap_plugin_t* plugin) {
+        const auto& p = self(plugin);
+        p.require_main();
+        return p.gui_created_ && !p.gui_floating_;
+    }
+    static bool CLAP_ABI gui_get_resize_hints(const clap_plugin_t* plugin, clap_gui_resize_hints_t* hints) {
+        const auto& p = self(plugin);
+        p.require_main();
+        if (!hints) return false;
+        hints->can_resize_horizontally = true;
+        hints->can_resize_vertically = true;
+        hints->preserve_aspect_ratio = false;
+        hints->aspect_ratio_width = 0;
+        hints->aspect_ratio_height = 0;
+        return p.gui_created_;
+    }
+    static bool CLAP_ABI gui_adjust_size(const clap_plugin_t* plugin, std::uint32_t* width, std::uint32_t* height) {
+        const auto& p = self(plugin);
+        p.require_main();
+        if (!p.gui_created_ || !width || !height || !*width || !*height) return false;
+        *width = std::clamp(*width, 240u, 2048u);
+        *height = std::clamp(*height, 120u, 1536u);
+        return true;
+    }
+    static bool CLAP_ABI gui_set_size(const clap_plugin_t* plugin, std::uint32_t width, std::uint32_t height) {
+        auto& p = self(plugin);
+        p.require_main();
+        if (!p.gui_created_ || !width || !height || width > 4096 || height > 4096) return false;
+        p.gui_width_ = width;
+        p.gui_height_ = height;
+        p.diag_.gui_width = width;
+        p.diag_.gui_height = height;
+        if (p.gui_hwnd_)
+            SetWindowPos(p.gui_hwnd_, nullptr, 0, 0, static_cast<int>(width), static_cast<int>(height),
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        return true;
+    }
+    static bool CLAP_ABI gui_set_parent(const clap_plugin_t* plugin, const clap_window_t* window) {
+        auto& p = self(plugin);
+        p.require_main();
+        if (!p.gui_created_ || p.gui_floating_ || !window || !window->api ||
+            std::strcmp(window->api, CLAP_WINDOW_API_WIN32) != 0 || !window->win32) return false;
+        const auto parent = static_cast<HWND>(window->win32);
+        if (p.gui_hwnd_) {
+            SetParent(p.gui_hwnd_, parent);
+        } else {
+            p.gui_hwnd_ = CreateWindowExW(0, L"KJClapFixtureWindow", L"KJ CLAP Fixture", WS_CHILD,
+                                          0, 0, static_cast<int>(p.gui_width_), static_cast<int>(p.gui_height_),
+                                          parent, nullptr, GetModuleHandleW(nullptr), &p);
+            if (!p.gui_hwnd_) return false;
+        }
+        p.gui_parent_ = parent;
+        SetWindowPos(p.gui_hwnd_, nullptr, 0, 0, static_cast<int>(p.gui_width_),
+                     static_cast<int>(p.gui_height_), SWP_NOZORDER | SWP_NOACTIVATE);
+        ++p.diag_.gui_parents;
+        return true;
+    }
+    static bool CLAP_ABI gui_set_transient(const clap_plugin_t* plugin, const clap_window_t* window) {
+        auto& p = self(plugin);
+        p.require_main();
+        if (!p.gui_created_ || !p.gui_floating_ || !window || !window->api ||
+            std::strcmp(window->api, CLAP_WINDOW_API_WIN32) != 0 || !window->win32) return false;
+        p.gui_transient_ = static_cast<HWND>(window->win32);
+        if (p.gui_hwnd_)
+            SetWindowLongPtrW(p.gui_hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(p.gui_transient_));
+        ++p.diag_.gui_transients;
+        return true;
+    }
+    static void CLAP_ABI gui_suggest_title(const clap_plugin_t* plugin, const char* title) {
+        auto& p = self(plugin);
+        p.require_main();
+        if (!p.gui_hwnd_ || !title) return;
+        const auto length = std::strlen(title);
+        const auto wide = MultiByteToWideChar(CP_UTF8, 0, title, static_cast<int>(length), nullptr, 0);
+        if (wide <= 0) return;
+        std::wstring text(static_cast<std::size_t>(wide), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, title, static_cast<int>(length), text.data(), wide);
+        SetWindowTextW(p.gui_hwnd_, text.c_str());
+    }
+    static bool CLAP_ABI gui_show(const clap_plugin_t* plugin) {
+        auto& p = self(plugin);
+        p.require_main();
+        if (!p.gui_created_) return false;
+        if (p.gui_hwnd_) ShowWindow(p.gui_hwnd_, SW_SHOWNA);
+        ++p.diag_.gui_shows;
+        if (p.gui_own_pending_) {
+            p.gui_own_pending_ = false;
+            if (p.trim_ < 2.0f) p.trim_ = std::min(2.0f, p.trim_ + 0.25f);
+            ++p.diag_.gui_own_changes;
+            if (p.host_state_ && p.host_state_->mark_dirty) p.host_state_->mark_dirty(p.host_);
+        }
+        return true;
+    }
+    static bool CLAP_ABI gui_hide(const clap_plugin_t* plugin) {
+        auto& p = self(plugin);
+        p.require_main();
+        if (!p.gui_created_) return false;
+        if (p.gui_hwnd_) ShowWindow(p.gui_hwnd_, SW_HIDE);
+        ++p.diag_.gui_hides;
+        return true;
+    }
     static const clap_plugin_gui_t& gui_extension() {
-        static const clap_plugin_gui_t ext{};
+        static const clap_plugin_gui_t ext{
+            &FixturePlugin::gui_is_api_supported, &FixturePlugin::gui_get_preferred_api,
+            &FixturePlugin::gui_create, &FixturePlugin::gui_destroy, &FixturePlugin::gui_set_scale,
+            &FixturePlugin::gui_get_size, &FixturePlugin::gui_can_resize, &FixturePlugin::gui_get_resize_hints,
+            &FixturePlugin::gui_adjust_size, &FixturePlugin::gui_set_size, &FixturePlugin::gui_set_parent,
+            &FixturePlugin::gui_set_transient, &FixturePlugin::gui_suggest_title, &FixturePlugin::gui_show,
+            &FixturePlugin::gui_hide};
         return ext;
     }
 
@@ -801,6 +1114,10 @@ private:
     double rate_{48000.0};
     bool initialized_{}, active_{}, processing_{};
     HANDLE crash_event_{}, hang_event_{};
+    HWND gui_hwnd_{}, gui_parent_{}, gui_transient_{};
+    std::uint32_t gui_width_{320}, gui_height_{180};
+    double gui_scale_{1.0};
+    bool gui_created_{}, gui_floating_{}, gui_own_pending_{true};
 };
 
 inline bool entry_init(const clap_plugin_descriptor_t* descriptor, bool instrument, const char*) {

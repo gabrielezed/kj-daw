@@ -8,7 +8,7 @@
 // the window answers with status and at most one immutable capture. The next
 // request carries the verdict. Never retain references into shared memory.
 namespace kj::hosting::presentation {
-inline constexpr U32 protocol = 2;
+inline constexpr U32 protocol = 3;
 enum class Action : U32 { service = 1, differs, checkpoint, restore, front, close };
 enum class Verdict : U32 { none, accept, refuse };
 
@@ -30,8 +30,10 @@ struct Reply {
     Ticket proposal;
     U32 version, bytes, pending, changed, failed, closing, audition, cancel;
     U32 preset_bytes, parameter_bytes;
+    // Typed preview value and verified inverse for the current single parameter edit.
+    U32 value_kind, revert_kind, revert_present, reserved;
     std::array<char, 96> parameter;
-    double value, revert; // -1 when no exact inverse was verified
+    double value, revert;
 };
 struct Capture {
     Reply reply;
@@ -45,8 +47,28 @@ struct Bridge {
     Capture* capture{};
     U64 epoch{1};
 };
-static_assert(sizeof(Command) == 56 && sizeof(Reply) == 184);
+static_assert(sizeof(Command) == 56 && sizeof(Reply) == 200);
 static_assert(std::is_trivially_copyable_v<Command> && std::is_trivially_copyable_v<Capture>);
+
+inline bool valid_parameter_encoding(double scalar, U32 kind) noexcept {
+    if (!std::isfinite(scalar) || kind > static_cast<U32>(ParameterKind::choice)) return false;
+    if (kind == static_cast<U32>(ParameterKind::boolean)) return scalar == 0 || scalar == 1;
+    if (kind == static_cast<U32>(ParameterKind::integer) || kind == static_cast<U32>(ParameterKind::choice))
+        return std::floor(scalar) == scalar && scalar >= static_cast<double>(INT32_MIN) &&
+               scalar <= static_cast<double>(INT32_MAX);
+    return true;
+}
+inline ParameterValue decode_editor_value(double scalar, U32 kind) {
+    if (!valid_parameter_encoding(scalar, kind))
+        throw Error(ErrorCode::format, "Invalid plug-in editor parameter value");
+    switch (static_cast<ParameterKind>(kind)) {
+    case ParameterKind::boolean: return scalar != 0;
+    case ParameterKind::integer:
+    case ParameterKind::choice: return static_cast<std::int32_t>(scalar);
+    case ParameterKind::continuous: return scalar;
+    }
+    throw Error(ErrorCode::format, "Invalid plug-in editor parameter value");
+}
 
 inline void require_frame(bool ok) {
     if (!ok) throw Error(ErrorCode::format, "Invalid plug-in editor exchange");
@@ -76,11 +98,14 @@ inline void validate(const Reply& r, const Command& sent, bool instrument) {
         (!proposes || sent.action == static_cast<U32>(Action::service) ||
                       sent.action == static_cast<U32>(Action::checkpoint)) &&
         (!r.failed || (!proposes && !r.audition && !r.parameter_bytes)) &&
-        std::isfinite(r.revert) && (r.revert == -1 || (r.revert >= 0 && r.revert <= 1)) &&
+        !r.reserved && r.revert_present <= 1 &&
+        (!r.revert_present ? r.revert == 0 && r.revert_kind == 0
+                           : r.parameter_bytes && valid_parameter_encoding(r.revert, r.revert_kind)) &&
         (!r.audition || instrument) && r.parameter_bytes <= r.parameter.size() &&
         (r.parameter_bytes ? instrument && !r.cancel && (proposes || r.pending) &&
             valid_device_id({r.parameter.data(), r.parameter_bytes}) &&
-            std::isfinite(r.value) && r.value >= 0 && r.value <= 1 : r.value == 0));
+            valid_parameter_encoding(r.value, r.value_kind)
+                         : r.value == 0 && r.value_kind == 0));
 }
 
 // Presentation owner only. A refusal also pins an unannounced internal edit
